@@ -256,8 +256,11 @@ pub struct ReservesView {
     pub month_deposit_count: usize,
     pub month_withdrawn: String,
     pub month_withdrawal_count: usize,
-    /// Variacao do total guardado contra o fim do mesmo mes um ano antes: "+R$ X" / "−R$ X"
-    /// (zero sem sinal). `year_delta_pct` e `None` quando a base nao e positiva (nao ha % de
+    /// Variacao do total guardado contra o saldo no fim do PRIMEIRO mes da janela de 12 meses
+    /// (`months[0]`, o mes -11: o "desde dez 2025" da spec §6.3), nao contra o mesmo mes um ano
+    /// antes. E o primeiro ponto que o grafico desenha; a base no mes -12 mediria 13 meses e
+    /// discordaria do aria-label. Quem montar o texto "desde <mes>" usa esse mes. "+R$ X" /
+    /// "−R$ X" (zero sem sinal). `year_delta_pct` e `None` quando a base nao e positiva (nao ha % de
     /// quem partiu do zero) e a porcentagem continua visivel com "Ocultar valores".
     pub year_delta: String,
     pub year_delta_minor: i64,
@@ -896,7 +899,7 @@ mod tests {
     fn variacao_em_12_meses() {
         use crate::dashboard::dataset::{RESERVE_MOVEMENTS, RawRow};
         let ds = fixtures_with_reserves();
-        // Um ano antes nao havia nada: so o valor, sem porcentagem.
+        // No fim do primeiro mes da janela (mes -11) nao havia nada: so o valor, sem porcentagem.
         let v = build_reserves(&ds, "2026-09-24", "2026-09", false);
         assert_eq!(v.year_delta_minor, 603_000);
         assert_eq!(v.year_delta, "+R$ 6.030,00");

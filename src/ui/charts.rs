@@ -1711,8 +1711,8 @@ mod tests {
         use crate::dashboard::money::{MASK, leaks};
         use crate::dashboard::view::build_reserves;
         let ds = fixtures_with_reserves();
-        let shown = build_reserves(&ds, "2026-09-24", false);
-        let hidden = build_reserves(&ds, "2026-09-24", true);
+        let shown = build_reserves(&ds, "2026-09-24", "2026-09", false);
+        let hidden = build_reserves(&ds, "2026-09-24", "2026-09", true);
         let last = shown.months.len() - 1;
         let tip = stack_tooltip(&shown.series, &shown.month_totals, last);
         assert!(!tip.rows.is_empty());
@@ -1748,7 +1748,7 @@ mod tests {
             );
         }
         // A emergencia e a primeira serie: `stack_segments` empilha da primeira para cima.
-        let v = build_reserves(&fixtures_with_reserves(), "2026-09-24", false);
+        let v = build_reserves(&fixtures_with_reserves(), "2026-09-24", "2026-09", false);
         assert_eq!(
             v.series.first().map(|s| &s.color),
             Some(&ReserveColor::Accent)

@@ -78,6 +78,14 @@ pub fn balance_until(dataset: &Dataset, reserve_id: &str, month: &str) -> i64 {
         .fold(0i64, |acc, m| acc.saturating_add(signed(m)))
 }
 
+/// Soma dos saldos das reservas vivas no fim de `month` (o card Total).
+pub fn total_until(dataset: &Dataset, month: &str) -> i64 {
+    let (emergency, rest) = ordered(dataset);
+    emergency.into_iter().chain(rest).fold(0i64, |acc, r| {
+        acc.saturating_add(balance_until(dataset, &r.id, month))
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReserveSeries {
     pub id: String,
@@ -785,6 +793,9 @@ pub struct MonthMovements {
     pub deposited_minor: i64,
     /// Positivo: a tela poe o menos.
     pub withdrawn_minor: i64,
+    /// Quantos movimentos entraram em cada soma ("3 depósitos").
+    pub deposit_count: usize,
+    pub withdrawal_count: usize,
 }
 
 pub fn month_movements(dataset: &Dataset, month: &str) -> MonthMovements {
@@ -792,10 +803,12 @@ pub fn month_movements(dataset: &Dataset, month: &str) -> MonthMovements {
     for m in movements_in_month(dataset, month) {
         match m.kind {
             MovementKind::Deposit => {
-                out.deposited_minor = out.deposited_minor.saturating_add(m.amount_minor)
+                out.deposited_minor = out.deposited_minor.saturating_add(m.amount_minor);
+                out.deposit_count += 1;
             }
             MovementKind::Withdrawal => {
-                out.withdrawn_minor = out.withdrawn_minor.saturating_add(m.amount_minor)
+                out.withdrawn_minor = out.withdrawn_minor.saturating_add(m.amount_minor);
+                out.withdrawal_count += 1;
             }
         }
     }
@@ -866,6 +879,8 @@ mod grafite_tests {
             MonthMovements {
                 deposited_minor: 10_000,
                 withdrawn_minor: 30_000,
+                deposit_count: 1,
+                withdrawal_count: 1,
             }
         );
         assert_eq!(
@@ -873,6 +888,8 @@ mod grafite_tests {
             MonthMovements {
                 deposited_minor: 70_000,
                 withdrawn_minor: 0,
+                deposit_count: 2,
+                withdrawal_count: 0,
             }
         );
     }

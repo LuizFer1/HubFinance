@@ -693,7 +693,7 @@ impl App {
             .iter()
             .filter(|d| !d.revoked && d.last_push_at.is_some())
             .count();
-        self.reserves = build_reserves(&self.scope, &self.today, self.hide_values);
+        self.reserves = build_reserves(&self.scope, &self.today, &month, self.hide_values);
         self.rebuild_dashboard();
     }
 

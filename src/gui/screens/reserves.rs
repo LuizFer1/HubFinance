@@ -19,7 +19,7 @@ use crate::dashboard::periods::{
 use crate::dashboard::reserves::{
     EmergencyView, MovementRow, Pace, PotRow, ReserveColor, ReserveSeries,
 };
-use crate::dashboard::view::{ReservesView, RichSentence};
+use crate::dashboard::view::{PotFoot, ReservesView, RichSentence};
 use crate::gui::charts::ring::Ring;
 use crate::gui::charts::stacked::StackedArea;
 use crate::gui::components::avatar::profile_color;
@@ -501,7 +501,7 @@ fn emergency_card(t: &'static Tokens, v: &ReservesView, focus: &ReservesFocus) -
     match state {
         Coverage::Reached => card
             .child(covered_block(t, e, v))
-            .child(cost_rows(t, e, focus)),
+            .child(cost_rows(t, e, v, focus)),
         Coverage::Short | Coverage::NoGoal => card.child(short_block(t, e, v, state)),
     }
     .into_any_element()
@@ -565,8 +565,6 @@ fn covered_block(t: &'static Tokens, e: &EmergencyView, v: &ReservesView) -> Div
         )
 }
 
-/// Emergência com meta ainda não alcançada (ou sem meta): cobertura em meses, barra, o que falta
-/// e a projeção (artboard Estados · "Ainda não coberta").
 /// Os `<strong>` do design (peso 600, cor do texto) sobre os intervalos que o view-model marcou.
 fn eta_text(t: &Tokens, s: &RichSentence) -> StyledText {
     let marks = s
@@ -586,6 +584,8 @@ fn eta_text(t: &Tokens, s: &RichSentence) -> StyledText {
     StyledText::new(SharedString::from(s.text.clone())).with_highlights(marks)
 }
 
+/// Emergência com meta ainda não alcançada (ou sem meta): cobertura em meses, barra, o que falta
+/// e a projeção (artboard Estados · "Ainda não coberta").
 fn short_block(t: &'static Tokens, e: &EmergencyView, v: &ReservesView, state: Coverage) -> Div {
     let mut block = div().flex().flex_col().gap(px(14.0));
     if state == Coverage::Short {
@@ -631,7 +631,9 @@ fn short_block(t: &'static Tokens, e: &EmergencyView, v: &ReservesView, state: C
         block = block.child(div().text_size(px(12.0)).text_color(t.muted).child(
             SharedString::from(format!(
                 "Custo essencial: {} · {}",
-                cost.total_label,
+                v.emergency_cost_label
+                    .as_deref()
+                    .unwrap_or(&cost.total_label),
                 cost_note(cost.informed, cost.months)
             )),
         ));
@@ -640,7 +642,12 @@ fn short_block(t: &'static Tokens, e: &EmergencyView, v: &ReservesView, state: C
 }
 
 /// As duas linhas com filete do card coberto: custo essencial (com ⓘ) e meta.
-fn cost_rows(t: &'static Tokens, e: &EmergencyView, focus: &ReservesFocus) -> Div {
+fn cost_rows(
+    t: &'static Tokens,
+    e: &EmergencyView,
+    v: &ReservesView,
+    focus: &ReservesFocus,
+) -> Div {
     let row = |label: AnyElement, value: String, note: String| {
         div()
             .flex()
@@ -699,7 +706,9 @@ fn cost_rows(t: &'static Tokens, e: &EmergencyView, focus: &ReservesFocus) -> Di
             .into_any_element();
         rows = rows.child(row(
             label,
-            cost.total_label.clone(),
+            v.emergency_cost_label
+                .clone()
+                .unwrap_or_else(|| cost.total_label.clone()),
             cost_note(cost.informed, cost.months),
         ));
     }
@@ -730,24 +739,19 @@ fn evolution_card(t: &'static Tokens, v: &ReservesView, header_chip: Option<&str
         ),
     );
     if history_months(&v.series) < MIN_HISTORY_MONTHS {
+        // Como nos outros vazios do artboard Estados: so o EmptyState, sem cabecalho.
         return Card::new(t)
             .flex_1()
-            .gap(px(14.0))
-            .min_w_0()
-            .child(header)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .child(EmptyState::new(
-                        Icon::TrendUp,
-                        "Pouco histórico para o gráfico",
-                        "A evolução aparece a partir de 2\u{a0}meses de\u{a0}dados.",
-                        t,
-                    )),
-            )
+            .items_center()
+            .justify_center()
+            .px(px(24.0))
+            .py(px(32.0))
+            .child(EmptyState::new(
+                Icon::TrendUp,
+                "Pouco histórico para o gráfico",
+                "A evolução aparece a partir de 2\u{a0}meses de\u{a0}dados.",
+                t,
+            ))
             .into_any_element();
     }
     let first = v.months.first().map_or("", String::as_str);
@@ -764,7 +768,7 @@ fn evolution_card(t: &'static Tokens, v: &ReservesView, header_chip: Option<&str
                 .gap(px(6.0))
                 .text_size(px(13.0))
                 .text_color(t.muted)
-                .child(Money::new("res-12m", v.year_delta.clone(), 20.0, t))
+                .child(Money::new("res-12m", v.year_delta.clone(), 20.0, t).plain_currency())
                 .child("em 12\u{a0}meses"),
         );
     if let Some(pct) = &v.year_delta_pct {
@@ -983,7 +987,8 @@ fn pots_card(t: &'static Tokens, v: &ReservesView) -> AnyElement {
     );
     let mut grid = div().grid().grid_cols(2).gap(px(12.0)).w_full();
     for (i, pot) in v.pots.iter().enumerate() {
-        grid = grid.child(pot_tile(t, i, pot));
+        let foot = v.pot_foots.get(i).cloned().unwrap_or_default();
+        grid = grid.child(pot_tile(t, i, pot, &foot));
     }
     Card::new(t)
         .flex_1()
@@ -994,7 +999,7 @@ fn pots_card(t: &'static Tokens, v: &ReservesView) -> AnyElement {
         .into_any_element()
 }
 
-fn pot_tile(t: &'static Tokens, i: usize, p: &PotRow) -> Div {
+fn pot_tile(t: &'static Tokens, i: usize, p: &PotRow, f: &PotFoot) -> Div {
     let color = color_of(t, &p.color);
     let tile = div()
         .flex()
@@ -1031,8 +1036,8 @@ fn pot_tile(t: &'static Tokens, i: usize, p: &PotRow) -> Div {
         .gap(px(8.0))
         .text_size(px(12.0))
         .text_color(t.muted)
-        .child(SharedString::from(p.meta_left.clone()));
-    if let Some(right) = &p.meta_right {
+        .child(SharedString::from(f.left.clone()));
+    if let Some(right) = &f.right {
         foot = foot.child(SharedString::from(right.clone()));
     }
     let pace = p.pace_label.as_ref().map(|label| {
@@ -1089,25 +1094,19 @@ fn movements_card(t: &'static Tokens, v: &ReservesView) -> AnyElement {
     if v.movements.is_empty() {
         return Card::new(t)
             .flex_1()
-            .gap(px(10.0))
-            .min_w_0()
-            .child(header)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .child(EmptyState::new(
-                        Icon::ArrowsUpdown,
-                        "Sem movimentações neste mês",
-                        format!(
-                            "Nada foi guardado ou retirado em {}.",
-                            super::transactions::month_in_words(&v.current_month)
-                        ),
-                        t,
-                    )),
-            )
+            .items_center()
+            .justify_center()
+            .px(px(24.0))
+            .py(px(32.0))
+            .child(EmptyState::new(
+                Icon::ArrowsUpdown,
+                "Sem movimentações neste mês",
+                format!(
+                    "Nada foi guardado ou retirado em {}.",
+                    super::transactions::month_in_words(&v.current_month)
+                ),
+                t,
+            ))
             .into_any_element();
     }
     let mut list = div().flex().flex_col().pt(px(4.0));

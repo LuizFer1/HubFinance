@@ -322,6 +322,11 @@ pub struct ReservesView {
     /// "4 caixinhas · R$ 11.480,00": cabecalho do card Caixinhas no design (quantas e quanto
     /// guardado nelas). `pots_note` (com objetivo / sem meta) segue para a iced.
     pub pots_summary: String,
+    /// Rodape de cada caixinha como o artboard Reservas, na mesma ordem de `pots`.
+    pub pot_foots: Vec<PotFoot>,
+    /// "R$ 5.420,00/mês": custo essencial com centavos, como o design o mostra. `total_label`
+    /// (reais inteiros) segue para a iced.
+    pub emergency_cost_label: Option<String>,
     /// Frase do ETA com destaques; `None` fora do caso "projetada".
     pub emergency_eta: Option<RichSentence>,
     pub series: Vec<ReserveSeries>,
@@ -338,6 +343,41 @@ pub struct ReservesView {
     /// Movimentacoes do mes escolhido (ate `MOVEMENT_ROWS`, as mais recentes) e o total do mes.
     pub movements: Vec<MovementRow>,
     pub movement_count: usize,
+}
+
+/// Rodape da caixinha no design: "51,7% de R$ 12.000,00" a esquerda e "faltam R$ 5.800,00" a
+/// direita; sem meta, so "Sem meta". `PotRow.meta_left/meta_right` seguem para a iced.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PotFoot {
+    pub left: String,
+    pub right: Option<String>,
+}
+
+pub fn pot_foot(p: &PotRow, m: Money) -> PotFoot {
+    let Some(goal) = p.goal_minor.filter(|g| *g > 0) else {
+        return PotFoot {
+            left: "Sem meta".to_string(),
+            right: None,
+        };
+    };
+    // Arredonda em uma casa como o artboard (6.200/12.000 = 51,7%), mas nunca mostra 100,0%
+    // antes de a meta fechar de fato (o motivo do piso no `pct_label`): abaixo da meta, trava
+    // em 99,9%.
+    let (bal, goal_w) = (i128::from(p.balance_minor.max(0)), i128::from(goal));
+    let mut tenths = (bal * 2000 / goal_w + 1) / 2;
+    if bal < goal_w {
+        tenths = tenths.min(999);
+    }
+    let remaining = goal.saturating_sub(p.balance_minor);
+    PotFoot {
+        left: format!("{},{}% de {}", tenths / 10, tenths % 10, m.brl(goal)),
+        right: (remaining > 0).then(|| format!("faltam {}", m.brl(remaining))),
+    }
+}
+
+/// "R$ 5.420,00/mês" (ou a mascara com "/mês").
+pub fn cost_label_cents(total_minor: i64, m: Money) -> String {
+    format!("{}/mês", m.brl(total_minor))
 }
 
 pub fn final_label(total: i64, m: Money) -> String {
@@ -434,6 +474,10 @@ pub fn build_reserves(dataset: &Dataset, today: &str, month: &str, hidden: bool)
             .filter(|v| *v > 0)?;
         eta_sentence(e, rec, m)
     });
+    let emergency_cost_label = emergency_view_of
+        .as_ref()
+        .and_then(|e| e.cost.as_ref())
+        .map(|c| cost_label_cents(c.total_minor, m));
     ReservesView {
         is_empty: !dataset.has_reserves(),
         reserve_count: dataset.reserve_count(),
@@ -462,6 +506,8 @@ pub fn build_reserves(dataset: &Dataset, today: &str, month: &str, hidden: bool)
         emergency: emergency_view_of,
         pots_note: pots_note(&pots),
         pots_summary: pots_summary(&pots, m),
+        emergency_cost_label,
+        pot_foots: pots.iter().map(|p| pot_foot(p, m)).collect(),
         emergency_eta,
         pots,
         axis_top,
@@ -872,6 +918,42 @@ mod tests {
         assert_eq!(final_label(5_000_000, Money::SHOWN), "50 mil");
         assert_eq!(final_label(50_000, Money::SHOWN), "500");
         assert_eq!(final_label(4_510_000, Money::new(true)), "•••");
+    }
+
+    #[test]
+    fn rodape_da_caixinha_e_custo_com_centavos() {
+        let pot = |b: i64, g: Option<i64>| PotRow {
+            id: String::new(),
+            name: String::new(),
+            icon: String::new(),
+            color: crate::dashboard::reserves::ReserveColor::Accent,
+            balance_minor: b,
+            balance: String::new(),
+            goal_minor: g,
+            due_month: None,
+            progress: None,
+            meta_left: String::new(),
+            meta_right: None,
+            pace: crate::dashboard::reserves::Pace::NoGoal,
+            pace_label: None,
+        };
+        let f = pot_foot(&pot(620_000, Some(1_200_000)), Money::SHOWN);
+        assert_eq!(f.left, "51,7% de R$ 12.000,00");
+        assert_eq!(f.right.as_deref(), Some("faltam R$ 5.800,00"));
+        let f = pot_foot(&pot(615_000, Some(1_200_000)), Money::SHOWN);
+        assert_eq!(f.left, "51,3% de R$ 12.000,00");
+        // Abaixo da meta, 99,99% nunca vira 100,0%.
+        let f = pot_foot(&pot(99_999, Some(100_000)), Money::SHOWN);
+        assert_eq!(f.left, "99,9% de R$ 1.000,00");
+        let f = pot_foot(&pot(100_000, Some(100_000)), Money::SHOWN);
+        assert_eq!((f.left.as_str(), f.right), ("100,0% de R$ 1.000,00", None));
+        let f = pot_foot(&pot(90_000, None), Money::SHOWN);
+        assert_eq!((f.left.as_str(), f.right), ("Sem meta", None));
+        let f = pot_foot(&pot(620_000, Some(1_200_000)), Money::new(true));
+        assert_eq!(f.left, "51,7% de R$ •••••");
+        assert_eq!(f.right.as_deref(), Some("faltam R$ •••••"));
+        assert_eq!(cost_label_cents(542_000, Money::SHOWN), "R$ 5.420,00/mês");
+        assert_eq!(cost_label_cents(542_000, Money::new(true)), "R$ •••••/mês");
     }
 
     #[test]

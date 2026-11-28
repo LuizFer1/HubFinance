@@ -75,6 +75,7 @@ pub struct Money {
     id: ElementId,
     weight: u16,
     color: Option<Hsla>,
+    plain_currency: bool,
     tokens: &'static Tokens,
 }
 
@@ -95,12 +96,20 @@ impl Money {
             id: id.into(),
             weight: 600,
             color: None,
+            plain_currency: false,
             tokens,
         }
     }
 
     pub fn weight(mut self, weight: u16) -> Money {
         self.weight = weight;
+        self
+    }
+
+    /// "R$" no tamanho do valor, para o texto corrido do artboard que nao tem o span interno
+    /// (ex.: "+R$ 16.680,00 em 12 meses"). A mascara continua encolhendo o "R$".
+    pub fn plain_currency(mut self) -> Money {
+        self.plain_currency = true;
         self
     }
 
@@ -127,7 +136,7 @@ impl RenderOnce for Money {
         if !parts.sign.is_empty() {
             row = row.child(SharedString::from(parts.sign));
         }
-        if parts.currency && small_currency(size, masked) {
+        if parts.currency && (masked || (!self.plain_currency && small_currency(size, masked))) {
             row = row.child(
                 div()
                     .mr(px(size * 0.3))

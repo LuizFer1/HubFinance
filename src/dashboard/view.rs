@@ -21,7 +21,7 @@ use super::periods::{
 };
 use super::reserves::{
     EmergencyView, MovementRow, PotRow, ReserveSeries, ReserveShare, ReserveTotals, div_round,
-    emergency_goal, emergency_view, month_movements, movements, ordered, pot_row, pots_note,
+    emergency_goal, emergency_view, month_movements_alive, movements, ordered, pot_row, pots_note,
     reserve_axis_top, series, shares, total_until, totals, withdrawals_note,
 };
 
@@ -251,7 +251,7 @@ pub struct ReservesView {
     /// 12, a janela, o mais antigo primeiro.
     pub months: Vec<String>,
     /// Cards "Guardado em <mes>" e "Retirado em <mes>": valor ja formatado e contagem de
-    /// movimentos (mesmo conjunto de `month_movements`).
+    /// movimentos (mesmo conjunto da lista: reservas vivas).
     pub month_deposited: String,
     pub month_deposit_count: usize,
     pub month_withdrawn: String,
@@ -283,6 +283,7 @@ pub struct ReservesView {
     pub y_labels: [String; 3],
     /// "Total" do tooltip de cada mes da janela (soma dos saldos positivos).
     pub month_totals: Vec<String>,
+    /// Movimentacoes do mes escolhido (ate `MOVEMENT_ROWS`, as mais recentes) e o total do mes.
     pub movements: Vec<MovementRow>,
     pub movement_count: usize,
 }
@@ -323,9 +324,10 @@ pub fn build_reserves(dataset: &Dataset, today: &str, month: &str, hidden: bool)
         })
         .collect();
     let totals = totals(dataset, &months);
-    let (movements, movement_count) = movements(dataset, &months, m);
+    // So o mes escolhido ("Movimentacoes do mes"), nao a janela de 12 meses do grafico.
+    let (movements, movement_count) = movements(dataset, std::slice::from_ref(&current), m);
     let axis_top = reserve_axis_top(peak);
-    let mm = month_movements(dataset, &current);
+    let mm = month_movements_alive(dataset, &current);
     let year_delta_minor = totals
         .total_minor
         .saturating_sub(total_until(dataset, &shift_month(&current, -12)));
@@ -721,8 +723,57 @@ mod tests {
         assert_eq!(v.pots_note, "4 com objetivo · 1 sem meta");
         assert_eq!(v.series.len(), 6);
         assert_eq!(v.axis_top, 1_200_000);
-        assert_eq!(v.movements.len(), 8);
-        assert_eq!(v.movement_count, 15);
+        // So setembro (reservas vivas): M12, M15, M11, M04, M14, M05 (data desc). A janela de 12
+        // meses dava 8 linhas de 15; a tela pede "Movimentacoes do mes" (spec 6.3).
+        let ids: Vec<&str> = v.movements.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["M12", "M15", "M11", "M04", "M14", "M05"]);
+        assert_eq!(v.movement_count, 6);
+        // Cards e lista contam o mesmo conjunto: 5 guardou (R$ 2.380) e 1 retirou (R$ 50).
+        assert_eq!(v.month_deposited, "R$ 2.380,00");
+        assert_eq!(v.month_deposit_count, 5);
+        assert_eq!(v.month_withdrawn, "R$ 50,00");
+        assert_eq!(v.month_withdrawal_count, 1);
+        assert_eq!(
+            v.month_deposit_count + v.month_withdrawal_count,
+            v.movement_count
+        );
+    }
+
+    /// Reserva apagada com retirada final no mes: fora da lista, do Total e dos cards da tela
+    /// (mesmo conjunto), embora `month_movements` (Dashboard) a conte.
+    #[test]
+    fn reserva_apagada_com_movimento_no_mes_fica_fora_da_tela() {
+        use crate::dashboard::dataset::{RESERVE_MOVEMENTS, RESERVES, RawRow};
+        let mut ds = fixtures_with_reserves();
+        ds.apply([
+            RawRow {
+                table: RESERVES.into(),
+                id: "RD".into(),
+                deleted_at: Some("2026-09-30T00:00:00Z".into()),
+                seq: 600,
+                data: serde_json::json!({ "kind": "goal", "name": "Fim", "icon": "tag",
+                    "color": "sky" })
+                .to_string(),
+            },
+            RawRow {
+                table: RESERVE_MOVEMENTS.into(),
+                id: "MD".into(),
+                deleted_at: None,
+                seq: 601,
+                data: serde_json::json!({ "reserveId": "RD", "amountMinor": -20_000,
+                    "occurredOn": "2026-09-15", "reason": "other" })
+                .to_string(),
+            },
+        ]);
+        let v = build_reserves(&ds, "2026-09-24", "2026-09", false);
+        assert_eq!(v.movement_count, 6);
+        assert!(v.movements.iter().all(|m| m.id != "MD"));
+        assert_eq!(v.month_withdrawn, "R$ 50,00");
+        assert_eq!(v.month_withdrawal_count, 1);
+        assert_eq!(v.totals.total_minor, 603_000);
+        assert_eq!(v.saved_note, "R$ 2.380,00 guardados em setembro");
+        // O Dashboard (`savedInMonth`) conta a retirada final: 2 retiradas, nao 1.
+        assert_eq!(month_movements(&ds, "2026-09").withdrawal_count, 2);
     }
 
     #[test]
@@ -801,29 +852,65 @@ mod tests {
             "{}",
             v.saved_note
         );
-        // Os cards do mes batem com `month_movements` do mes escolhido.
-        let mm = month_movements(&ds, "2026-07");
-        assert_eq!(v.month_deposited, Money::SHOWN.brl(mm.deposited_minor));
-        assert_eq!(v.month_deposit_count, mm.deposit_count);
-        assert_eq!(v.month_withdrawal_count, mm.withdrawal_count);
-        // Movimentos da janela de julho nao incluem agosto/setembro.
-        assert!(
-            v.movements
-                .iter()
-                .all(|r| r.occurred_on.as_str() < "2026-08")
-        );
+        assert_eq!(v.totals.total_minor, 290_000);
+        assert_eq!(v.saved_note, "R$ 2.300,00 guardados em julho");
+        assert_eq!(v.month_deposited, "R$ 2.300,00");
+        assert_eq!(v.month_deposit_count, 3);
+        assert_eq!(v.month_withdrawn, "R$ 0,00");
+        assert_eq!(v.month_withdrawal_count, 0);
+        // Lista so de julho: M09 (15), M08 (10), M01 (06); junho e maio ficam de fora.
+        let ids: Vec<&str> = v.movements.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["M09", "M08", "M01"]);
+        assert_eq!(v.movement_count, 3);
+        // Mes sem movimento: lista vazia ("Sem movimentacoes neste mes").
+        let vazio = build_reserves(&ds, "2026-09-24", "2026-04", false);
+        assert!(vazio.movements.is_empty());
+        assert_eq!(vazio.movement_count, 0);
     }
 
     #[test]
     fn variacao_em_12_meses() {
+        use crate::dashboard::dataset::{RESERVE_MOVEMENTS, RawRow};
         let ds = fixtures_with_reserves();
+        // Um ano antes nao havia nada: so o valor, sem porcentagem.
         let v = build_reserves(&ds, "2026-09-24", "2026-09", false);
-        let antes = total_until(&ds, "2025-09");
-        assert_eq!(v.year_delta_minor, v.totals.total_minor - antes);
-        assert_eq!(v.year_delta_pct.is_some(), antes > 0);
-        // Mes sem nada antes: sem porcentagem.
+        assert_eq!(v.year_delta_minor, 603_000);
+        assert_eq!(v.year_delta, "+R$ 6.030,00");
+        assert_eq!(v.year_delta_pct, None);
         let cedo = build_reserves(&ds, "2026-09-24", "2025-01", false);
         assert_eq!(cedo.year_delta_pct, None);
+        let mv = |id: &str, seq: i64, amount: i64, on: &str| RawRow {
+            table: RESERVE_MOVEMENTS.into(),
+            id: id.into(),
+            deleted_at: None,
+            seq,
+            data: serde_json::json!({ "reserveId": "RE1", "amountMinor": amount,
+                "occurredOn": on, "reason": "other" })
+            .to_string(),
+        };
+        // Base de R$ 3.015 em setembro/2025: 6.030 contra 3.015 = +200%.
+        let mut up = fixtures_with_reserves();
+        up.apply([mv("MA", 700, 301_500, "2025-09-10")]);
+        let v = build_reserves(&up, "2026-09-24", "2026-09", false);
+        assert_eq!(v.totals.total_minor, 904_500);
+        assert_eq!(v.year_delta_minor, 603_000);
+        assert_eq!(v.year_delta, "+R$ 6.030,00");
+        assert_eq!(v.year_delta_pct.as_deref(), Some("+200%"));
+        // Base de R$ 12.060 e uma retirada igual em janeiro: o total fica em 6.030, -50%.
+        let mut down = fixtures_with_reserves();
+        down.apply([
+            mv("MA", 700, 1_206_000, "2025-09-10"),
+            mv("MB", 701, -1_206_000, "2026-01-10"),
+        ]);
+        let v = build_reserves(&down, "2026-09-24", "2026-09", false);
+        assert_eq!(v.totals.total_minor, 603_000);
+        assert_eq!(v.year_delta_minor, -603_000);
+        assert_eq!(v.year_delta, "\u{2212}R$ 6.030,00");
+        assert_eq!(v.year_delta_pct.as_deref(), Some("\u{2212}50%"));
+        // Ocultar valores esconde o valor, nao a porcentagem.
+        let h = build_reserves(&down, "2026-09-24", "2026-09", true);
+        assert_eq!(h.year_delta_pct.as_deref(), Some("\u{2212}50%"));
+        assert!(!h.year_delta.contains("6.030"));
     }
 
     #[test]

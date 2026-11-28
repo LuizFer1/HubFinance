@@ -3331,6 +3331,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn mes_anterior_recalcula_a_tela_reservas() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx, _tx) = app_with_reserves(dir.path());
+        let _ = update(&mut app, Msg::SelectScreen(Screen::Reserves));
+        assert_eq!(app.reserves.current_month, "2026-09");
+        assert_eq!(app.reserves.totals.total_minor, 603_000);
+        let _ = update(&mut app, Msg::PrevMonth);
+        assert_eq!(app.reserves.current_month, "2026-08");
+        let ago = build_reserves(&app.scope, "2026-09-24", "2026-08", false);
+        assert_eq!(app.reserves, ago);
+        // Fim de agosto: 603.000 menos o que entrou em setembro (238.000 - 5.000, so vivas).
+        assert_eq!(app.reserves.totals.total_minor, 370_000);
+        assert!(!app.reserves.partial);
+        assert!(
+            app.reserves
+                .movements
+                .iter()
+                .all(|m| m.occurred_on.starts_with("2026-08"))
+        );
+    }
+
+    #[test]
     fn app_nasce_com_reservas_padrao() {
         let dir = tempfile::tempdir().unwrap();
         let (cmd_tx, _rx) = mpsc::unbounded_channel();

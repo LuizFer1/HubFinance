@@ -799,8 +799,24 @@ pub struct MonthMovements {
 }
 
 pub fn month_movements(dataset: &Dataset, month: &str) -> MonthMovements {
+    sum_movements(movements_in_month(dataset, month))
+}
+
+/// Como `month_movements`, mas so de reservas vivas: o conjunto da lista "Movimentacoes do mes"
+/// e do card Total da tela Reservas (decisao 13). Os cards "Guardado/Retirado em <mes>" dessa
+/// tela usam este, para que a contagem ("N movimentacoes") bata com as linhas listadas; o card
+/// do Dashboard continua em `month_movements` (o liquido de `savedInMonth`).
+pub fn month_movements_alive(dataset: &Dataset, month: &str) -> MonthMovements {
+    sum_movements(
+        dataset
+            .alive_reserve_movements()
+            .filter(|m| month_of(&m.occurred_on) == month),
+    )
+}
+
+fn sum_movements<'a>(items: impl Iterator<Item = &'a ReserveMovement>) -> MonthMovements {
     let mut out = MonthMovements::default();
-    for m in movements_in_month(dataset, month) {
+    for m in items {
         match m.kind {
             MovementKind::Deposit => {
                 out.deposited_minor = out.deposited_minor.saturating_add(m.amount_minor);

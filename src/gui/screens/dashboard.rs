@@ -28,6 +28,7 @@ use crate::gui::components::empty::EmptyState;
 use crate::gui::components::focus;
 use crate::gui::components::money::Money;
 use crate::gui::components::progress::Progress;
+use crate::gui::components::sparkle::sparkle;
 use crate::gui::components::tooltip::Line;
 use crate::gui::fonts;
 use crate::gui::icons::{Icon, icon};
@@ -1333,41 +1334,6 @@ fn show_narrow_blocks(columns: u8) -> bool {
     columns != 3
 }
 
-/// Brilho decorativo do card Negocio (Main.dc.html: svg 220x220, viewBox 100, branco a 22 %,
-/// `right -44 / top -36`, cortado pelo `overflow: hidden` do card). Pintado com path porque o
-/// gpui nao tem svg inline; o card o recebe como primeiro filho absoluto, atras do conteudo.
-fn sparkle() -> AnyElement {
-    const SIZE: f32 = 220.0;
-    let layer = gpui::canvas(
-        |_, _, _| (),
-        |bounds, _, window, _| {
-            let k = SIZE / 100.0;
-            let p = |x: f32, y: f32| {
-                gpui::point(bounds.origin.x + px(x * k), bounds.origin.y + px(y * k))
-            };
-            let mut b = gpui::PathBuilder::fill();
-            b.move_to(p(50.0, 0.0));
-            b.cubic_bezier_to(p(100.0, 50.0), p(54.0, 34.0), p(66.0, 46.0));
-            b.cubic_bezier_to(p(50.0, 100.0), p(66.0, 54.0), p(54.0, 66.0));
-            b.cubic_bezier_to(p(0.0, 50.0), p(46.0, 66.0), p(34.0, 54.0));
-            b.cubic_bezier_to(p(50.0, 0.0), p(34.0, 46.0), p(46.0, 34.0));
-            b.close();
-            if let Ok(path) = b.build() {
-                window.paint_path(path, rgba(255, 255, 255, 0.22));
-            }
-        },
-    )
-    .size_full();
-    div()
-        .absolute()
-        .right(px(-44.0))
-        .top(px(-36.0))
-        .w(px(SIZE))
-        .h(px(SIZE))
-        .child(layer)
-        .into_any_element()
-}
-
 fn business_card(t: &'static Tokens, b: &DeskBusiness, narrow: bool) -> AnyElement {
     let ink = t.on_highlight;
     let muted = t.on_highlight_muted;
@@ -1446,7 +1412,7 @@ fn business_card(t: &'static Tokens, b: &DeskBusiness, narrow: bool) -> AnyEleme
         .min_w_0()
         .relative()
         .overflow_hidden()
-        .child(sparkle())
+        .child(sparkle(220.0, -44.0, -36.0))
         .child(div().flex().child(pill))
         .child(
             div()

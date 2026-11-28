@@ -24,6 +24,7 @@ pub mod radio;
 pub mod segmented;
 #[cfg(debug_assertions)]
 pub mod showcase;
+pub mod sparkle;
 pub mod stat;
 pub mod status_chip;
 pub mod stepper;

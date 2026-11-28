@@ -3098,6 +3098,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn mes_atual_vai_ao_ultimo_mes_e_zera_a_paginacao() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx, _tx) = app_with_fixtures(dir.path());
+        let last = app.months.len() - 1;
+        // Ja no ultimo mes: nao mexe em nada (nem no que o usuario carregou).
+        app.visible_rows = 100;
+        app.upcoming_expanded = true;
+        let _ = update(&mut app, Msg::CurrentMonth);
+        assert_eq!(app.month_idx, last);
+        assert_eq!(app.visible_rows, 100);
+        assert!(app.upcoming_expanded);
+        // Longe do ultimo: vai a ele, zera a paginacao e recolhe "Proximas saidas".
+        let _ = update(&mut app, Msg::PrevMonth);
+        let _ = update(&mut app, Msg::PrevMonth);
+        app.visible_rows = 150;
+        app.upcoming_expanded = true;
+        let _ = update(&mut app, Msg::CurrentMonth);
+        assert_eq!(app.month_idx, last);
+        assert_eq!(app.visible_rows, PAGE_STEP);
+        assert!(!app.upcoming_expanded);
+    }
+
+    #[test]
     fn seletor_de_mes_satura_nos_limites() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _rx, _tx) = app_with_fixtures(dir.path());

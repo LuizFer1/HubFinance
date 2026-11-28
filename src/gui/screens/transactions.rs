@@ -4,9 +4,12 @@
 //! A tela só lê o `TransactionsView` pronto: texto de dinheiro, plural e rótulo de dia vêm do
 //! modelo, senão o número vazaria por cima do botão "Ocultar valores".
 
+use std::cell::RefCell;
+
 use gpui::{
     AnyElement, App, ClickEvent, Div, Entity, FocusHandle, Hsla, IntoElement, MouseButton,
-    ParentElement as _, Role, SharedString, Styled as _, Window, deferred, div, prelude::*, px,
+    ParentElement as _, Role, ScrollHandle, SharedString, Styled as _, Window, deferred, div,
+    prelude::*, px,
 };
 
 use crate::dashboard::contract::{Kind, ReportState};
@@ -19,6 +22,7 @@ use crate::gui::components::card::Card;
 use crate::gui::components::empty::EmptyState;
 use crate::gui::components::focus;
 use crate::gui::components::money::Money;
+use crate::gui::components::sparkle::sparkle;
 use crate::gui::components::stat::Stat;
 use crate::gui::fonts;
 use crate::gui::icons::{Icon, icon};
@@ -46,6 +50,11 @@ pub struct TransactionsFocus {
     pub clear: FocusHandle,
     pub load_more: FocusHandle,
     pub empty_action: FocusHandle,
+    /// Rolagem da lista: o gpui guarda o deslocamento pelo id entre quadros, então trocar de mês
+    /// ou de filtro deixaria a lista no meio da nova. Zera-se em `reset_scroll`.
+    pub scroll: ScrollHandle,
+    /// Mês e filtros do último quadro, para saber quando a lista deve voltar ao topo.
+    scroll_key: RefCell<String>,
 }
 
 impl TransactionsFocus {
@@ -58,6 +67,17 @@ impl TransactionsFocus {
             clear: cx.focus_handle().tab_stop(true),
             load_more: cx.focus_handle().tab_stop(true),
             empty_action: cx.focus_handle().tab_stop(true),
+            scroll: ScrollHandle::new(),
+            scroll_key: RefCell::new(String::new()),
+        }
+    }
+
+    /// Volta a lista ao topo quando o mês ou os filtros mudaram desde o último quadro.
+    fn reset_scroll(&self, app: &Model) {
+        let key = format!("{}|{:?}", app.month_idx, app.filters);
+        if *self.scroll_key.borrow() != key {
+            *self.scroll_key.borrow_mut() = key;
+            self.scroll.set_offset(gpui::point(px(0.0), px(0.0)));
         }
     }
 }
@@ -148,6 +168,7 @@ pub fn render(
     if screen_arrival(app, !v.is_empty_hub) == Arrival::Opening {
         return opening(t);
     }
+    focus.reset_scroll(app);
     let kind = empty_kind(v, &app.filters);
     let mut root = div()
         .relative()
@@ -238,6 +259,8 @@ fn summary(t: &'static Tokens, v: &TransactionsView) -> Div {
         .as_ref()
         .map(|d| format!("{} {}", d.value, d.suffix));
     let balance = Card::highlight(t)
+        .relative()
+        .overflow_hidden()
         .flex_1()
         .min_w(px(280.0))
         .min_h(px(120.0))
@@ -246,6 +269,7 @@ fn summary(t: &'static Tokens, v: &TransactionsView) -> Div {
         .gap(px(16.0))
         .px(px(24.0))
         .py(px(22.0))
+        .child(sparkle(150.0, -34.0, -40.0))
         .child(
             div()
                 .flex()
@@ -348,7 +372,9 @@ fn list_card(
         .child(head);
     match kind {
         Some(k) => card.child(empty(t, app, state, focus, k)),
-        None => card.child(table(t, v)).child(footer(t, v, state, focus)),
+        None => card
+            .child(table(t, v, focus))
+            .child(footer(t, v, state, focus)),
     }
 }
 
@@ -366,12 +392,46 @@ fn filters(
         .gap(px(10.0))
         .child(category_pill(t, app, &state, focus))
         .child(authors(t, app, &state, focus))
-        .child(
-            Button::new("lanc-limpar", "Limpar filtros", Variant::Ghost, t)
-                .disabled(!app.filters.is_active())
-                .focus(&focus.clear)
-                .on_click(move |_, cx: &mut App| dispatch_later(&state, Msg::ClearFilters, cx)),
-        )
+        .child(clear_button(t, app.filters.is_active(), &state, focus))
+}
+
+/// "Limpar filtros" do design (Estados): dourado e 600 com filtro ligado; sem filtro, `muted`,
+/// 500 e a 50 %. O `Button` fantasma pinta `text`, por isso a tela tem o seu.
+fn clear_button(
+    t: &'static Tokens,
+    on: bool,
+    state: &Entity<HubState>,
+    focus: &TransactionsFocus,
+) -> gpui::Stateful<Div> {
+    let state = state.clone();
+    let hover = t.surface_2;
+    let base = div()
+        .id("lanc-limpar")
+        .role(Role::Button)
+        .aria_label("Limpar filtros")
+        .flex()
+        .items_center()
+        .h(px(40.0))
+        .rounded_full()
+        .text_size(px(13.0))
+        .child("Limpar filtros");
+    if !on {
+        return base
+            .px(px(12.0))
+            .font_weight(fonts::weight(500))
+            .text_color(t.muted)
+            .opacity(0.5);
+    }
+    base.px(px(14.0))
+        .font_weight(fonts::weight(600))
+        .text_color(t.accent)
+        .track_focus(&focus.clear)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .focus_visible(focus::style(t, t.surface))
+        .on_click(move |_, _: &mut Window, cx: &mut App| {
+            dispatch_later(&state, Msg::ClearFilters, cx);
+        })
 }
 
 fn category_pill(
@@ -385,7 +445,7 @@ fn category_pill(
     let label = selected.map_or("Todas", |c| c.name.as_str());
     // Pílula destacada em dourado quando há filtro de categoria (Estados · filtros ativos).
     let (bg, fg, muted) = if selected.is_some() {
-        (t.accent_900, t.accent_200, t.accent_200)
+        (t.accent_900, t.accent_200, t.accent_200.opacity(0.85))
     } else {
         (t.surface_2, t.text, t.muted)
     };
@@ -407,6 +467,9 @@ fn category_pill(
         .px(px(14.0))
         .rounded_full()
         .bg(bg)
+        // Anel interno de 1 px (`inset 0 0 0 1px var(--accent)`): a borda do gpui fica dentro
+        // da caixa, como o inset do design.
+        .when(selected.is_some(), |d| d.border_1().border_color(t.accent))
         .cursor_pointer()
         .focus_visible(focus::style(t, t.surface))
         .on_click(toggle)
@@ -423,7 +486,11 @@ fn category_pill(
                 .text_color(fg)
                 .child(SharedString::from(label.to_string())),
         )
-        .child(icon(Icon::ChevronDown, px(14.0), muted));
+        .child(icon(
+            Icon::ChevronDown,
+            px(14.0),
+            if selected.is_some() { fg } else { muted },
+        ));
     let mut wrap = div().relative().child(button);
     if app.cat_menu_open {
         wrap = wrap.child(
@@ -536,6 +603,7 @@ fn authors(
             .id(("lanc-autor", i))
             .role(Role::Button)
             .aria_label(SharedString::from(label.clone()))
+            .aria_toggled(on.into())
             .when_some(focus.authors.get(i), |d, h| d.track_focus(h))
             .flex()
             .items_center()
@@ -614,7 +682,7 @@ fn fr(weight: f32) -> Div {
     d
 }
 
-fn table(t: &'static Tokens, v: &TransactionsView) -> Div {
+fn table(t: &'static Tokens, v: &TransactionsView, focus: &TransactionsFocus) -> Div {
     let head_cell = |d: Div, text: &'static str| {
         d.text_size(px(12.0))
             .text_color(t.muted)
@@ -669,6 +737,7 @@ fn table(t: &'static Tokens, v: &TransactionsView) -> Div {
         .child(
             div()
                 .id("lanc-linhas")
+                .track_scroll(&focus.scroll)
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -703,6 +772,7 @@ fn table_row(t: &'static Tokens, i: usize, row: &ListRow) -> gpui::Stateful<Div>
     };
     div()
         .id(("lanc-linha", i))
+        .text_size(px(14.0))
         .flex()
         .items_center()
         .h(px(ROW_HEIGHT))
@@ -845,8 +915,9 @@ fn empty(
     div()
         .flex()
         .flex_col()
+        .flex_1()
+        .justify_center()
         .items_center()
-        .px(px(24.0))
         .py(px(32.0))
         .child(body)
 }
@@ -942,21 +1013,135 @@ mod tests {
         mount(app, false);
     }
 
+    fn view_com_filtro() -> TransactionsView {
+        TransactionsView {
+            in_month_label: "em novembro".into(),
+            selected_category: Some(CategoryOption {
+                key: Some("c1".into()),
+                name: "Lazer".into(),
+                color: "sky".into(),
+                count: 3,
+            }),
+            authors: vec![crate::dashboard::view::AuthorOption {
+                id: "u1".into(),
+                name: "Rafael".into(),
+                color: "sky".into(),
+                avatar_uri: None,
+            }],
+            ..TransactionsView::default()
+        }
+    }
+
+    fn so_autor(key: &str) -> Filters {
+        Filters {
+            authors: [key.to_string()].into_iter().collect(),
+            ..Filters::default()
+        }
+    }
+
+    #[test]
+    fn texto_do_vazio_com_filtros() {
+        let v = view_com_filtro();
+        let sem_categoria = TransactionsView {
+            selected_category: None,
+            ..v.clone()
+        };
+        let categoria = Filters {
+            category: Some("c1".into()),
+            ..Filters::default()
+        };
+        assert_eq!(
+            filtered_text(&v, &categoria),
+            "Nenhum lançamento de Lazer em novembro."
+        );
+        assert_eq!(
+            filtered_text(&sem_categoria, &so_autor("u1")),
+            "Nenhum lançamento feito por Rafael em novembro."
+        );
+        let os_dois = Filters {
+            category: Some("c1".into()),
+            ..so_autor("u1")
+        };
+        assert_eq!(
+            filtered_text(&v, &os_dois),
+            "Nenhum lançamento de Lazer feito por Rafael em novembro."
+        );
+        assert_eq!(
+            filtered_text(&sem_categoria, &so_autor(NONE_KEY)),
+            "Nenhum lançamento feito por Sem autor em novembro."
+        );
+        assert_eq!(
+            filtered_text(&sem_categoria, &so_autor("sumiu")),
+            "Nenhum lançamento feito por autor removido em novembro."
+        );
+        assert_eq!(
+            filtered_text(&sem_categoria, &Filters::default()),
+            "Nenhum lançamento com esses filtros em novembro."
+        );
+    }
+
+    fn linha(report_state: Option<ReportState>, recurrence: Option<&str>) -> ListRow {
+        ListRow {
+            id: "x".into(),
+            occurred_on: "2026-11-01".into(),
+            description: "Teste".into(),
+            kind: Kind::Expense,
+            amount_minor: 100,
+            amount: "−R$ 1,00".into(),
+            category_name: "Lazer".into(),
+            category_color: None,
+            category_icon: None,
+            author: None,
+            payment_name: "Pix".into(),
+            payment_icon: "circle-dashed".into(),
+            recurrence_label: recurrence.map(Into::into),
+            report_state,
+        }
+    }
+
+    #[test]
+    fn subtitulo_da_linha() {
+        assert_eq!(
+            subtitle(&linha(Some(ReportState::Transfer), Some("Mensal"))).as_deref(),
+            Some("Transferência · não soma")
+        );
+        assert_eq!(
+            subtitle(&linha(Some(ReportState::Hidden), None)).as_deref(),
+            Some("Fora das somas")
+        );
+        assert_eq!(
+            subtitle(&linha(None, Some("Mensal"))).as_deref(),
+            Some("Mensal")
+        );
+        assert_eq!(subtitle(&linha(None, None)), None);
+    }
+
     #[test]
     fn vazios() {
         let mut app = with_data();
         assert_eq!(empty_kind(&app.transactions, &app.filters), None);
+        // Mes: as fixtures tem 12 meses e so alguns com lancamento; um filtro de categoria que
+        // nao existe no mes tambem esvazia, entao o vazio de mes e forjado esvaziando a lista.
+        let mut vazio = app.transactions.clone();
+        vazio.list.count = 0;
+        assert_eq!(
+            empty_kind(&vazio, &Filters::default()),
+            Some(EmptyKind::Month)
+        );
+        let ativo = Filters {
+            category: Some("c".into()),
+            ..Filters::default()
+        };
+        assert_eq!(empty_kind(&vazio, &ativo), Some(EmptyKind::Filters));
+        vazio.is_empty_hub = true;
+        assert_eq!(empty_kind(&vazio, &ativo), Some(EmptyKind::Hub));
+        assert_eq!(
+            empty_kind(&vazio, &Filters::default()),
+            Some(EmptyKind::Hub)
+        );
+        // E o vazio de mes de verdade, desenhado: volta ao corrente.
         let _ = crate::ui_model::app::update(&mut app, Msg::PrevMonth);
-        while app.month_idx > 0 && app.transactions.list.count > 0 {
-            let _ = crate::ui_model::app::update(&mut app, Msg::PrevMonth);
-        }
-        if app.transactions.list.count == 0 {
-            assert_eq!(
-                empty_kind(&app.transactions, &app.filters),
-                Some(EmptyKind::Month)
-            );
-            let _ = crate::ui_model::app::update(&mut app, Msg::CurrentMonth);
-            assert_eq!(app.month_idx + 1, app.months.len());
-        }
+        let _ = crate::ui_model::app::update(&mut app, Msg::CurrentMonth);
+        assert_eq!(app.month_idx + 1, app.months.len());
     }
 }

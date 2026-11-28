@@ -1,6 +1,5 @@
-//! Dashboard (Main · "Como estou", "Negócio · PJ", "Reserva" e "Histórico"). Parte 1 da tela:
-//! a linha "Para onde foi / O que vem / Recentes / Pessoas" e os estados de chegada entram na
-//! Tarefa 19.
+//! Dashboard (Main · "Como estou", "Negócio · PJ", "Reserva", "Histórico", a linha "Para onde
+//! foi / O que vem / Recentes / Pessoas", o rodapé e os estados de chegada de `shell::arrival`).
 //!
 //! A tela so le o `DeskView` pronto: nenhum texto de dinheiro e formatado aqui, senao o numero
 //! vazaria por cima do botao "Ocultar valores".
@@ -10,14 +9,21 @@ use gpui::{
     SharedString, Styled as _, Window, div, prelude::*, px, relative,
 };
 
+use crate::dashboard::aggregate::NO_CATEGORY_COLOR;
 use crate::dashboard::desk::{
-    DeskBusiness, DeskDelta, DeskEmergency, DeskHistory, DeskHowAmI, DeskMonth, DeskReserve,
-    DeskTip,
+    DeskBusiness, DeskDelta, DeskDue, DeskEmergency, DeskHistory, DeskHowAmI, DeskMonth,
+    DeskPeople, DeskPerson, DeskRecent, DeskRecentLine, DeskReserve, DeskTip, DeskUpcoming,
+    DeskWhere,
 };
 use crate::dashboard::grafite::{LabeledValue, Tone};
 use crate::dashboard::money::BigMoney;
 use crate::gui::charts::bars::{BarMonth, BarTip, GroupedBars, MiniBars};
+use crate::gui::charts::donut::Donut;
+use crate::gui::components::avatar::{Avatar, profile_color};
+use crate::gui::components::button::{Button, Variant};
 use crate::gui::components::card::Card;
+use crate::gui::components::category_tile::CategoryTile;
+use crate::gui::components::empty::EmptyState;
 use crate::gui::components::focus;
 use crate::gui::components::money::Money;
 use crate::gui::components::progress::Progress;
@@ -27,6 +33,8 @@ use crate::gui::icons::{Icon, icon};
 use crate::gui::root::{HubState, dispatch_later};
 use crate::gui::theme::{Tokens, rgba};
 use crate::ui_model::app::{App as Model, Msg, Screen};
+use crate::ui_model::shell::{Arrival, OPENING_TEXT, screen_arrival};
+use crate::ui_model::time;
 
 /// Teto do eixo das barras: o `DeskView` entrega frações (0..=1) e o canvas trabalha em
 /// inteiros; mil passos dão resolução de sobra sem tocar em dinheiro de verdade.
@@ -55,6 +63,9 @@ pub fn span(columns: u8, wanted: u8) -> u16 {
 pub struct DashboardFocus {
     pub transactions: FocusHandle,
     pub reserves: FocusHandle,
+    pub all: FocusHandle,
+    pub people: FocusHandle,
+    pub connection: FocusHandle,
 }
 
 impl DashboardFocus {
@@ -62,6 +73,9 @@ impl DashboardFocus {
         DashboardFocus {
             transactions: cx.focus_handle().tab_stop(true),
             reserves: cx.focus_handle().tab_stop(true),
+            all: cx.focus_handle().tab_stop(true),
+            people: cx.focus_handle().tab_stop(true),
+            connection: cx.focus_handle().tab_stop(true),
         }
     }
 }
@@ -80,7 +94,103 @@ fn tone_color(t: &Tokens, tone: Tone) -> Hsla {
     }
 }
 
+/// Áreas da linha `r3` do design (`grid-template-areas`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Area {
+    Where,
+    Upcoming,
+    Recent,
+    People,
+}
+
+/// Onde uma área cai na grade (linhas e colunas contadas de 1, como no CSS).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub col: i16,
+    pub row: i16,
+    pub row_span: u16,
+}
+
+/// Layout de áreas do design: 3 colunas `'para vem rec' 'para vem pes'` (os dois primeiros com
+/// 2 linhas de altura), 2 colunas `"para vem" "rec pes"` e 1 coluna empilhada. Função pura para
+/// o corte de largura ser testável sem janela.
+pub fn r3_cell(columns: u8, area: Area) -> Cell {
+    let cell = |col, row, row_span| Cell { col, row, row_span };
+    match (columns, area) {
+        (3, Area::Where) => cell(1, 1, 2),
+        (3, Area::Upcoming) => cell(2, 1, 2),
+        (3, Area::Recent) => cell(3, 1, 1),
+        (3, Area::People) => cell(3, 2, 1),
+        (2, Area::Where) => cell(1, 1, 1),
+        (2, Area::Upcoming) => cell(2, 1, 1),
+        (2, Area::Recent) => cell(1, 2, 1),
+        (2, Area::People) => cell(2, 2, 1),
+        (_, Area::Where) => cell(1, 1, 1),
+        (_, Area::Upcoming) => cell(1, 2, 1),
+        (_, Area::Recent) => cell(1, 3, 1),
+        (_, Area::People) => cell(1, 4, 1),
+    }
+}
+
+fn place<T: gpui::Styled>(d: T, columns: u8, area: Area) -> T {
+    let c = r3_cell(columns, area);
+    d.col_start(c.col).row_start(c.row).row_span(c.row_span)
+}
+
+/// Rodapé: "Atualizado às 15:29 · 62 lançamentos"; sem sync, "Ainda sem sync · 0 lançamentos".
+/// O horário vem do snapshot (`refreshed_at`), nunca do relógio da tela.
+pub fn footer_text(updated: Option<&str>, count: &str, synced: bool) -> String {
+    match (synced, updated) {
+        (true, Some(at)) => format!("Atualizado às {at} · {count}"),
+        (true, None) => count.to_string(),
+        (false, _) => format!("Ainda sem sync · {count}"),
+    }
+}
+
+fn footer(t: &'static Tokens, app: &Model, synced: bool) -> AnyElement {
+    let updated = app
+        .snapshot
+        .dashboard
+        .refreshed_at
+        .map(|at| time::format_time(::time::OffsetDateTime::from(at), app.offset));
+    let count = if synced {
+        app.desk.footer.count.clone()
+    } else {
+        "0 lançamentos".to_string()
+    };
+    let dot = if synced { t.income } else { t.muted };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(2.0))
+        .text_size(px(12.0))
+        .text_color(t.muted)
+        .child(div().size(px(6.0)).flex_none().rounded_full().bg(dot))
+        .child(SharedString::from(footer_text(
+            updated.as_deref(),
+            &count,
+            synced,
+        )))
+        .into_any_element()
+}
+
 pub fn render(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &DashboardFocus,
+) -> AnyElement {
+    match screen_arrival(app, !app.dashboard.is_empty) {
+        Arrival::Data => data(t, app, state, focus),
+        Arrival::Opening => opening(t),
+        Arrival::FirstUse => first_use(t, app, state, focus),
+        Arrival::Waiting(line) => waiting(t, app, &line, state, focus),
+        Arrival::Empty => empty(t, app, state, focus),
+    }
+}
+
+fn data(
     t: &'static Tokens,
     app: &Model,
     state: &Entity<HubState>,
@@ -99,15 +209,704 @@ pub fn render(
     if let Some(business) = &desk.business {
         grid = grid.child(business_card(t, business, narrow));
     }
-    grid.child(reserve_card(
+    let grid = grid
+        .child(reserve_card(
+            t,
+            &desk.reserve,
+            narrow,
+            state,
+            &focus.reserves,
+        ))
+        .child(history_card(t, &desk.history).col_span(wide));
+    // Linha r3: grade própria, com as áreas do design. Sem "O que vem" (mês fechado) ou sem
+    // "Pessoas" (um autor só) a área some e as outras mantêm a posição, como no CSS.
+    let mut r3 = div()
+        .grid()
+        .grid_cols(u16::from(cols))
+        .gap(px(20.0))
+        .w_full()
+        .child(place(where_card(t, &desk.where_it_went), cols, Area::Where));
+    if let Some(up) = &desk.upcoming {
+        r3 = r3.child(place(upcoming_card(t, up), cols, Area::Upcoming));
+    }
+    r3 = r3.child(place(
+        recent_card(t, &desk.recent, state, &focus.all),
+        cols,
+        Area::Recent,
+    ));
+    if let Some(people) = &desk.people {
+        r3 = r3.child(place(
+            people_card(t, people, state, &focus.people),
+            cols,
+            Area::People,
+        ));
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(20.0))
+        .w_full()
+        .child(grid)
+        .child(r3)
+        .child(footer(t, app, true))
+        .into_any_element()
+}
+
+/// "Abrindo": esqueleto de blocos `surface_2` enquanto o núcleo sobe. Dizer "Nenhum dado" nesse
+/// intervalo seria um vazio falso (`Arrival::Opening`).
+fn opening(t: &'static Tokens) -> AnyElement {
+    let block = |h: f32| div().w_full().h(px(h)).rounded(px(24.0)).bg(t.surface_2);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(20.0))
+        .w_full()
+        .child(
+            div()
+                .text_size(px(13.0))
+                .text_color(t.muted)
+                .child(OPENING_TEXT),
+        )
+        .child(block(120.0))
+        .child(
+            div()
+                .flex()
+                .gap(px(20.0))
+                .child(div().flex_1().child(block(180.0)))
+                .child(div().flex_1().child(block(180.0))),
+        )
+        .child(block(120.0))
+        .into_any_element()
+}
+
+/// Botão "Ir para Conexão": só navega; o hub nunca cria dado.
+fn connect_button(t: &'static Tokens, state: &Entity<HubState>, focus: &DashboardFocus) -> Button {
+    let state = state.clone();
+    Button::new("dash-ir-conexao", "Ir para Conexão", Variant::Primary, t)
+        .focus(&focus.connection)
+        .on_click(move |_, cx: &mut App| {
+            dispatch_later(&state, Msg::SelectScreen(Screen::Connection), cx);
+        })
+}
+
+/// Passo numerado do primeiro uso: os passos são uma sequência real (parear, confiar no
+/// certificado, sincronizar), por isso levam número.
+fn step(t: &'static Tokens, n: u8, title: &str, body: &str) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .gap(px(14.0))
+        .child(
+            div()
+                .size(px(28.0))
+                .flex_none()
+                .rounded_full()
+                .bg(t.accent_900)
+                .text_color(t.accent_200)
+                .text_size(px(13.0))
+                .font_weight(fonts::weight(600))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(SharedString::from(n.to_string())),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(fonts::weight(500))
+                        .child(SharedString::from(title.to_string())),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(t.muted)
+                        .child(SharedString::from(body.to_string())),
+                ),
+        )
+}
+
+const LAN_NOTE: &str = "Os dados viajam só pela rede de casa.";
+
+/// "Comece por aqui": núcleo no ar, hub vazio e nenhum aparelho pareado.
+fn first_use(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &DashboardFocus,
+) -> AnyElement {
+    let card = Card::new(t)
+        .gap(px(20.0))
+        .child(
+            div()
+                .text_size(px(18.0))
+                .font_weight(fonts::weight(500))
+                .child("Comece por aqui"),
+        )
+        .child(step(
+            t,
+            1,
+            "Conecte um celular",
+            "Pareie pelo QR code em Conexão.",
+        ))
+        .child(step(t, 2, "Instale o certificado", "Uma vez por celular."))
+        .child(step(
+            t,
+            3,
+            "Faça o primeiro sync",
+            "No app: Ajustes > Sincronizar com o hub.",
+        ))
+        .child(div().flex().child(connect_button(t, state, focus)))
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(t.muted)
+                .child(LAN_NOTE),
+        );
+    arrival_column(t, card, app)
+}
+
+/// Há aparelho pareado mas nada chegou: o passo que falta é o sync.
+fn waiting(
+    t: &'static Tokens,
+    app: &Model,
+    line: &str,
+    state: &Entity<HubState>,
+    focus: &DashboardFocus,
+) -> AnyElement {
+    let card = Card::new(t)
+        .gap(px(20.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(div().size(px(8.0)).rounded_full().bg(t.warning))
+                .child(
+                    div()
+                        .text_size(px(18.0))
+                        .font_weight(fonts::weight(500))
+                        .child(SharedString::from(line.to_string())),
+                ),
+        )
+        .child(step(
+            t,
+            3,
+            "Faça o primeiro sync",
+            "No app: Ajustes > Sincronizar com o hub.",
+        ))
+        .child(div().flex().child(connect_button(t, state, focus)))
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(t.muted)
+                .child(LAN_NOTE),
+        );
+    arrival_column(t, card, app)
+}
+
+/// "Nenhum dado por aqui ainda" (Estados): o card É o estado vazio, com 32/24 de padding.
+fn empty(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &DashboardFocus,
+) -> AnyElement {
+    let card = Card::new(t).px(px(24.0)).py(px(32.0)).child(
+        EmptyState::new(
+            Icon::Pie,
+            "Nenhum dado por aqui ainda",
+            "Aguardando o primeiro sync. Pareie um celular na tela Conexão e toque em \
+             “Sincronizar com o hub” no app.",
+            t,
+        )
+        .action(connect_button(t, state, focus)),
+    );
+    arrival_column(t, card, app)
+}
+
+/// Os estados sem dado: o card e, embaixo, o rodapé "Ainda sem sync · 0 lançamentos".
+fn arrival_column(t: &'static Tokens, card: Card, app: &Model) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(20.0))
+        .w_full()
+        .child(card)
+        .child(footer(t, app, false))
+        .into_any_element()
+}
+
+/// Cor do token do design (categoria ou perfil) no tema atual.
+fn token(t: &Tokens, token: &str) -> Hsla {
+    profile_color(token, t)
+}
+
+fn empty_line(t: &Tokens, text: &str) -> Div {
+    div()
+        .py(px(12.0))
+        .text_size(px(13.0))
+        .text_color(t.muted)
+        .child(SharedString::from(text.to_string()))
+}
+
+fn where_card(t: &'static Tokens, w: &DeskWhere) -> Card {
+    let mut card =
+        Card::new(t)
+            .gap(px(18.0))
+            .min_w_0()
+            .child(card_header(t, Icon::Pie, &w.title, None));
+    if let Some(empty) = &w.empty {
+        return card.child(empty_line(t, empty));
+    }
+    let values: Vec<i64> = w
+        .slices
+        .iter()
+        .map(|s| (f64::from(s.share) * 10_000.0).round() as i64)
+        .collect();
+    let colors: Vec<Hsla> = w.slices.iter().map(|s| token(t, &s.color)).collect();
+    let center = div()
+        .absolute()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(4.0))
+        .children(
+            w.total
+                .as_ref()
+                .map(|total| Money::new("onde-total", big_text(total), 20.0, t)),
+        )
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(t.muted)
+                .child(SharedString::from(w.total_caption.clone())),
+        );
+    card = card.child(
+        div().flex().justify_center().child(
+            div()
+                .relative()
+                .size(px(200.0))
+                .child(
+                    Donut::new(
+                        "onde-rosca",
+                        SharedString::from(w.chart_label.clone()),
+                        values,
+                        colors,
+                        200.0,
+                        t.divider,
+                    )
+                    .thickness(25.0),
+                )
+                .child(center),
+        ),
+    );
+    if let Some(rise) = &w.rise {
+        card = card.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(12.0))
+                .py(px(10.0))
+                .rounded(px(14.0))
+                .bg(t.surface_2)
+                .text_size(px(13.0))
+                .child(icon(Icon::ArrowUpRightW22, px(14.0), t.warning))
+                .child(SharedString::from(rise.sentence.clone())),
+        );
+    }
+    let legend = w.slices.iter().enumerate().map(|(i, s)| {
+        let name = format!("{} · {}", s.name, s.percent);
+        div()
+            .min_w_0()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .text_size(px(13.0))
+                    .child(
+                        div()
+                            .size(px(8.0))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(token(t, &s.color)),
+                    )
+                    .child(SharedString::from(name)),
+            )
+            .child(div().pl(px(16.0)).child(Money::new(
+                SharedString::from(format!("onde-{i}")),
+                s.amount.clone(),
+                14.0,
+                t,
+            )))
+    });
+    card.child(
+        div()
+            .grid()
+            .grid_cols(2)
+            .gap_x(px(16.0))
+            .gap_y(px(14.0))
+            .children(legend),
+    )
+}
+
+fn due_row(t: &'static Tokens, i: usize, d: &DeskDue) -> Div {
+    let detail = match (d.detail.is_empty(), &d.recurrence) {
+        (true, None) => String::new(),
+        (true, Some(r)) => r.clone(),
+        (false, None) => d.detail.clone(),
+        (false, Some(r)) => format!("{} · {r}", d.detail),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .child(
+            div()
+                .w(px(44.0))
+                .h(px(48.0))
+                .flex_none()
+                .rounded(px(12.0))
+                .bg(if d.invoice { t.accent_900 } else { t.surface_2 })
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(fonts::weight(600))
+                        .line_height(relative(1.1))
+                        .child(SharedString::from(d.day.clone())),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(t.muted)
+                        .child(SharedString::from(d.month.clone())),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(fonts::weight(500))
+                        .child(SharedString::from(d.title.clone())),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(t.muted)
+                        .child(SharedString::from(detail)),
+                ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .items_end()
+                .child(Money::new(
+                    SharedString::from(format!("vem-{i}")),
+                    d.amount.clone(),
+                    14.0,
+                    t,
+                ))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(t.muted)
+                        .child(SharedString::from(d.in_days.clone())),
+                ),
+        )
+}
+
+fn upcoming_card(t: &'static Tokens, u: &DeskUpcoming) -> Card {
+    let mut card = Card::new(t).gap(px(16.0)).min_w_0().child(card_header(
         t,
-        &desk.reserve,
-        narrow,
-        state,
-        &focus.reserves,
-    ))
-    .child(history_card(t, &desk.history).col_span(wide))
-    .into_any_element()
+        Icon::Calendar,
+        &u.title,
+        Some(
+            div()
+                .text_size(px(13.0))
+                .text_color(t.muted)
+                .child(SharedString::from(u.window.clone()))
+                .into_any_element(),
+        ),
+    ));
+    if let Some(empty) = &u.empty {
+        return card.child(empty_line(t, empty));
+    }
+    if let Some(total) = &u.total {
+        card = card.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .gap(px(10.0))
+                .child(Money::new("vem-total", big_text(total), 30.0, t))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(t.muted)
+                        .child(SharedString::from(u.caption.clone())),
+                ),
+        );
+    }
+    card = card.child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .children(u.items.iter().enumerate().map(|(i, d)| due_row(t, i, d))),
+    );
+    if let Some(later) = &u.later {
+        card = card.child(
+            div()
+                .mt_auto()
+                .pt(px(12.0))
+                .border_t_1()
+                .border_color(t.divider)
+                .flex()
+                .justify_between()
+                .gap(px(8.0))
+                .text_size(px(13.0))
+                .text_color(t.muted)
+                .child(SharedString::from(later.label.clone()))
+                .child(Money::new("vem-depois", later.amount.clone(), 13.0, t)),
+        );
+    }
+    card
+}
+
+fn recent_row(t: &'static Tokens, i: usize, l: &DeskRecentLine) -> Div {
+    let amount_color = if l.excluded {
+        t.muted
+    } else if l.income {
+        t.income
+    } else {
+        t.text
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .child(CategoryTile::new(l.icon.clone(), l.color.clone(), t).size(36.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(fonts::weight(500))
+                                .child(SharedString::from(l.description.clone())),
+                        )
+                        .children(l.tag.as_ref().map(|tag| {
+                            div()
+                                .px(px(8.0))
+                                .h(px(18.0))
+                                .flex()
+                                .items_center()
+                                .rounded_full()
+                                .bg(t.surface_2)
+                                .text_size(px(11.0))
+                                .text_color(t.muted)
+                                .child(SharedString::from(tag.clone()))
+                        })),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(t.muted)
+                        .child(SharedString::from(l.meta.clone())),
+                ),
+        )
+        .child(
+            Money::new(
+                SharedString::from(format!("rec-{i}")),
+                l.amount.clone(),
+                14.0,
+                t,
+            )
+            .color(amount_color),
+        )
+}
+
+fn recent_card(
+    t: &'static Tokens,
+    r: &DeskRecent,
+    state: &Entity<HubState>,
+    handle: &FocusHandle,
+) -> Card {
+    let card = Card::new(t).gap(px(16.0)).min_w_0().child(card_header(
+        t,
+        Icon::Receipt,
+        &r.title,
+        Some(link(
+            t,
+            "recentes-link",
+            &r.link,
+            Screen::Transactions,
+            state,
+            handle,
+        )),
+    ));
+    if let Some(empty) = &r.empty {
+        return card.child(empty_line(t, empty));
+    }
+    card.child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .children(r.lines.iter().enumerate().map(|(i, l)| recent_row(t, i, l))),
+    )
+}
+
+/// Cor da pessoa: o token do perfil; "Sem autor"/"Perfil removido" ficam no neutro.
+fn person_token(color: &Option<String>) -> &str {
+    color.as_deref().unwrap_or(NO_CATEGORY_COLOR)
+}
+
+fn person_row(t: &'static Tokens, i: usize, p: &DeskPerson) -> Div {
+    let detail = match &p.top {
+        Some(top) => format!("{} · {}", p.count, top.text),
+        None => p.count.clone(),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .child(Avatar::new(p.name.clone(), person_token(&p.color).to_string(), t).size(36.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .font_weight(fonts::weight(500))
+                                .child(SharedString::from(p.name.clone())),
+                        )
+                        .child(Money::new(
+                            SharedString::from(format!("pes-{i}")),
+                            p.amount.clone(),
+                            15.0,
+                            t,
+                        )),
+                )
+                .child(
+                    div().mt(px(8.0)).child(
+                        Progress::new(f64::from(p.fill), 1.0, t)
+                            .fill(profile_color(person_token(&p.color), t)),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .mt(px(6.0))
+                        .text_size(px(12.0))
+                        .text_color(t.muted)
+                        .child(SharedString::from(detail))
+                        .child(SharedString::from(p.percent.clone())),
+                ),
+        )
+}
+
+fn people_card(
+    t: &'static Tokens,
+    p: &DeskPeople,
+    state: &Entity<HubState>,
+    handle: &FocusHandle,
+) -> Card {
+    let split = p.split.iter().map(|s| {
+        div()
+            .h_full()
+            .w(relative(s.fraction))
+            .bg(profile_color(person_token(&s.color), t))
+    });
+    let legend = p.split.iter().map(|s| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .text_size(px(12.0))
+            .text_color(t.muted)
+            .child(
+                div()
+                    .size(px(8.0))
+                    .rounded_full()
+                    .bg(profile_color(person_token(&s.color), t)),
+            )
+            .child(SharedString::from(s.name.clone()))
+    });
+    Card::new(t)
+        .gap(px(16.0))
+        .min_w_0()
+        .child(card_header(
+            t,
+            Icon::People,
+            &p.title,
+            Some(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(t.muted)
+                    .child(SharedString::from(p.subtitle.clone()))
+                    .into_any_element(),
+            ),
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(18.0))
+                .children(p.rows.iter().enumerate().map(|(i, r)| person_row(t, i, r))),
+        )
+        .child(
+            div()
+                .id("pessoas-divisao")
+                .role(Role::Image)
+                .aria_label(SharedString::from(p.split_label.clone()))
+                .flex()
+                .h(px(8.0))
+                .w_full()
+                .rounded_full()
+                .overflow_hidden()
+                .gap(px(2.0))
+                .children(split),
+        )
+        .child(div().flex().gap(px(14.0)).children(legend))
+        .child(link(
+            t,
+            "pessoas-link",
+            &p.link,
+            Screen::Transactions,
+            state,
+            handle,
+        ))
 }
 
 /// Cabeçalho do card: bolinha com ícone, título 15/600 e, à direita, o que vier.
@@ -841,6 +1640,73 @@ fn history_card(t: &'static Tokens, h: &DeskHistory) -> Card {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const AREAS: [Area; 4] = [Area::Where, Area::Upcoming, Area::Recent, Area::People];
+
+    /// As larguras do teste da iced (`dashboard_monta_em_todos_os_estados_e_larguras`) cobrem
+    /// os dois lados de cada corte; aqui a conta é só das áreas, sem janela.
+    #[test]
+    fn areas_da_r3_nunca_se_sobrepoem_nem_passam_da_grade() {
+        for width in [760.0, 1100.0, 1179.0, 1180.0, 1440.0, 700.0] {
+            let cols = columns(width);
+            let mut taken = std::collections::HashSet::new();
+            for area in AREAS {
+                let c = r3_cell(cols, area);
+                assert!(c.col >= 1 && c.col <= i16::from(cols), "{width} {area:?}");
+                for row in c.row..c.row + c.row_span as i16 {
+                    assert!(taken.insert((c.col, row)), "{width}: {area:?} sobrepoe");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn r3_segue_as_areas_do_design() {
+        // 'para vem rec' / 'para vem pes': os dois primeiros ocupam as duas linhas.
+        assert_eq!(
+            r3_cell(3, Area::Where),
+            Cell {
+                col: 1,
+                row: 1,
+                row_span: 2
+            }
+        );
+        assert_eq!(r3_cell(3, Area::Upcoming).row_span, 2);
+        assert_eq!(
+            (r3_cell(3, Area::Recent).col, r3_cell(3, Area::Recent).row),
+            (3, 1)
+        );
+        assert_eq!(
+            (r3_cell(3, Area::People).col, r3_cell(3, Area::People).row),
+            (3, 2)
+        );
+        // "para vem" / "rec pes".
+        assert_eq!(
+            (r3_cell(2, Area::Recent).col, r3_cell(2, Area::Recent).row),
+            (1, 2)
+        );
+        assert_eq!(
+            (r3_cell(2, Area::People).col, r3_cell(2, Area::People).row),
+            (2, 2)
+        );
+        // Uma coluna: empilhado na ordem do design.
+        let rows: Vec<i16> = AREAS.iter().map(|a| r3_cell(1, *a).row).collect();
+        assert_eq!(rows, vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn rodape_com_e_sem_sync() {
+        assert_eq!(
+            footer_text(Some("15:29"), "62 lançamentos", true),
+            "Atualizado às 15:29 · 62 lançamentos"
+        );
+        assert_eq!(footer_text(None, "62 lançamentos", true), "62 lançamentos");
+        // Sem sync o horário não existe e a contagem é sempre zero.
+        assert_eq!(
+            footer_text(Some("15:29"), "0 lançamentos", false),
+            "Ainda sem sync · 0 lançamentos"
+        );
+    }
 
     #[test]
     fn colunas_pela_largura_da_janela() {

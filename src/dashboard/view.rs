@@ -292,6 +292,10 @@ pub fn build_reserves(dataset: &Dataset, today: &str, month: &str, hidden: bool)
     let m = Money::new(hidden);
     let current = month.to_string();
     let months = last_months(month, 12);
+    // Emergencia e caixinhas (cobertura, ETA, meses ate o prazo) sao calculadas "na data do mes
+    // escolhido", como o saldo: ver um mes passado mostra o retrato daquele mes, nao o de hoje.
+    // Por isso o ETA pode cair num mes que ja passou; manter relativo a hoje misturaria saldo de
+    // um mes com prazo de outro.
     let (emergency, rest) = ordered(dataset);
     let pots: Vec<PotRow> = rest
         .iter()
@@ -328,10 +332,12 @@ pub fn build_reserves(dataset: &Dataset, today: &str, month: &str, hidden: bool)
     let (movements, movement_count) = movements(dataset, std::slice::from_ref(&current), m);
     let axis_top = reserve_axis_top(peak);
     let mm = month_movements_alive(dataset, &current);
-    let year_delta_minor = totals
-        .total_minor
-        .saturating_sub(total_until(dataset, &shift_month(&current, -12)));
-    let year_base = totals.total_minor.saturating_sub(year_delta_minor);
+    // Base = saldo no fim do primeiro mes da janela (months[0]), o mesmo ponto que o grafico
+    // desenha primeiro; usar o mes -12 mediria uma janela de 13 meses e discordaria do aria-label.
+    let year_base = months
+        .first()
+        .map_or(0, |first| total_until(dataset, first));
+    let year_delta_minor = totals.total_minor.saturating_sub(year_base);
     let year_delta_pct = (year_base > 0).then(|| {
         let pct = div_round(year_delta_minor.saturating_mul(100), year_base);
         match pct {
@@ -853,6 +859,24 @@ mod tests {
             v.saved_note
         );
         assert_eq!(v.totals.total_minor, 290_000);
+        // Emergencia e caixinhas "na data de julho": sem historico de custo ate la, a meta nao
+        // se projeta; o ritmo e os meses ate o prazo contam a partir de julho, nao de hoje.
+        let e = v.emergency.as_ref().unwrap();
+        assert_eq!(e.balance_minor, 50_000);
+        assert_eq!(e.goal_minor, 0);
+        assert_eq!(e.eta_label, "Sem custo essencial para projetar a meta");
+        let pot = |id: &str| v.pots.iter().find(|p| p.id == id).unwrap();
+        assert_eq!(pot("RP1").balance_minor, 180_000);
+        assert_eq!(pot("RP1").meta_left, "até jul 2027 · faltam R$ 3.200");
+        assert_eq!(
+            pot("RP1").pace_label.as_deref(),
+            Some("No ritmo · guarda R$ 300/mês, precisa de R$ 267")
+        );
+        assert_eq!(
+            pot("RP2").pace_label.as_deref(),
+            Some("Abaixo do ritmo · precisa de R$ 400/mês, guarda R$ 200")
+        );
+        assert_eq!(pot("RP6").pace_label.as_deref(), Some("Meta alcançada"));
         assert_eq!(v.saved_note, "R$ 2.300,00 guardados em julho");
         assert_eq!(v.month_deposited, "R$ 2.300,00");
         assert_eq!(v.month_deposit_count, 3);
@@ -888,6 +912,14 @@ mod tests {
                 "occurredOn": on, "reason": "other" })
             .to_string(),
         };
+        // Movimento em 2025-10 (mes -11 de setembro/2026): entra na base (primeiro ponto do
+        // grafico), que o mes -12 (2025-09) nao pegaria. Total 603.000 + 100.000; base 100.000.
+        let mut onze = fixtures_with_reserves();
+        onze.apply([mv("MC", 702, 100_000, "2025-10-10")]);
+        let v = build_reserves(&onze, "2026-09-24", "2026-09", false);
+        assert_eq!(v.totals.total_minor, 703_000);
+        assert_eq!(v.year_delta_minor, 603_000);
+        assert_eq!(v.year_delta_pct.as_deref(), Some("+603%"));
         // Base de R$ 3.015 em setembro/2025: 6.030 contra 3.015 = +200%.
         let mut up = fixtures_with_reserves();
         up.apply([mv("MA", 700, 301_500, "2025-09-10")]);

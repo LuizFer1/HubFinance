@@ -42,7 +42,6 @@ pub fn modules_with_quiet(m: &QrMatrix) -> usize {
 
 /// QR quadrado de `side` px (zona de silencio incluida), com o modulo no maior tamanho inteiro
 /// que cabe: modulo fracionario borra a borda e alguns leitores falham.
-#[allow(dead_code)] // usado na Tarefa 25
 pub fn qr_view(matrix: QrMatrix, side: f32) -> impl IntoElement {
     let total = modules_with_quiet(&matrix);
     let module = (side / total as f32).floor().max(1.0);

@@ -123,7 +123,7 @@ pub(super) fn header_action(app: &State) -> Option<Element<'_, Msg>> {
             ButtonSize::Large,
             "Conectar um celular",
         )
-        .on_press(Msg::ConnectPhone)
+        .on_press(Msg::OpenConnectDialog)
         .into()
     })
 }

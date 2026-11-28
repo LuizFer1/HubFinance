@@ -118,6 +118,8 @@ pub const INITIAL_SIZE: Size = Size::new(1440.0, 900.0);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopyTarget {
     Address,
+    /// Impressao digital da CA (tela Conexao): o dono confere com o que o celular mostra.
+    Fingerprint,
     /// Pagina do guia do certificado (`http://<ip>:7778`), no passo 2 do "Conectar um celular".
     Guide,
     /// Pastas de Ajustes > Sobre: copiaveis mesmo sem rede, ao contrario dos enderecos.
@@ -317,6 +319,9 @@ pub struct App {
     /// Fluxo "Conectar um celular" (spec 8.4): passo, sistema escolhido e se e o dialogo ou o
     /// fluxo em tela. `None` = fechado (o fluxo em tela, sem aparelho, nasce no passo 1).
     pub(crate) connect: Option<ConnectFlow>,
+    /// Um codigo ja apareceu na tela Conexao nesta visita: sem ele no snapshot, e "expirado", e
+    /// nao "antes de gerar". Sai da tela, zera: o proximo acesso recomeca sem codigo.
+    pub(crate) pairing_seen: bool,
     /// Aviso curto sem "Desfazer" e o prazo dele. Separado do `pending_removal` de proposito:
     /// aquele vira comando para o nucleo ao vencer, trocar de tela ou fechar.
     pub(crate) notice: Option<(String, Instant)>,
@@ -463,6 +468,8 @@ pub enum Msg {
     /// "Conectar um celular" (cabecalho de Aparelhos, Resumo e vazios): vai a Aparelhos com o
     /// dialogo aberto, ou com o fluxo em tela quando nao ha aparelho.
     ConnectPhone,
+    /// Abre o dialogo de tres passos (so a iced manda; a tela nova tem o pareamento fixo).
+    OpenConnectDialog,
     /// "Continuar" / "Já instalei": entrar no passo 3 ja pede o codigo.
     ConnectNext,
     ConnectBack,
@@ -546,6 +553,7 @@ impl App {
             confirm_delete_all: None,
             deleting: HashSet::new(),
             connect: None,
+            pairing_seen: false,
             notice: None,
             desktop,
             tooltip: String::new(),
@@ -1016,6 +1024,16 @@ pub(crate) fn step(app: &mut App, message: Msg) -> Vec<Effect> {
     if app.connect.is_some() && !app.connect_showing() {
         app.close_connect();
     }
+    // Pareamento fixo da tela Conexao: o codigo visto vale so enquanto a tela esta aberta. Ao
+    // sair, cancela no nucleo (nenhum codigo pode ficar valendo sem ninguem ver) e zera.
+    if app.screen == Screen::Connection {
+        if app.snapshot.pairing.is_some() {
+            app.pairing_seen = true;
+        }
+    } else if app.pairing_seen {
+        app.pairing_seen = false;
+        let _ = app.handle.commands.send(Command::CancelPairingToken);
+    }
     // Uma vez por mensagem, depois de tudo: a deteccao de "abriu agora" nao depende de qual
     // dos cinco dialogos (ou qual caminho, snapshot incluso) mudou o estado.
     let scene = app.scene();
@@ -1029,27 +1047,30 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             // Aparelho novo enquanto o fluxo esta na tela: o pareamento terminou. Pelos ids ativos
             // (um aparelho removido pode parear de novo) e so com o nucleo ja no ar antes: no
             // primeiro `Running` depois do boot todo aparelho seria "novo".
-            let paired = (is_up(&app.snapshot) && app.connect_showing())
-                .then(|| {
-                    s.devices
-                        .iter()
-                        // Parear de novo com o mesmo `deviceId` ainda ativo mantem o id (UPSERT)
-                        // e so troca o `paired_at`: conta como novo tambem.
-                        .find(|d| {
-                            !d.revoked
-                                && !app.snapshot.devices.iter().any(|o| {
-                                    !o.revoked
-                                        && o.device_id == d.device_id
-                                        && o.paired_at == d.paired_at
-                                })
-                        })
-                        .map(|d| d.name.clone())
-                })
-                .flatten();
+            let paired = (is_up(&app.snapshot)
+                && (app.connect_showing()
+                    || (app.screen == Screen::Connection && app.snapshot.pairing.is_some())))
+            .then(|| {
+                s.devices
+                    .iter()
+                    // Parear de novo com o mesmo `deviceId` ainda ativo mantem o id (UPSERT)
+                    // e so troca o `paired_at`: conta como novo tambem.
+                    .find(|d| {
+                        !d.revoked
+                            && !app.snapshot.devices.iter().any(|o| {
+                                !o.revoked
+                                    && o.device_id == d.device_id
+                                    && o.paired_at == d.paired_at
+                            })
+                    })
+                    .map(|d| d.name.clone())
+            })
+            .flatten();
             if let Some(name) = paired {
                 // O codigo foi consumido, mas um "Gerar outro codigo" pode ter saido antes do
                 // snapshot chegar: cancela mesmo assim, para nenhum codigo ficar valendo.
                 app.close_connect();
+                app.pairing_seen = false;
                 app.notice = Some((format!("{name} conectado"), Instant::now() + NOTICE_FOR));
             }
             let stopped = s.status == Status::Stopped;
@@ -1303,7 +1324,8 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             app.cat_menu_open = false;
             top
         }
-        Msg::ConnectPhone => {
+        Msg::ConnectPhone => step(app, Msg::SelectScreen(Screen::Connection)),
+        Msg::OpenConnectDialog => {
             let task = step(app, Msg::SelectScreen(Screen::Connection));
             // Hub que nao subiu: a casca mostra o card de falha no lugar de Aparelhos, e um
             // codigo nao teria quem o emitir. O fluxo nem abre.
@@ -1462,6 +1484,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
         Msg::Copy(target) => {
             let text = match target {
                 CopyTarget::Address => connect::hub_url(&app.snapshot),
+                CopyTarget::Fingerprint => app.snapshot.ca_fingerprint.clone(),
                 CopyTarget::Guide => connect::guide_url(&app.snapshot),
                 CopyTarget::DataDir => Some(app.snapshot.data_dir.display().to_string()),
                 CopyTarget::LogsDir => Some(
@@ -2387,7 +2410,7 @@ pub(crate) mod tests {
             running_with(vec![phone("D1", "Pixel 7")]),
             dir.path().to_path_buf(),
         );
-        let _ = update(&mut app, Msg::ConnectPhone);
+        let _ = update(&mut app, Msg::OpenConnectDialog);
         assert_eq!(app.screen, Screen::Connection);
         assert_eq!(app.connect, Some(ConnectFlow::new(true)));
         assert!(connect::dialog_open(&app));
@@ -2398,7 +2421,7 @@ pub(crate) mod tests {
     fn conectar_sem_aparelho_abre_o_fluxo_em_tela() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _rx, _tx) = app_with(running_with(vec![]), dir.path().to_path_buf());
-        let _ = update(&mut app, Msg::ConnectPhone);
+        let _ = update(&mut app, Msg::OpenConnectDialog);
         assert_eq!(app.screen, Screen::Connection);
         assert_eq!(app.connect, Some(ConnectFlow::new(false)));
         assert!(connect::shows_in_screen_flow(&app));
@@ -2406,7 +2429,7 @@ pub(crate) mod tests {
         // O botao dos vazios leva ao mesmo lugar.
         app.screen = Screen::Dashboard;
         app.connect = None;
-        let _ = update(&mut app, Msg::ConnectPhone);
+        let _ = update(&mut app, Msg::OpenConnectDialog);
         assert!(connect::shows_in_screen_flow(&app));
     }
 
@@ -2417,7 +2440,7 @@ pub(crate) mod tests {
             running_with(vec![phone("D1", "Pixel 7")]),
             dir.path().to_path_buf(),
         );
-        let _ = update(&mut app, Msg::ConnectPhone);
+        let _ = update(&mut app, Msg::OpenConnectDialog);
         let _ = update(&mut app, Msg::ConnectBack);
         assert_eq!(app.connect.map(|f| f.step), Some(ConnectStep::WiFi));
         let _ = update(&mut app, Msg::ConnectNext);
@@ -2456,7 +2479,7 @@ pub(crate) mod tests {
             running_with(vec![phone("D1", "Pixel 7")]),
             dir.path().to_path_buf(),
         );
-        let _ = update(&mut app, Msg::ConnectPhone);
+        let _ = update(&mut app, Msg::OpenConnectDialog);
         let _ = update(&mut app, Msg::ConnectNext);
         let _ = update(&mut app, Msg::ConnectOs(PhoneOs::Iphone));
         assert_eq!(app.connect.map(|f| f.os), Some(PhoneOs::Iphone));
@@ -2472,12 +2495,12 @@ pub(crate) mod tests {
             running_with(vec![phone("D1", "Pixel 7")]),
             dir.path().to_path_buf(),
         );
-        let _ = update(&mut app, Msg::ConnectPhone);
+        let _ = update(&mut app, Msg::OpenConnectDialog);
         let _ = update(&mut app, Msg::ConnectClose);
         assert_eq!(app.connect, None);
         assert_eq!(drain(&mut rx), vec![Command::CancelPairingToken]);
 
-        let _ = update(&mut app, Msg::ConnectPhone);
+        let _ = update(&mut app, Msg::OpenConnectDialog);
         let _ = update(&mut app, Msg::SelectScreen(Screen::Dashboard));
         assert_eq!(app.connect, None);
         assert_eq!(drain(&mut rx), vec![Command::CancelPairingToken]);
@@ -2494,7 +2517,7 @@ pub(crate) mod tests {
             running_with(vec![phone("D1", "Pixel 7")]),
             dir.path().to_path_buf(),
         );
-        let _ = update(&mut app, Msg::ConnectPhone);
+        let _ = update(&mut app, Msg::OpenConnectDialog);
         let _ = update(&mut app, Msg::ConnectNext);
         let _ = update(&mut app, Msg::ConnectNext);
         let _ = drain(&mut rx);
@@ -2524,7 +2547,7 @@ pub(crate) mod tests {
             running_with(vec![phone("D1", "Pixel 7")]),
             dir.path().to_path_buf(),
         );
-        let _ = update(&mut app, Msg::ConnectPhone);
+        let _ = update(&mut app, Msg::OpenConnectDialog);
         // Mesmo id, ainda ativo, `paired_at` novo (o UPSERT do pareamento).
         let mut again = phone("D1", "Pixel 7");
         again.paired_at = "2026-11-26T10:00:00Z".into();
@@ -2536,7 +2559,7 @@ pub(crate) mod tests {
         );
         // Um snapshot qualquer (mesmo `paired_at`) nao e pareamento.
         app.notice = None;
-        let _ = update(&mut app, Msg::ConnectPhone);
+        let _ = update(&mut app, Msg::OpenConnectDialog);
         let snap = app.snapshot.clone();
         let _ = update(&mut app, Msg::Snapshot(Box::new(snap)));
         assert!(app.connect.is_some());
@@ -5444,7 +5467,7 @@ pub(crate) mod tests {
             running_with(vec![phone("D1", "Pixel 7")]),
             dir.path().to_path_buf(),
         );
-        let _ = update(&mut app, Msg::ConnectPhone);
+        let _ = update(&mut app, Msg::OpenConnectDialog);
         assert!(connect::dialog_open(&app));
         let _ = drain(&mut rx);
         // O hub cai com o dialogo aberto: ele fecha e o codigo e cancelado.
@@ -5455,7 +5478,7 @@ pub(crate) mod tests {
         assert!(drain(&mut rx).contains(&Command::CancelPairingToken));
         assert!(!connect::dialog_open(&app));
         // Pedir de novo (bandeja, estado vazio) leva a Aparelhos, com o card de falha, sem fluxo.
-        let _ = update(&mut app, Msg::ConnectPhone);
+        let _ = update(&mut app, Msg::OpenConnectDialog);
         assert_eq!(app.screen, Screen::Connection);
         assert_eq!(app.connect, None);
         // Mesmo com um fluxo modal sobrando, o dialogo nao monta por cima da falha.
@@ -5577,6 +5600,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn conectar_so_troca_de_tela_e_cancela_o_codigo_ao_sair() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut rx, _tx) = app_with_two_people(dir.path());
+        app.screen = Screen::Dashboard;
+        let _ = update(&mut app, Msg::ConnectPhone);
+        assert_eq!(app.screen, Screen::Connection);
+        assert!(app.connect.is_none());
+        // Codigo visto na tela: sair dela o cancela uma vez.
+        app.pairing_seen = true;
+        let _ = drain(&mut rx);
+        let _ = update(&mut app, Msg::SelectScreen(Screen::Dashboard));
+        assert!(!app.pairing_seen);
+        assert_eq!(drain(&mut rx), vec![Command::CancelPairingToken]);
+        let _ = update(&mut app, Msg::SelectScreen(Screen::Reserves));
+        assert!(drain(&mut rx).is_empty());
+    }
+
+    #[test]
     fn conectar_pela_bandeja_pede_a_janela_e_abre_o_fluxo() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _fake, _rx) = with_tray(dir.path());
@@ -5592,7 +5633,7 @@ pub(crate) mod tests {
             0
         );
         assert_eq!(app.screen, Screen::Connection);
-        assert!(app.connect.is_some());
+        assert!(app.connect.is_none(), "a bandeja so leva a tela Conexao");
         // Com a janela aberta: so o foco, e o fluxo nao recomeca.
         app.window = Some(WindowId(1));
         let effects = update(&mut app, Msg::Desktop(DesktopEvent::ConnectPhone));
@@ -5605,7 +5646,7 @@ pub(crate) mod tests {
             1
         );
         assert_eq!(app.screen, Screen::Connection);
-        assert!(app.connect.is_some());
+        assert!(app.connect.is_none(), "a bandeja so leva a tela Conexao");
     }
 
     #[test]

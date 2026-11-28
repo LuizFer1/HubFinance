@@ -922,11 +922,11 @@ pub(super) mod tests {
         let _ = update(&mut app, Msg::Desktop(DesktopEvent::ConnectPhone));
         let id = app.window.expect("janela aberta");
         assert_eq!(app.screen, Screen::Connection);
-        assert!(app.connect.is_some());
+        assert!(app.connect.is_none(), "a bandeja so leva a tela Conexao");
         // Com a janela aberta, a mesma janela, e o fluxo nao recomeca.
         let _ = update(&mut app, Msg::Desktop(DesktopEvent::ConnectPhone));
         assert_eq!(app.window, Some(id));
-        assert!(app.connect.is_some());
+        assert!(app.connect.is_none(), "a bandeja so leva a tela Conexao");
     }
 
     #[test]
@@ -1239,13 +1239,13 @@ pub(super) mod tests {
             running_with(vec![phone("D1", "Pixel 7")]),
             dir.path().to_path_buf(),
         );
-        let _ = update(&mut app, Msg::ConnectPhone);
+        let _ = update(&mut app, Msg::OpenConnectDialog);
         assert!(super::super::connection_view::connect_dialog(&app).is_some());
         let mut failed = running_with(vec![phone("D1", "Pixel 7")]);
         failed.status = Status::Failed("porta ocupada".into());
         let _ = update(&mut app, Msg::Snapshot(Box::new(failed)));
         assert!(super::super::connection_view::connect_dialog(&app).is_none());
-        let _ = update(&mut app, Msg::ConnectPhone);
+        let _ = update(&mut app, Msg::OpenConnectDialog);
         app.connect = Some(ConnectFlow::new(true));
         assert!(super::super::connection_view::connect_dialog(&app).is_none());
         let _ = super::super::shell::root(&app);

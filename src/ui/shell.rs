@@ -397,7 +397,7 @@ pub(super) fn connect_phone_button(app: &State) -> Option<Element<'_, Msg>> {
             ButtonSize::Regular,
             "Conectar um celular",
         )
-        .on_press(Msg::ConnectPhone)
+        .on_press(Msg::OpenConnectDialog)
         .into()
     })
 }

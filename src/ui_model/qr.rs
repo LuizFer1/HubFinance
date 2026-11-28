@@ -18,7 +18,6 @@ impl QrMatrix {
 
 /// Nivel M, o mesmo que o widget da iced usa (`QrCode::new`): trocar de nivel mudaria a versao
 /// e o tamanho do QR que o dono ja viu funcionar. `None` se o texto nao cabe num QR.
-#[allow(dead_code)] // usado na Tarefa 25
 pub fn matrix(url: &str) -> Option<QrMatrix> {
     let code = QrCode::with_error_correction_level(url.as_bytes(), EcLevel::M).ok()?;
     let width = code.width();

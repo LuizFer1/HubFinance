@@ -37,9 +37,6 @@ pub struct CardRing {
     pub shadows: [BoxShadow; 2],
 }
 
-// accent_300, accent_700 e chart so sao lidos nos testes; as telas de dados os
-// usam depois.
-#[allow(dead_code)] // usado na Tarefa 19 em diante (a 18 ja usa parte)
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tokens {
     pub dark: bool,

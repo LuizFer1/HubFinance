@@ -35,6 +35,7 @@ pub enum State {
     Rest,
     Hover,
     Pressed,
+    #[allow(dead_code)] // usado na Tarefa 21 (Limpar filtros desabilitado)
     Disabled,
 }
 
@@ -44,6 +45,7 @@ pub enum State {
 pub enum Size {
     Large,
     Medium,
+    #[allow(dead_code)] // usado na Tarefa 28 (linhas de Ajustes, 36 px)
     Small,
 }
 
@@ -172,6 +174,7 @@ impl Button {
         self
     }
 
+    #[allow(dead_code)] // usado na Tarefa 28
     pub fn size(mut self, size: Size) -> Button {
         self.size = size;
         self

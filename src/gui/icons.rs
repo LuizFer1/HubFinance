@@ -7,12 +7,10 @@
 //! para o check fino de lista use `CheckW26`. Categorias do app continuam no Phosphor
 //! (`ui_model::icons`).
 
-// Usado pelas telas a partir da Tarefa 18; ate la so parte das variantes tem uso.
-#![allow(dead_code)] // usado na Tarefa 19 em diante (a 18 ja usa parte)
-
 use gpui::{Hsla, Pixels, Styled as _, Svg, svg};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // usado na Tarefa 21 a 31 (cada tela usa as suas variantes; a 39a remove as que sobrarem)
 pub enum Icon {
     /// Traco 2 px; 2 uso(s) no design, p.ex. Sistema, SistemaClaro.
     AlertCircle,
@@ -157,6 +155,7 @@ pub enum Icon {
 }
 
 impl Icon {
+    #[cfg(test)] // so os testes de cobertura leem
     pub const ALL: &[Icon] = &[
         Icon::AlertCircle,
         Icon::ArrowDownLeft,

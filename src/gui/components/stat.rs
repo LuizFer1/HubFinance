@@ -39,6 +39,7 @@ impl Stat {
         self
     }
 
+    #[allow(dead_code)] // usado na Tarefa 21
     pub fn size(mut self, size: f32) -> Stat {
         self.size = size;
         self

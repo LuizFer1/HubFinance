@@ -48,6 +48,8 @@ gpui-component = { version = "=0.11.0" }
 
 [dev-dependencies]
 tempfile = "3"
+# TestAppContext: monta a tela do dashboard sem janela de verdade (Tarefa 19).
+gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 # Le a tabela `name` das fontes vendorizadas no teste; ja vem na arvore pelo iced (fontdb).

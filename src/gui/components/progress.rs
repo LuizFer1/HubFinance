@@ -45,6 +45,7 @@ impl Progress {
     }
 
     /// Trilho sobre um card que nao e `surface` (o do Negocio).
+    #[allow(dead_code)] // usado na Tarefa 39a (so o card Negocio o usaria; a 18 nao usou, a 39a remove se ninguem usar)
     pub fn track(mut self, color: Hsla) -> Progress {
         self.track = Some(color);
         self

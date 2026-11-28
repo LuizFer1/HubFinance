@@ -39,6 +39,11 @@ const AXIS_STEP_MINOR: i64 = 300_000;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeskView {
     pub month: String,
+    /// A conta que o Dashboard desenha (a pessoal) tem lançamento vivo. É a tela quem decide
+    /// "vazio ou dados" por aqui, nunca pelo `GrafiteView` da conta escolhida na Análise: com a
+    /// comercial aberta lá, os dois datasets divergem e a tela escolheria o estado por um e
+    /// desenharia o outro.
+    pub has_data: bool,
     pub hidden: bool,
     pub how_am_i: DeskHowAmI,
     /// Só com conta comercial que tenha lançamento; aparece também na visão Pessoal (spec 6.1.1).
@@ -500,6 +505,7 @@ pub fn build_desk(
     let m = Money::new(hidden);
     DeskView {
         month: month.to_string(),
+        has_data: !ds.is_empty(),
         hidden,
         how_am_i: how_am_i(ds, today, month, m),
         business: business
@@ -1199,6 +1205,13 @@ mod tests {
 
     fn nov() -> DeskView {
         build_desk(&fixtures_grafite(), None, GRAFITE_TODAY, "2026-11", false)
+    }
+
+    #[test]
+    fn has_data_segue_a_conta_do_desk() {
+        assert!(nov().has_data);
+        let vazio = build_desk(&Dataset::default(), None, GRAFITE_TODAY, "2026-11", false);
+        assert!(!vazio.has_data);
     }
 
     /// Fixture: novembro (até o dia 19) tem receitas de R$ 3.500,00 e despesas de R$ 3.113,41;

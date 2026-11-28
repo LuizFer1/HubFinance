@@ -41,6 +41,7 @@ impl Ring {
         }
     }
 
+    #[allow(dead_code)] // usado na Tarefa 23
     pub fn thickness(mut self, t: f32) -> Ring {
         self.thickness = t;
         self

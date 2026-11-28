@@ -31,6 +31,7 @@ pub enum PickerSurface {
 
 /// O mês seguinte só existe se o mostrado for anterior ao corrente (`YYYY-MM` compara por
 /// string porque tem largura fixa).
+#[cfg(test)] // so o teste le; a regra em uso e `shell::can_go_next_month`
 pub fn can_go_next(shown: &str, current: &str) -> bool {
     shown < current
 }

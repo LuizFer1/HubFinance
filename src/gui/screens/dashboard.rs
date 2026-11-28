@@ -5,15 +5,16 @@
 //! vazaria por cima do botao "Ocultar valores".
 
 use gpui::{
-    AnyElement, App, Div, Entity, FocusHandle, Hsla, IntoElement, ParentElement as _, Role,
-    SharedString, Styled as _, Window, div, prelude::*, px, relative,
+    AnyElement, App, Div, Entity, FocusHandle, HighlightStyle, Hsla, IntoElement,
+    ParentElement as _, Role, SharedString, Styled as _, StyledText, Window, div, prelude::*, px,
+    relative,
 };
 
 use crate::dashboard::aggregate::NO_CATEGORY_COLOR;
 use crate::dashboard::desk::{
     DeskBusiness, DeskDelta, DeskDue, DeskEmergency, DeskHistory, DeskHowAmI, DeskMonth,
-    DeskPeople, DeskPerson, DeskRecent, DeskRecentLine, DeskReserve, DeskTip, DeskUpcoming,
-    DeskWhere,
+    DeskPeople, DeskPerson, DeskRecent, DeskRecentLine, DeskReserve, DeskRise, DeskTip,
+    DeskUpcoming, DeskWhere,
 };
 use crate::dashboard::grafite::{LabeledValue, Tone};
 use crate::dashboard::money::BigMoney;
@@ -32,8 +33,11 @@ use crate::gui::fonts;
 use crate::gui::icons::{Icon, icon};
 use crate::gui::root::{HubState, dispatch_later};
 use crate::gui::theme::{Tokens, rgba};
+use crate::hub::snapshot::Status;
 use crate::ui_model::app::{App as Model, Msg, Screen};
-use crate::ui_model::shell::{Arrival, OPENING_TEXT, screen_arrival};
+use crate::ui_model::shell::{
+    Arrival, OPENING_TEXT, any_active_synced, hub_has_rows, plural, screen_arrival,
+};
 use crate::ui_model::time;
 
 /// Teto do eixo das barras: o `DeskView` entrega frações (0..=1) e o canvas trabalha em
@@ -108,43 +112,76 @@ pub enum Area {
 pub struct Cell {
     pub col: i16,
     pub row: i16,
+    pub col_span: u16,
     pub row_span: u16,
 }
 
 /// Layout de áreas do design: 3 colunas `'para vem rec' 'para vem pes'` (os dois primeiros com
 /// 2 linhas de altura), 2 colunas `"para vem" "rec pes"` e 1 coluna empilhada. Função pura para
 /// o corte de largura ser testável sem janela.
-pub fn r3_cell(columns: u8, area: Area) -> Cell {
-    let cell = |col, row, row_span| Cell { col, row, row_span };
+///
+/// "O que vem" só existe no mês corrente e "Pessoas" só com 2+ autores. No CSS a área ausente
+/// deixa a coluna vazia; aqui quem sobra a ocupa: "Para onde foi" (ou "Recentes") ganha duas
+/// colunas e "Recentes" as duas linhas, e em uma coluna as linhas são contadas sem lacuna (uma
+/// linha explícita vazia ainda paga o `gap`).
+pub fn r3_cell(columns: u8, area: Area, upcoming: bool, people: bool) -> Cell {
+    let cell = |col, row, col_span, row_span| Cell {
+        col,
+        row,
+        col_span,
+        row_span,
+    };
+    let span_if = |missing: bool| if missing { 2 } else { 1 };
     match (columns, area) {
-        (3, Area::Where) => cell(1, 1, 2),
-        (3, Area::Upcoming) => cell(2, 1, 2),
-        (3, Area::Recent) => cell(3, 1, 1),
-        (3, Area::People) => cell(3, 2, 1),
-        (2, Area::Where) => cell(1, 1, 1),
-        (2, Area::Upcoming) => cell(2, 1, 1),
-        (2, Area::Recent) => cell(1, 2, 1),
-        (2, Area::People) => cell(2, 2, 1),
-        (_, Area::Where) => cell(1, 1, 1),
-        (_, Area::Upcoming) => cell(1, 2, 1),
-        (_, Area::Recent) => cell(1, 3, 1),
-        (_, Area::People) => cell(1, 4, 1),
+        (3, Area::Where) => cell(1, 1, span_if(!upcoming), 2),
+        (3, Area::Upcoming) => cell(2, 1, 1, 2),
+        (3, Area::Recent) => cell(3, 1, 1, span_if(!people)),
+        (3, Area::People) => cell(3, 2, 1, 1),
+        (2, Area::Where) => cell(1, 1, span_if(!upcoming), 1),
+        (2, Area::Upcoming) => cell(2, 1, 1, 1),
+        (2, Area::Recent) => cell(1, 2, span_if(!people), 1),
+        (2, Area::People) => cell(2, 2, 1, 1),
+        (_, Area::Where) => cell(1, 1, 1, 1),
+        (_, Area::Upcoming) => cell(1, 2, 1, 1),
+        (_, Area::Recent) => cell(1, 2 + i16::from(upcoming), 1, 1),
+        (_, Area::People) => cell(1, 3 + i16::from(upcoming), 1, 1),
     }
 }
 
-fn place<T: gpui::Styled>(d: T, columns: u8, area: Area) -> T {
-    let c = r3_cell(columns, area);
-    d.col_start(c.col).row_start(c.row).row_span(c.row_span)
+/// Posição explícita com início e fim: `col_span`/`row_span` do gpui trocam o início por
+/// `span n` (o `row_start` se perderia e a área cairia onde o auto-posicionamento quisesse).
+fn place<T: gpui::Styled>(d: T, columns: u8, area: Area, upcoming: bool, people: bool) -> T {
+    let c = r3_cell(columns, area, upcoming, people);
+    d.col_start(c.col)
+        .col_end(c.col + c.col_span as i16)
+        .row_start(c.row)
+        .row_end(c.row + c.row_span as i16)
 }
 
 /// Rodapé: "Atualizado às 15:29 · 62 lançamentos"; sem sync, "Ainda sem sync · 0 lançamentos".
-/// O horário vem do snapshot (`refreshed_at`), nunca do relógio da tela.
-pub fn footer_text(updated: Option<&str>, count: &str, synced: bool) -> String {
-    match (synced, updated) {
+/// O horário vem do snapshot (`refreshed_at`), nunca do relógio da tela. `ignored` (linhas que
+/// chegaram e ficaram fora do contrato de campos) é o único jeito de ver que algo chegou e não
+/// entrou na conta: sem ele, um aparelho com versão nova parece "não sincronizou".
+pub fn footer_text(updated: Option<&str>, count: &str, synced: bool, ignored: usize) -> String {
+    let mut line = match (synced, updated) {
         (true, Some(at)) => format!("Atualizado às {at} · {count}"),
         (true, None) => count.to_string(),
         (false, _) => format!("Ainda sem sync · {count}"),
+    };
+    if ignored > 0 {
+        line.push_str(&format!(
+            " · {} (fora do contrato de campos)",
+            plural(ignored, "linha ignorada", "linhas ignoradas")
+        ));
     }
+    line
+}
+
+/// "Ainda sem sync" só é verdade quando nenhum aparelho ativo sincronizou e o hub não tem
+/// linha nenhuma. `Arrival::Empty` também sai com sync feito (só reservas, conta comercial
+/// vazia) e com o núcleo desligando; nesses casos prometer o "primeiro sync" seria mentira.
+pub fn never_synced(app: &Model) -> bool {
+    !hub_has_rows(app) && !any_active_synced(app)
 }
 
 fn footer(t: &'static Tokens, app: &Model, synced: bool) -> AnyElement {
@@ -158,12 +195,13 @@ fn footer(t: &'static Tokens, app: &Model, synced: bool) -> AnyElement {
     } else {
         "0 lançamentos".to_string()
     };
-    let dot = if synced { t.income } else { t.muted };
+    let dot = if synced { t.ok } else { t.muted };
     div()
         .flex()
+        .justify_center()
         .items_center()
         .gap(px(8.0))
-        .px(px(2.0))
+        .pt(px(4.0))
         .text_size(px(12.0))
         .text_color(t.muted)
         .child(div().size(px(6.0)).flex_none().rounded_full().bg(dot))
@@ -171,6 +209,7 @@ fn footer(t: &'static Tokens, app: &Model, synced: bool) -> AnyElement {
             updated.as_deref(),
             &count,
             synced,
+            app.snapshot.dashboard.ignored_total(),
         )))
         .into_any_element()
 }
@@ -181,7 +220,9 @@ pub fn render(
     state: &Entity<HubState>,
     focus: &DashboardFocus,
 ) -> AnyElement {
-    match screen_arrival(app, !app.dashboard.is_empty) {
+    // O mesmo dataset que o desk desenha (a conta pessoal), não o `GrafiteView` da conta
+    // escolhida na Análise.
+    match screen_arrival(app, app.desk.has_data) {
         Arrival::Data => data(t, app, state, focus),
         Arrival::Opening => opening(t),
         Arrival::FirstUse => first_use(t, app, state, focus),
@@ -220,25 +261,42 @@ fn data(
         .child(history_card(t, &desk.history).col_span(wide));
     // Linha r3: grade própria, com as áreas do design. Sem "O que vem" (mês fechado) ou sem
     // "Pessoas" (um autor só) a área some e as outras mantêm a posição, como no CSS.
+    let (up, pe) = (desk.upcoming.is_some(), desk.people.is_some());
     let mut r3 = div()
         .grid()
         .grid_cols(u16::from(cols))
         .gap(px(20.0))
         .w_full()
-        .child(place(where_card(t, &desk.where_it_went), cols, Area::Where));
-    if let Some(up) = &desk.upcoming {
-        r3 = r3.child(place(upcoming_card(t, up), cols, Area::Upcoming));
+        .child(place(
+            where_card(t, &desk.where_it_went),
+            cols,
+            Area::Where,
+            up,
+            pe,
+        ));
+    if let Some(upcoming) = &desk.upcoming {
+        r3 = r3.child(place(
+            upcoming_card(t, upcoming),
+            cols,
+            Area::Upcoming,
+            up,
+            pe,
+        ));
     }
     r3 = r3.child(place(
         recent_card(t, &desk.recent, state, &focus.all),
         cols,
         Area::Recent,
+        up,
+        pe,
     ));
     if let Some(people) = &desk.people {
         r3 = r3.child(place(
-            people_card(t, people, state, &focus.people),
+            people_card(t, people, narrow, state, &focus.people),
             cols,
             Area::People,
+            up,
+            pe,
         ));
     }
     div()
@@ -332,6 +390,21 @@ fn step(t: &'static Tokens, n: u8, title: &str, body: &str) -> Div {
 
 const LAN_NOTE: &str = "Os dados viajam só pela rede de casa.";
 
+/// Aviso dos cards de primeiro uso e de espera quando o computador está sem rede local: os
+/// passos continuam valendo, mas nenhum celular alcança o hub até o Wi-Fi voltar, e sem o aviso
+/// a espera pareceria culpa do celular.
+const NO_NETWORK_NOTE: &str =
+    "Conecte o computador ao Wi-Fi de casa para o celular encontrar o hub.";
+
+fn no_network_note(t: &Tokens, app: &Model) -> Option<Div> {
+    (app.snapshot.status == Status::NoNetwork).then(|| {
+        div()
+            .text_size(px(13.0))
+            .text_color(t.warning)
+            .child(NO_NETWORK_NOTE)
+    })
+}
+
 /// "Comece por aqui": núcleo no ar, hub vazio e nenhum aparelho pareado.
 fn first_use(
     t: &'static Tokens,
@@ -347,6 +420,7 @@ fn first_use(
                 .font_weight(fonts::weight(500))
                 .child("Comece por aqui"),
         )
+        .children(no_network_note(t, app))
         .child(step(
             t,
             1,
@@ -367,7 +441,7 @@ fn first_use(
                 .text_color(t.muted)
                 .child(LAN_NOTE),
         );
-    arrival_column(t, card, app)
+    arrival_column(t, card, app, false)
 }
 
 /// Há aparelho pareado mas nada chegou: o passo que falta é o sync.
@@ -393,6 +467,7 @@ fn waiting(
                         .child(SharedString::from(line.to_string())),
                 ),
         )
+        .children(no_network_note(t, app))
         .child(step(
             t,
             3,
@@ -406,38 +481,44 @@ fn waiting(
                 .text_color(t.muted)
                 .child(LAN_NOTE),
         );
-    arrival_column(t, card, app)
+    arrival_column(t, card, app, false)
 }
 
-/// "Nenhum dado por aqui ainda" (Estados): o card É o estado vazio, com 32/24 de padding.
+/// "Nenhum dado por aqui ainda" (Estados): o card É o estado vazio, com 48/24 de padding e a
+/// variante grande do `EmptyState` (círculo de 64 px, glifo de sync de 28, título 20/600).
+///
+/// O texto "Aguardando o primeiro sync" só vale enquanto `never_synced`; depois de um sync (só
+/// reservas, conta pessoal vazia) o estado diz só o que falta, sem prometer sync.
 fn empty(
     t: &'static Tokens,
     app: &Model,
     state: &Entity<HubState>,
     focus: &DashboardFocus,
 ) -> AnyElement {
-    let card = Card::new(t).px(px(24.0)).py(px(32.0)).child(
-        EmptyState::new(
-            Icon::Pie,
-            "Nenhum dado por aqui ainda",
-            "Aguardando o primeiro sync. Pareie um celular na tela Conexão e toque em \
-             “Sincronizar com o hub” no app.",
-            t,
-        )
-        .action(connect_button(t, state, focus)),
+    let never = never_synced(app);
+    let text = if never {
+        "Aguardando o primeiro sync. Pareie um celular na tela Conexão e toque em          “Sincronizar com o hub” no app."
+    } else {
+        "Ainda não há lançamentos na conta pessoal. Os que o app enviar aparecem aqui."
+    };
+    let card = Card::new(t).px(px(24.0)).py(px(48.0)).child(
+        EmptyState::new(Icon::SyncW18, "Nenhum dado por aqui ainda", text, t)
+            .large()
+            .action(connect_button(t, state, focus)),
     );
-    arrival_column(t, card, app)
+    arrival_column(t, card, app, !never)
 }
 
-/// Os estados sem dado: o card e, embaixo, o rodapé "Ainda sem sync · 0 lançamentos".
-fn arrival_column(t: &'static Tokens, card: Card, app: &Model) -> AnyElement {
+/// Os estados sem dado: o card e, embaixo, o rodapé ("Ainda sem sync · 0 lançamentos" quando
+/// `synced` é falso).
+fn arrival_column(t: &'static Tokens, card: Card, app: &Model, synced: bool) -> AnyElement {
     div()
         .flex()
         .flex_col()
         .gap(px(20.0))
         .w_full()
         .child(card)
-        .child(footer(t, app, false))
+        .child(footer(t, app, synced))
         .into_any_element()
 }
 
@@ -519,7 +600,7 @@ fn where_card(t: &'static Tokens, w: &DeskWhere) -> Card {
                 .bg(t.surface_2)
                 .text_size(px(13.0))
                 .child(icon(Icon::ArrowUpRightW22, px(14.0), t.warning))
-                .child(SharedString::from(rise.sentence.clone())),
+                .child(rise_sentence(t, rise)),
         );
     }
     let legend = w.slices.iter().enumerate().map(|(i, s)| {
@@ -532,6 +613,7 @@ fn where_card(t: &'static Tokens, w: &DeskWhere) -> Card {
                     .items_center()
                     .gap(px(8.0))
                     .text_size(px(13.0))
+                    .text_color(t.muted)
                     .child(
                         div()
                             .size(px(8.0))
@@ -541,10 +623,10 @@ fn where_card(t: &'static Tokens, w: &DeskWhere) -> Card {
                     )
                     .child(SharedString::from(name)),
             )
-            .child(div().pl(px(16.0)).child(Money::new(
+            .child(div().ml(px(16.0)).mt(px(4.0)).child(Money::new(
                 SharedString::from(format!("onde-{i}")),
                 s.amount.clone(),
-                14.0,
+                15.0,
                 t,
             )))
     });
@@ -558,24 +640,66 @@ fn where_card(t: &'static Tokens, w: &DeskWhere) -> Card {
     )
 }
 
+/// "Mercado subiu 8,4% em relação a outubro" com o percentual em `warning` e negrito (o
+/// `<strong>` do design). Se o percentual não estiver na frase, ela sai sem destaque.
+fn rise_sentence(t: &Tokens, rise: &DeskRise) -> StyledText {
+    let text = SharedString::from(rise.sentence.clone());
+    let mut marks = Vec::new();
+    if !rise.percent.is_empty()
+        && let Some(start) = rise.sentence.find(&rise.percent)
+    {
+        marks.push((
+            start..start + rise.percent.len(),
+            HighlightStyle {
+                color: Some(t.warning),
+                font_weight: Some(fonts::weight(700)),
+                ..HighlightStyle::default()
+            },
+        ));
+    }
+    StyledText::new(text).with_highlights(marks)
+}
+
+/// Linha de "O que vem" (Main): padding 10/0 com `border-top divider`, tile 44x44. Só o tile da
+/// primeira linha (a mais próxima) é dourado; a fatura do cartão é `surface_2` como as outras.
 fn due_row(t: &'static Tokens, i: usize, d: &DeskDue) -> Div {
-    let detail = match (d.detail.is_empty(), &d.recurrence) {
-        (true, None) => String::new(),
-        (true, Some(r)) => r.clone(),
-        (false, None) => d.detail.clone(),
-        (false, Some(r)) => format!("{} · {r}", d.detail),
+    let next = i == 0;
+    let (tile_bg, tile_fg, month_fg) = if next {
+        (t.accent_900, t.accent_200, t.accent_200)
+    } else {
+        (t.surface_2, t.text, t.muted)
     };
+    let mut detail = div()
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .mt(px(2.0))
+        .text_size(px(12.0))
+        .text_color(t.muted);
+    match (d.detail.is_empty(), &d.recurrence) {
+        (false, Some(_)) => detail = detail.child(SharedString::from(format!("{} ·", d.detail))),
+        (false, None) => detail = detail.child(SharedString::from(d.detail.clone())),
+        (true, _) => {}
+    }
+    if let Some(r) = &d.recurrence {
+        detail = detail
+            .child(icon(Icon::Repeat, px(12.0), t.muted))
+            .child(SharedString::from(r.clone()));
+    }
     div()
         .flex()
         .items_center()
         .gap(px(12.0))
+        .py(px(10.0))
+        .border_t_1()
+        .border_color(t.divider)
         .child(
             div()
-                .w(px(44.0))
-                .h(px(48.0))
+                .size(px(44.0))
                 .flex_none()
                 .rounded(px(12.0))
-                .bg(if d.invoice { t.accent_900 } else { t.surface_2 })
+                .bg(tile_bg)
+                .text_color(tile_fg)
                 .flex()
                 .flex_col()
                 .items_center()
@@ -583,14 +707,16 @@ fn due_row(t: &'static Tokens, i: usize, d: &DeskDue) -> Div {
                 .child(
                     div()
                         .text_size(px(15.0))
-                        .font_weight(fonts::weight(600))
-                        .line_height(relative(1.1))
+                        .font_weight(fonts::weight(700))
+                        .line_height(relative(1.0))
                         .child(SharedString::from(d.day.clone())),
                 )
                 .child(
                     div()
-                        .text_size(px(11.0))
-                        .text_color(t.muted)
+                        .mt(px(2.0))
+                        .text_size(px(12.0))
+                        .font_weight(fonts::weight(600))
+                        .text_color(month_fg)
                         .child(SharedString::from(d.month.clone())),
                 ),
         )
@@ -600,16 +726,10 @@ fn due_row(t: &'static Tokens, i: usize, d: &DeskDue) -> Div {
                 .min_w_0()
                 .child(
                     div()
-                        .text_size(px(14.0))
                         .font_weight(fonts::weight(500))
                         .child(SharedString::from(d.title.clone())),
                 )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(t.muted)
-                        .child(SharedString::from(detail)),
-                ),
+                .child(detail),
         )
         .child(
             div()
@@ -625,6 +745,7 @@ fn due_row(t: &'static Tokens, i: usize, d: &DeskDue) -> Div {
                 ))
                 .child(
                     div()
+                        .mt(px(2.0))
                         .text_size(px(12.0))
                         .text_color(t.muted)
                         .child(SharedString::from(d.in_days.clone())),
@@ -654,8 +775,8 @@ fn upcoming_card(t: &'static Tokens, u: &DeskUpcoming) -> Card {
                 .flex()
                 .flex_wrap()
                 .items_baseline()
-                .gap(px(10.0))
-                .child(Money::new("vem-total", big_text(total), 30.0, t))
+                .gap(px(8.0))
+                .child(Money::new("vem-total", big_text(total), 20.0, t))
                 .child(
                     div()
                         .text_size(px(13.0))
@@ -668,23 +789,42 @@ fn upcoming_card(t: &'static Tokens, u: &DeskUpcoming) -> Card {
         div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
             .children(u.items.iter().enumerate().map(|(i, d)| due_row(t, i, d))),
     );
     if let Some(later) = &u.later {
+        // Pílula `surface_2` (não uma borda de topo): "Depois:" e a data em muted, o título e o
+        // valor em `text` 600.
         card = card.child(
             div()
                 .mt_auto()
-                .pt(px(12.0))
-                .border_t_1()
-                .border_color(t.divider)
                 .flex()
+                .items_center()
                 .justify_between()
-                .gap(px(8.0))
-                .text_size(px(13.0))
+                .gap(px(12.0))
+                .px(px(14.0))
+                .py(px(12.0))
+                .rounded(px(14.0))
+                .bg(t.surface_2)
+                .text_size(px(12.0))
                 .text_color(t.muted)
-                .child(SharedString::from(later.label.clone()))
-                .child(Money::new("vem-depois", later.amount.clone(), 13.0, t)),
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .child("Depois: ")
+                        .child(
+                            div()
+                                .text_color(t.text)
+                                .font_weight(fonts::weight(600))
+                                .child(SharedString::from(later.title.clone())),
+                        )
+                        .child(SharedString::from(format!(" · {}", later.date))),
+                )
+                .child(
+                    Money::new("vem-depois", later.amount.clone(), 12.0, t)
+                        .weight(600)
+                        .color(t.text),
+                ),
         );
     }
     card
@@ -812,15 +952,15 @@ fn person_row(t: &'static Tokens, i: usize, p: &DeskPerson) -> Div {
                         .child(Money::new(
                             SharedString::from(format!("pes-{i}")),
                             p.amount.clone(),
-                            15.0,
+                            14.0,
                             t,
                         )),
                 )
                 .child(
-                    div().mt(px(8.0)).child(
-                        Progress::new(f64::from(p.fill), 1.0, t)
-                            .fill(profile_color(person_token(&p.color), t)),
-                    ),
+                    // O design pinta todas as barras em `muted`: a cor do perfil fica no avatar.
+                    div()
+                        .mt(px(8.0))
+                        .child(Progress::new(f64::from(p.fill), 1.0, t).fill(t.muted)),
                 )
                 .child(
                     div()
@@ -836,34 +976,27 @@ fn person_row(t: &'static Tokens, i: usize, p: &DeskPerson) -> Div {
         )
 }
 
+/// `narrow`: a barra dividida e a legenda são o bloco `.nar` do design, que só existe abaixo de
+/// 3 colunas (`show_narrow_blocks`); com 3 colunas o card já tem altura de sobra.
 fn people_card(
     t: &'static Tokens,
     p: &DeskPeople,
+    narrow: bool,
     state: &Entity<HubState>,
     handle: &FocusHandle,
 ) -> Card {
-    let split = p.split.iter().map(|s| {
-        div()
-            .h_full()
-            .w(relative(s.fraction))
-            .bg(profile_color(person_token(&s.color), t))
+    // Cores neutras (text a 0,75 e muted a 0,6), alternadas: a divisão não repete as cores do
+    // perfil, que já aparecem no avatar de cada linha.
+    let split = p.split.iter().enumerate().map(|(i, s)| {
+        let bar = div().h_full().w(relative(s.fraction));
+        if i % 2 == 0 {
+            bar.bg(t.text.opacity(0.75))
+        } else {
+            bar.bg(t.muted.opacity(0.6))
+        }
     });
-    let legend = p.split.iter().map(|s| {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .text_size(px(12.0))
-            .text_color(t.muted)
-            .child(
-                div()
-                    .size(px(8.0))
-                    .rounded_full()
-                    .bg(profile_color(person_token(&s.color), t)),
-            )
-            .child(SharedString::from(s.name.clone()))
-    });
-    Card::new(t)
+    let legend = p.split.iter().map(|s| SharedString::from(s.name.clone()));
+    let mut card = Card::new(t)
         .gap(px(16.0))
         .min_w_0()
         .child(card_header(
@@ -884,29 +1017,43 @@ fn people_card(
                 .flex_col()
                 .gap(px(18.0))
                 .children(p.rows.iter().enumerate().map(|(i, r)| person_row(t, i, r))),
-        )
-        .child(
+        );
+    if narrow {
+        card = card.child(
             div()
-                .id("pessoas-divisao")
-                .role(Role::Image)
-                .aria_label(SharedString::from(p.split_label.clone()))
-                .flex()
-                .h(px(8.0))
-                .w_full()
-                .rounded_full()
-                .overflow_hidden()
-                .gap(px(2.0))
-                .children(split),
-        )
-        .child(div().flex().gap(px(14.0)).children(legend))
-        .child(link(
-            t,
-            "pessoas-link",
-            &p.link,
-            Screen::Transactions,
-            state,
-            handle,
-        ))
+                .child(
+                    div()
+                        .id("pessoas-divisao")
+                        .role(Role::Image)
+                        .aria_label(SharedString::from(p.split_label.clone()))
+                        .flex()
+                        .h(px(10.0))
+                        .w_full()
+                        .rounded_full()
+                        .overflow_hidden()
+                        .gap(px(2.0))
+                        .children(split),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .mt(px(6.0))
+                        .text_size(px(12.0))
+                        .text_color(t.muted)
+                        .children(legend),
+                ),
+        );
+    }
+    // Wrapper flex em linha: o link (`flex_none`) ocupa só o texto, não a largura do card.
+    card.child(div().mt_auto().flex().child(link(
+        t,
+        "pessoas-link",
+        &p.link,
+        Screen::Transactions,
+        state,
+        handle,
+    )))
 }
 
 /// Cabeçalho do card: bolinha com ícone, título 15/600 e, à direita, o que vier.
@@ -1643,69 +1790,294 @@ mod tests {
 
     const AREAS: [Area; 4] = [Area::Where, Area::Upcoming, Area::Recent, Area::People];
 
+    /// Áreas presentes na linha: "O que vem" some em mês passado e "Pessoas" com um autor só.
+    fn present(area: Area, upcoming: bool, people: bool) -> bool {
+        match area {
+            Area::Upcoming => upcoming,
+            Area::People => people,
+            _ => true,
+        }
+    }
+
     /// As larguras do teste da iced (`dashboard_monta_em_todos_os_estados_e_larguras`) cobrem
-    /// os dois lados de cada corte; aqui a conta é só das áreas, sem janela.
+    /// os dois lados de cada corte; aqui a conta é só das áreas, sem janela. Com qualquer
+    /// combinação de áreas ausentes a grade fica inteira coberta: coluna vazia ou linha vazia
+    /// (que ainda paga o `gap`) é o defeito que o CSS do design não tem.
     #[test]
-    fn areas_da_r3_nunca_se_sobrepoem_nem_passam_da_grade() {
+    fn areas_da_r3_nunca_se_sobrepoem_nem_deixam_buraco() {
         for width in [760.0, 1100.0, 1179.0, 1180.0, 1440.0, 700.0] {
             let cols = columns(width);
-            let mut taken = std::collections::HashSet::new();
-            for area in AREAS {
-                let c = r3_cell(cols, area);
-                assert!(c.col >= 1 && c.col <= i16::from(cols), "{width} {area:?}");
-                for row in c.row..c.row + c.row_span as i16 {
-                    assert!(taken.insert((c.col, row)), "{width}: {area:?} sobrepoe");
+            for (upcoming, people) in [(true, true), (false, true), (true, false), (false, false)] {
+                let mut taken = std::collections::HashSet::new();
+                for area in AREAS.into_iter().filter(|a| present(*a, upcoming, people)) {
+                    let c = r3_cell(cols, area, upcoming, people);
+                    assert!(c.col >= 1 && c.col_span >= 1 && c.row >= 1 && c.row_span >= 1);
+                    assert!(
+                        c.col + c.col_span as i16 - 1 <= i16::from(cols),
+                        "{width} {area:?} passa da grade"
+                    );
+                    for col in c.col..c.col + c.col_span as i16 {
+                        for row in c.row..c.row + c.row_span as i16 {
+                            assert!(
+                                taken.insert((col, row)),
+                                "{width} up={upcoming} pe={people}: {area:?} sobrepoe"
+                            );
+                        }
+                    }
                 }
+                let rows = taken.iter().map(|(_, r)| *r).max().unwrap_or(0);
+                assert_eq!(
+                    taken.len(),
+                    usize::from(cols) * rows as usize,
+                    "{width} up={upcoming} pe={people}: buraco na grade"
+                );
             }
+        }
+    }
+
+    fn cell(col: i16, row: i16, col_span: u16, row_span: u16) -> Cell {
+        Cell {
+            col,
+            row,
+            col_span,
+            row_span,
         }
     }
 
     #[test]
     fn r3_segue_as_areas_do_design() {
         // 'para vem rec' / 'para vem pes': os dois primeiros ocupam as duas linhas.
-        assert_eq!(
-            r3_cell(3, Area::Where),
-            Cell {
-                col: 1,
-                row: 1,
-                row_span: 2
-            }
-        );
-        assert_eq!(r3_cell(3, Area::Upcoming).row_span, 2);
-        assert_eq!(
-            (r3_cell(3, Area::Recent).col, r3_cell(3, Area::Recent).row),
-            (3, 1)
-        );
-        assert_eq!(
-            (r3_cell(3, Area::People).col, r3_cell(3, Area::People).row),
-            (3, 2)
-        );
+        assert_eq!(r3_cell(3, Area::Where, true, true), cell(1, 1, 1, 2));
+        assert_eq!(r3_cell(3, Area::Upcoming, true, true), cell(2, 1, 1, 2));
+        assert_eq!(r3_cell(3, Area::Recent, true, true), cell(3, 1, 1, 1));
+        assert_eq!(r3_cell(3, Area::People, true, true), cell(3, 2, 1, 1));
         // "para vem" / "rec pes".
-        assert_eq!(
-            (r3_cell(2, Area::Recent).col, r3_cell(2, Area::Recent).row),
-            (1, 2)
-        );
-        assert_eq!(
-            (r3_cell(2, Area::People).col, r3_cell(2, Area::People).row),
-            (2, 2)
-        );
+        assert_eq!(r3_cell(2, Area::Recent, true, true), cell(1, 2, 1, 1));
+        assert_eq!(r3_cell(2, Area::People, true, true), cell(2, 2, 1, 1));
         // Uma coluna: empilhado na ordem do design.
-        let rows: Vec<i16> = AREAS.iter().map(|a| r3_cell(1, *a).row).collect();
+        let rows: Vec<i16> = AREAS
+            .iter()
+            .map(|a| r3_cell(1, *a, true, true).row)
+            .collect();
         assert_eq!(rows, vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn mes_passado_sem_o_que_vem_nao_deixa_a_coluna_do_meio_vazia() {
+        // Em 3 colunas "Para onde foi" ocupa as duas primeiras; Recentes e Pessoas ficam à direita.
+        assert_eq!(r3_cell(3, Area::Where, false, true), cell(1, 1, 2, 2));
+        assert_eq!(r3_cell(3, Area::Recent, false, true), cell(3, 1, 1, 1));
+        // Em 2 colunas ela ocupa a linha de cima inteira.
+        assert_eq!(r3_cell(2, Area::Where, false, true), cell(1, 1, 2, 1));
+        // Em 1 coluna as linhas seguintes sobem (sem gap duplo no lugar de "O que vem").
+        assert_eq!(r3_cell(1, Area::Recent, false, true).row, 2);
+        assert_eq!(r3_cell(1, Area::People, false, true).row, 3);
+    }
+
+    #[test]
+    fn sem_pessoas_recentes_ocupa_o_que_sobrou() {
+        assert_eq!(r3_cell(3, Area::Recent, true, false), cell(3, 1, 1, 2));
+        assert_eq!(r3_cell(2, Area::Recent, true, false), cell(1, 2, 2, 1));
     }
 
     #[test]
     fn rodape_com_e_sem_sync() {
         assert_eq!(
-            footer_text(Some("15:29"), "62 lançamentos", true),
+            footer_text(Some("15:29"), "62 lançamentos", true, 0),
             "Atualizado às 15:29 · 62 lançamentos"
         );
-        assert_eq!(footer_text(None, "62 lançamentos", true), "62 lançamentos");
+        assert_eq!(
+            footer_text(None, "62 lançamentos", true, 0),
+            "62 lançamentos"
+        );
         // Sem sync o horário não existe e a contagem é sempre zero.
         assert_eq!(
-            footer_text(Some("15:29"), "0 lançamentos", false),
+            footer_text(Some("15:29"), "0 lançamentos", false, 0),
             "Ainda sem sync · 0 lançamentos"
         );
+    }
+
+    #[test]
+    fn rodape_avisa_das_linhas_ignoradas() {
+        assert_eq!(
+            footer_text(Some("15:29"), "62 lançamentos", true, 1),
+            "Atualizado às 15:29 · 62 lançamentos · 1 linha ignorada (fora do contrato de campos)"
+        );
+        assert_eq!(
+            footer_text(None, "0 lançamentos", false, 3),
+            "Ainda sem sync · 0 lançamentos · 3 linhas ignoradas (fora do contrato de campos)"
+        );
+    }
+
+    // ---- montagem com `TestAppContext` ----
+
+    use std::cell::Cell as Counter;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    use gpui::{Render, TestAppContext};
+
+    use crate::hub::snapshot::{DeviceView, Snapshot};
+    use crate::ui_model::app::tests::{app_with, app_with_fixtures};
+    use crate::ui_model::window::Size;
+
+    /// Raiz de teste: o `canvas` e o foco só existem dentro de uma view (`Window::current_view`),
+    /// então a tela é montada pelo `render` de uma, como na janela de verdade.
+    struct Probe {
+        state: Entity<HubState>,
+        focus: DashboardFocus,
+        width: f32,
+        dark: bool,
+        renders: Rc<Counter<u32>>,
+    }
+
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            let app = &self.state.read(cx).app;
+            div().w(px(self.width)).child(render(
+                Tokens::of(self.dark),
+                app,
+                &self.state,
+                &self.focus,
+            ))
+        }
+    }
+
+    fn device(id: &str, synced: bool) -> DeviceView {
+        DeviceView {
+            device_id: id.into(),
+            name: format!("Aparelho {id}"),
+            paired_at: "2026-09-01T10:00:00Z".into(),
+            last_push_at: synced.then(|| "2026-09-24T10:00:00Z".to_string()),
+            ..DeviceView::default()
+        }
+    }
+
+    /// App sem núcleo (os canais do teste ficam soltos) no estado de chegada pedido.
+    fn arriving(status: Status, devices: Vec<DeviceView>) -> Model {
+        let snapshot = Snapshot {
+            status,
+            devices,
+            ..Snapshot::default()
+        };
+        let (app, _rx, _tx) = app_with(snapshot, PathBuf::from("."));
+        app
+    }
+
+    fn with_data() -> Model {
+        let dir = tempfile::tempdir().expect("diretorio temporario");
+        let (mut app, _rx, _tx) = app_with_fixtures(dir.path());
+        app.snapshot.status = Status::Running;
+        app
+    }
+
+    /// Monta `dashboard::render` numa janela de teste na largura pedida e desenha um quadro
+    /// inteiro (layout e pintura de todos os cards): um `unwrap` ou uma grade mal posta
+    /// panicaria aqui.
+    fn mount(mut app: Model, width: f32, dark: bool) {
+        app.window_size = Size::new(width, 900.0);
+        let mut cx = TestAppContext::single();
+        let state = cx.new(|_| HubState::new(app));
+        let renders = Rc::new(Counter::new(0));
+        let seen = renders.clone();
+        let (_view, window) = cx.add_window_view(|_, cx| Probe {
+            state,
+            focus: DashboardFocus::new(cx),
+            width,
+            dark,
+            renders: seen,
+        });
+        window.update(|w, cx| w.draw(cx).clear(cx));
+        assert!(renders.get() > 0, "a tela nao chegou a ser montada");
+    }
+
+    const WIDTHS: [f32; 3] = [760.0, 1100.0, 1440.0];
+
+    #[test]
+    fn escolha_do_estado_de_chegada() {
+        let ana = || vec![device("A", false)];
+        let synced = || vec![device("A", true)];
+        let at = |app: &Model| screen_arrival(app, app.desk.has_data);
+        assert_eq!(at(&arriving(Status::Starting, vec![])), Arrival::Opening);
+        assert_eq!(at(&arriving(Status::Running, vec![])), Arrival::FirstUse);
+        assert!(matches!(
+            at(&arriving(Status::Running, ana())),
+            Arrival::Waiting(_)
+        ));
+        assert_eq!(at(&arriving(Status::Running, synced())), Arrival::Empty);
+        assert_eq!(at(&arriving(Status::Stopping, vec![])), Arrival::Empty);
+        assert_eq!(at(&with_data()), Arrival::Data);
+    }
+
+    /// "Ainda sem sync" e "Aguardando o primeiro sync" só quando nenhum aparelho ativo
+    /// sincronizou e o hub está vazio; `Arrival::Empty` também sai depois de um sync.
+    #[test]
+    fn so_diz_que_nao_sincronizou_quando_nao_sincronizou() {
+        assert!(never_synced(&arriving(Status::Running, vec![])));
+        assert!(never_synced(&arriving(
+            Status::Running,
+            vec![device("A", false)]
+        )));
+        assert!(never_synced(&arriving(Status::Stopping, vec![])));
+        assert!(!never_synced(&arriving(
+            Status::Running,
+            vec![device("A", true)]
+        )));
+        assert!(!never_synced(&with_data()));
+    }
+
+    /// Quem decide "vazio ou dados" é o dataset que o desk desenha (a conta pessoal), não o
+    /// `GrafiteView` da conta escolhida na Análise.
+    #[test]
+    fn tem_dados_vem_do_desk() {
+        let app = with_data();
+        assert!(app.desk.has_data);
+        let mut empty = with_data();
+        empty.desk.has_data = false;
+        // Mesmo com o `GrafiteView` cheio, o desk vazio decide o estado.
+        assert!(!empty.dashboard.is_empty);
+        assert_ne!(screen_arrival(&empty, empty.desk.has_data), Arrival::Data);
+    }
+
+    #[test]
+    fn monta_com_dados_em_todas_as_larguras_e_temas() {
+        for width in WIDTHS {
+            mount(with_data(), width, true);
+            mount(with_data(), width, false);
+        }
+    }
+
+    #[test]
+    fn monta_abrindo_em_todas_as_larguras() {
+        for width in WIDTHS {
+            mount(arriving(Status::Starting, vec![]), width, true);
+        }
+    }
+
+    #[test]
+    fn monta_primeiro_uso_e_espera_em_todas_as_larguras() {
+        for width in WIDTHS {
+            mount(arriving(Status::Running, vec![]), width, true);
+            mount(arriving(Status::NoNetwork, vec![]), width, true);
+            mount(
+                arriving(Status::NoNetwork, vec![device("A", false)]),
+                width,
+                false,
+            );
+        }
+    }
+
+    #[test]
+    fn monta_vazio_com_e_sem_sync_em_todas_as_larguras() {
+        for width in WIDTHS {
+            mount(arriving(Status::Stopping, vec![]), width, true);
+            mount(
+                arriving(Status::Running, vec![device("A", true)]),
+                width,
+                false,
+            );
+        }
     }
 
     #[test]

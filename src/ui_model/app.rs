@@ -771,17 +771,21 @@ impl App {
             self.hide_values,
         );
         // O Dashboard do design e sempre da conta pessoal, com o card "Negocio" da comercial
-        // ao lado; `scope` ja e a pessoal quando e ela a escolhida, e so a outra e refeita.
+        // ao lado; `scope` ja e a da conta escolhida, entao so a outra e refeita (a que nao e a
+        // escolhida): pessoal quando se olha a comercial e vice-versa.
         let personal =
             (self.book != Book::Personal).then(|| self.snapshot.dashboard.for_book(Book::Personal));
-        let business = self
-            .snapshot
-            .dashboard
-            .has_business_book()
+        let has_business = self.snapshot.dashboard.has_business_book();
+        let business_owned = (has_business && self.book != Book::Business)
             .then(|| self.snapshot.dashboard.for_book(Book::Business));
+        let business = if has_business && self.book == Book::Business {
+            Some(&self.scope)
+        } else {
+            business_owned.as_ref()
+        };
         self.desk = build_desk(
             personal.as_ref().unwrap_or(&self.scope),
-            business.as_ref(),
+            business,
             &self.today,
             self.month(),
             self.hide_values,

@@ -37,7 +37,7 @@ pub struct CardRing {
     pub shadows: [BoxShadow; 2],
 }
 
-// accent_300, accent_700, on_highlight_muted e chart so sao lidos nos testes; as telas de dados os
+// accent_300, accent_700 e chart so sao lidos nos testes; as telas de dados os
 // usam depois.
 #[allow(dead_code)] // usado na Tarefa 19 em diante (a 18 ja usa parte)
 #[derive(Debug, Clone, PartialEq)]
@@ -364,18 +364,6 @@ mod tests {
             assert!(
                 contrast(t.on_highlight, t.highlight) >= 4.5,
                 "on_highlight x highlight {n}"
-            );
-        }
-    }
-
-    #[test]
-    fn resultado_pj_negativo_legivel_sobre_o_destaque() {
-        for t in [&*DARK, &*LIGHT] {
-            let c = crate::gui::screens::dashboard::result_color(t, true);
-            assert!(
-                contrast(c, t.highlight) >= 3.0,
-                "resultado negativo, dark={}",
-                t.dark
             );
         }
     }

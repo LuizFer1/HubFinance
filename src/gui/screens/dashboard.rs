@@ -360,23 +360,54 @@ fn how_am_i(
     )
 }
 
-/// Cor do Resultado PJ sobre o fundo `highlight`. `danger` sobre o amarelo tem contraste de
-/// ~1,4:1 (ilegivel justo no numero heroi); o sinal "−" ja diz que e prejuizo.
-pub(crate) fn result_color(t: &Tokens, _negative: bool) -> Hsla {
-    t.on_highlight
-}
-
 /// Os blocos `.nar` do design (Resultado PJ em barras e fluxo do mes na Reserva) so aparecem
 /// quando a grade encolhe: com 3 colunas o card ja e alto o bastante e o design os esconde.
 fn show_narrow_blocks(columns: u8) -> bool {
     columns != 3
 }
 
+/// Brilho decorativo do card Negocio (Main.dc.html: svg 220x220, viewBox 100, branco a 22 %,
+/// `right -44 / top -36`, cortado pelo `overflow: hidden` do card). Pintado com path porque o
+/// gpui nao tem svg inline; o card o recebe como primeiro filho absoluto, atras do conteudo.
+fn sparkle() -> AnyElement {
+    const SIZE: f32 = 220.0;
+    let layer = gpui::canvas(
+        |_, _, _| (),
+        |bounds, _, window, _| {
+            let k = SIZE / 100.0;
+            let p = |x: f32, y: f32| {
+                gpui::point(bounds.origin.x + px(x * k), bounds.origin.y + px(y * k))
+            };
+            let mut b = gpui::PathBuilder::fill();
+            b.move_to(p(50.0, 0.0));
+            b.cubic_bezier_to(p(100.0, 50.0), p(54.0, 34.0), p(66.0, 46.0));
+            b.cubic_bezier_to(p(50.0, 100.0), p(66.0, 54.0), p(54.0, 66.0));
+            b.cubic_bezier_to(p(0.0, 50.0), p(46.0, 66.0), p(34.0, 54.0));
+            b.cubic_bezier_to(p(50.0, 0.0), p(34.0, 46.0), p(46.0, 34.0));
+            b.close();
+            if let Ok(path) = b.build() {
+                window.paint_path(path, rgba(255, 255, 255, 0.22));
+            }
+        },
+    )
+    .size_full();
+    div()
+        .absolute()
+        .right(px(-44.0))
+        .top(px(-36.0))
+        .w(px(SIZE))
+        .h(px(SIZE))
+        .child(layer)
+        .into_any_element()
+}
+
 fn business_card(t: &'static Tokens, b: &DeskBusiness, narrow: bool) -> AnyElement {
     let ink = t.on_highlight;
     let muted = t.on_highlight_muted;
     let glass = rgba(255, 255, 255, 0.32);
-    let result_color = result_color(t, b.result_negative);
+    // Resultado PJ sempre em `on_highlight`: `danger` sobre o amarelo tem contraste de ~1,4:1
+    // (ilegivel justo no numero heroi); o sinal "−" ja diz que e prejuizo.
+    let result_color = t.on_highlight;
     let mut headline = div()
         .flex()
         .flex_wrap()
@@ -446,6 +477,9 @@ fn business_card(t: &'static Tokens, b: &DeskBusiness, narrow: bool) -> AnyEleme
     let mut card = Card::highlight(t)
         .gap(px(18.0))
         .min_w_0()
+        .relative()
+        .overflow_hidden()
+        .child(sparkle())
         .child(div().flex().child(pill))
         .child(
             div()
@@ -493,7 +527,7 @@ fn business_card(t: &'static Tokens, b: &DeskBusiness, narrow: bool) -> AnyEleme
                         .child(SharedString::from(bars_title)),
                 )
                 .child(
-                    MiniBars::new("neg-barras", b.bars_label.clone(), months, SCALE, 34.0, t)
+                    MiniBars::new("neg-barras", b.bars_label.clone(), months, SCALE, 28.0, t)
                         .partial(partial),
                 )
                 .child(div().mt(px(4.0)).flex().children(labels)),
@@ -667,18 +701,34 @@ fn history_card(t: &'static Tokens, h: &DeskHistory) -> Card {
             .right_0()
             .top(px(top))
             // O gpui nao pinta borda de quad de altura zero nem tracejado so no topo: a linha
-            // tracejada do design (4 px cheios, 4 vazios) vira uma fileira de tracos de 1 px.
+            // tracejada do design (4 px cheios, 4 vazios) e uma fileira de quads de 1 px de
+            // altura, pintados ao longo da largura real do canvas (sem numero fixo de tracos).
             .h(px(1.0))
-            .flex()
-            .overflow_hidden()
-            .children((0..300).map(|_| {
-                div()
-                    .flex_none()
-                    .w(px(4.0))
-                    .h(px(1.0))
-                    .mr(px(4.0))
-                    .bg(t.divider)
-            }))
+            .child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let width = f32::from(bounds.size.width);
+                        let mut x = 0.0_f32;
+                        while x < width {
+                            let w = (width - x).min(4.0);
+                            window.paint_quad(gpui::quad(
+                                gpui::Bounds::new(
+                                    gpui::point(bounds.origin.x + px(x), bounds.origin.y),
+                                    gpui::size(px(w), px(1.0)),
+                                ),
+                                gpui::Corners::default(),
+                                t.divider,
+                                gpui::Edges::default(),
+                                gpui::transparent_black(),
+                                gpui::BorderStyle::default(),
+                            ));
+                            x += 8.0;
+                        }
+                    },
+                )
+                .size_full(),
+            )
     };
     let axis = div()
         .flex()

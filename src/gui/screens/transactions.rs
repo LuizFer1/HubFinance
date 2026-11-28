@@ -41,11 +41,15 @@ const ROW_HEIGHT: f32 = 56.0;
 /// Quantos chips de autor têm alvo de Tab: "Todos", os perfis e "Sem autor". Mais perfis que
 /// isso ainda aparecem, só que sem foco por teclado (um hub doméstico tem poucas pessoas).
 const AUTHOR_HANDLES: usize = 10;
+/// Quantos itens do menu de categoria têm alvo de Tab; os que passam disso seguem clicáveis.
+const CATEGORY_HANDLES: usize = 32;
 
 /// Os `FocusHandle`s da tela, guardados pela view raiz: um handle novo por quadro perderia o
 /// foco a cada redesenho (mesmo motivo do `DashboardFocus`).
 pub struct TransactionsFocus {
     pub category: FocusHandle,
+    /// Itens do menu de categoria: sem eles o teclado abre o menu e não consegue escolher.
+    pub category_items: Vec<FocusHandle>,
     pub authors: Vec<FocusHandle>,
     pub clear: FocusHandle,
     pub load_more: FocusHandle,
@@ -61,6 +65,9 @@ impl TransactionsFocus {
     pub fn new<T: 'static>(cx: &mut gpui::Context<T>) -> TransactionsFocus {
         TransactionsFocus {
             category: cx.focus_handle().tab_stop(true),
+            category_items: (0..CATEGORY_HANDLES)
+                .map(|_| cx.focus_handle().tab_stop(true))
+                .collect(),
             authors: (0..AUTHOR_HANDLES)
                 .map(|_| cx.focus_handle().tab_stop(true))
                 .collect(),
@@ -74,7 +81,7 @@ impl TransactionsFocus {
 
     /// Volta a lista ao topo quando o mês ou os filtros mudaram desde o último quadro.
     fn reset_scroll(&self, app: &Model) {
-        let key = format!("{}|{:?}", app.month_idx, app.filters);
+        let key = format!("{}|{:?}|{:?}", app.month_idx, app.book, app.filters);
         if *self.scroll_key.borrow() != key {
             *self.scroll_key.borrow_mut() = key;
             self.scroll.set_offset(gpui::point(px(0.0), px(0.0)));
@@ -495,7 +502,7 @@ fn category_pill(
     if app.cat_menu_open {
         wrap = wrap.child(
             deferred(
-                category_menu(t, app, state)
+                category_menu(t, app, state, focus)
                     .absolute()
                     .top(px(44.0))
                     .left_0(),
@@ -506,7 +513,12 @@ fn category_pill(
     wrap
 }
 
-fn category_menu(t: &'static Tokens, app: &Model, state: &Entity<HubState>) -> gpui::Stateful<Div> {
+fn category_menu(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &TransactionsFocus,
+) -> gpui::Stateful<Div> {
     let current = app.filters.category.as_deref();
     let item = |i: usize, opt: &CategoryOption| {
         let on = opt.key.as_deref() == current;
@@ -521,6 +533,7 @@ fn category_menu(t: &'static Tokens, app: &Model, state: &Entity<HubState>) -> g
         div()
             .id(("lanc-cat", i))
             .role(Role::MenuItem)
+            .when_some(focus.category_items.get(i), |d, h| d.track_focus(h))
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -529,6 +542,7 @@ fn category_menu(t: &'static Tokens, app: &Model, state: &Entity<HubState>) -> g
             .rounded(px(12.0))
             .text_size(px(13.0))
             .cursor_pointer()
+            .focus_visible(focus::style(t, t.surface))
             .when(on, |d| {
                 d.bg(t.accent_900)
                     .text_color(t.accent_200)
@@ -869,7 +883,7 @@ fn empty(
     let v = &app.transactions;
     let body = match kind {
         EmptyKind::Hub => EmptyState::new(
-            Icon::Receipt,
+            Icon::List,
             "Nenhum lançamento sincronizado",
             "Os lançamentos aparecem aqui depois do primeiro sync de um celular.",
             t,
@@ -888,7 +902,7 @@ fn empty(
         }),
         EmptyKind::Month => {
             let e = EmptyState::new(
-                Icon::Receipt,
+                Icon::Calendar,
                 "Nenhum lançamento neste mês",
                 format!("Nada foi registrado em {}.", month_in_words(&v.month)),
                 t,
@@ -1011,6 +1025,41 @@ mod tests {
         let _ = crate::ui_model::app::update(&mut app, Msg::PickCategory(key));
         assert!(app.filters.is_active());
         mount(app, false);
+    }
+
+    #[test]
+    fn monta_os_tres_vazios() {
+        for dark in [true, false] {
+            // Hub sem dados.
+            let mut app = with_data();
+            app.transactions.list.count = 0;
+            app.transactions.is_empty_hub = true;
+            assert_eq!(
+                empty_kind(&app.transactions, &app.filters),
+                Some(EmptyKind::Hub)
+            );
+            mount(app, dark);
+            // Filtro de categoria que nao existe no mes: o modelo reconstroi a lista vazia.
+            let mut app = with_data();
+            let _ = crate::ui_model::app::update(
+                &mut app,
+                Msg::PickCategory(Some("inexistente".into())),
+            );
+            assert_eq!(
+                empty_kind(&app.transactions, &app.filters),
+                Some(EmptyKind::Filters)
+            );
+            mount(app, dark);
+            // Mes sem lancamento e sem filtro, fora do mes corrente (mostra a acao).
+            let mut app = with_data();
+            app.transactions.list.count = 0;
+            app.month_idx = 0;
+            assert_eq!(
+                empty_kind(&app.transactions, &app.filters),
+                Some(EmptyKind::Month)
+            );
+            mount(app, dark);
+        }
     }
 
     fn view_com_filtro() -> TransactionsView {
@@ -1139,7 +1188,7 @@ mod tests {
             empty_kind(&vazio, &Filters::default()),
             Some(EmptyKind::Hub)
         );
-        // E o vazio de mes de verdade, desenhado: volta ao corrente.
+        // Volta ao corrente (os quadros dos vazios sao desenhados em `monta_os_tres_vazios`).
         let _ = crate::ui_model::app::update(&mut app, Msg::PrevMonth);
         let _ = crate::ui_model::app::update(&mut app, Msg::CurrentMonth);
         assert_eq!(app.month_idx + 1, app.months.len());

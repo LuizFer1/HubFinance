@@ -123,38 +123,6 @@ pub fn month_in_words(month: &str) -> String {
     format!("{} de {}", month_long(month), month.get(..4).unwrap_or(""))
 }
 
-/// "Nenhum lançamento de Lazer feito por Rafael em novembro." Cada pedaço só entra se o filtro
-/// correspondente está ligado; sem nenhum dos dois (filtro de tipo, que a tela nova não tem)
-/// cai no texto genérico.
-pub fn filtered_text(v: &TransactionsView, filters: &Filters) -> String {
-    let mut text = String::from("Nenhum lançamento");
-    if let Some(c) = &v.selected_category {
-        text.push_str(&format!(" de {}", c.name));
-    }
-    if !filters.authors.is_empty() {
-        let names: Vec<&str> = filters
-            .authors
-            .iter()
-            .map(|key| {
-                if key == NONE_KEY {
-                    "Sem autor"
-                } else {
-                    v.authors
-                        .iter()
-                        .find(|a| &a.id == key)
-                        .map_or("autor removido", |a| a.name.as_str())
-                }
-            })
-            .collect();
-        text.push_str(&format!(" feito por {}", names.join(" e ")));
-    }
-    if v.selected_category.is_none() && filters.authors.is_empty() {
-        text.push_str(" com esses filtros");
-    }
-    text.push_str(&format!(" {}.", v.in_month_label));
-    text
-}
-
 /// Subtítulo da linha: a recorrência, ou o porquê de a linha não somar.
 pub fn subtitle(row: &ListRow) -> Option<String> {
     match row.report_state {
@@ -162,6 +130,20 @@ pub fn subtitle(row: &ListRow) -> Option<String> {
         Some(ReportState::Hidden) => Some("Fora das somas".to_string()),
         None => row.recurrence_label.clone(),
     }
+}
+
+/// Altura mínima do card da lista: título e filtros, cabeçalho da tabela, umas 5 linhas e o
+/// rodapé. A 960x640 (janela mínima) o resumo quebra em duas linhas e sobra menos que isso.
+const LIST_MIN_HEIGHT: f32 = 460.0;
+
+/// Marca um elemento para o teste de medida; fora de teste não faz nada.
+#[cfg(test)]
+fn mark<E: InteractiveElement>(e: E, name: &'static str) -> E {
+    e.debug_selector(|| name.to_string())
+}
+#[cfg(not(test))]
+fn mark<E>(e: E, _: &'static str) -> E {
+    e
 }
 
 pub fn render(
@@ -177,12 +159,13 @@ pub fn render(
     }
     focus.reset_scroll(app);
     let kind = empty_kind(v, &app.filters);
-    let mut root = div()
+    let mut root = mark(div().id("lanc-tela"), "lanc-tela")
         .relative()
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
+        .overflow_y_scroll()
         .w_full()
         .gap(px(20.0));
     if kind != Some(EmptyKind::Hub) {
@@ -310,6 +293,7 @@ fn summary(t: &'static Tokens, v: &TransactionsView) -> Div {
         );
     div()
         .flex()
+        .flex_none()
         .flex_wrap()
         .gap(px(20.0))
         .w_full()
@@ -342,11 +326,7 @@ fn list_card(
     kind: Option<EmptyKind>,
 ) -> Card {
     let v = &app.transactions;
-    let (title, suffix) = if kind == Some(EmptyKind::Filters) {
-        ("0 lançamentos".to_string(), "com filtros".to_string())
-    } else {
-        (v.count_label.clone(), v.in_month_label.clone())
-    };
+    let (title, suffix) = (v.count_label.clone(), v.list_suffix.clone());
     let head = div()
         .flex()
         .flex_none()
@@ -370,9 +350,12 @@ fn list_card(
                 ),
         )
         .child(filters(t, app, state, focus));
+    // Cresce 0 e encolhe: com poucas linhas o card abraça o conteúdo (como no design); com
+    // muitas, ocupa o que sobra. `min_h` garante umas 5 linhas em janela pequena: abaixo disso
+    // a tela inteira rola (raiz com `overflow_y_scroll`) em vez de espremer a lista a zero.
     let card = Card::new(t)
-        .flex_1()
-        .min_h_0()
+        .flex_initial()
+        .min_h(px(LIST_MIN_HEIGHT))
         .gap(px(8.0))
         .pt(px(20.0))
         .pb(px(12.0))
@@ -745,14 +728,13 @@ fn table(t: &'static Tokens, v: &TransactionsView, focus: &TransactionsFocus) ->
     div()
         .flex()
         .flex_col()
-        .flex_1()
+        .flex_initial()
         .min_h_0()
         .child(header)
         .child(
-            div()
-                .id("lanc-linhas")
+            mark(div().id("lanc-linhas"), "lanc-linhas")
                 .track_scroll(&focus.scroll)
-                .flex_1()
+                .flex_initial()
                 .min_h_0()
                 .overflow_y_scroll()
                 .child(body),
@@ -891,7 +873,7 @@ fn empty(
         EmptyKind::Filters => EmptyState::new(
             Icon::Filter,
             "Nada com esses filtros",
-            filtered_text(v, &app.filters),
+            v.filtered_empty_text.clone(),
             t,
         )
         .action({
@@ -963,6 +945,7 @@ mod tests {
         state: Entity<HubState>,
         focus: TransactionsFocus,
         dark: bool,
+        size: (f32, f32),
         renders: Rc<Counter<u32>>,
     }
 
@@ -971,8 +954,8 @@ mod tests {
             self.renders.set(self.renders.get() + 1);
             let app = &self.state.read(cx).app;
             div()
-                .w(px(1100.0))
-                .h(px(800.0))
+                .w(px(self.size.0))
+                .h(px(self.size.1))
                 .flex()
                 .flex_col()
                 .child(render(Tokens::of(self.dark), app, &self.state, &self.focus))
@@ -980,7 +963,17 @@ mod tests {
     }
 
     /// Desenha um quadro inteiro (layout e pintura) com dados, menu aberto e vazios.
-    fn mount(mut app: Model, dark: bool) {
+    fn mount(app: Model, dark: bool) {
+        mount_sized(app, dark, (1100.0, 800.0), &["lanc-linhas"]);
+    }
+
+    /// Desenha no tamanho da área de conteúdo e devolve a altura de cada elemento marcado.
+    fn mount_sized(
+        mut app: Model,
+        dark: bool,
+        size: (f32, f32),
+        marks: &[&'static str],
+    ) -> Vec<Option<f32>> {
         app.window_size = Size::new(1100.0, 900.0);
         let mut cx = TestAppContext::single();
         let state = cx.new(|_| HubState::new(app));
@@ -990,10 +983,15 @@ mod tests {
             state,
             focus: TransactionsFocus::new(cx),
             dark,
+            size,
             renders: seen,
         });
         window.update(|w, cx| w.draw(cx).clear(cx));
         assert!(renders.get() > 0);
+        marks
+            .iter()
+            .map(|m| window.debug_bounds(m).map(|b| f32::from(b.size.height)))
+            .collect()
     }
 
     fn with_data() -> Model {
@@ -1002,6 +1000,28 @@ mod tests {
         app.snapshot.status = crate::hub::snapshot::Status::Running;
         app.screen = crate::ui_model::app::Screen::Transactions;
         app
+    }
+
+    /// Janela mínima (960x640): menos a barra lateral, o padding e o cabeçalho sobram ~820x500
+    /// para a tela. A lista tem de mostrar linhas, não ser espremida a zero.
+    #[test]
+    fn lista_tem_linhas_visiveis_na_janela_minima() {
+        let h = mount_sized(with_data(), true, (820.0, 500.0), &["lanc-linhas"]);
+        let linhas = h[0].expect("lista medida");
+        assert!(linhas >= 5.0 * 48.0, "lista com {linhas} px");
+    }
+
+    /// Com poucas linhas o card abraça o conteúdo, mesmo numa janela alta.
+    #[test]
+    fn lista_curta_nao_estica_ate_o_fim_da_janela() {
+        let mut app = with_data();
+        app.transactions.list.groups.truncate(1);
+        let rows = app.transactions.list.groups[0].rows.len().min(2);
+        app.transactions.list.groups[0].rows.truncate(rows);
+        app.transactions.list.count = rows;
+        let h = mount_sized(app, true, (1100.0, 1400.0), &["lanc-linhas"]);
+        let linhas = h[0].expect("lista medida");
+        assert!(linhas < 300.0, "lista com {linhas} px");
     }
 
     #[test]
@@ -1060,73 +1080,6 @@ mod tests {
             );
             mount(app, dark);
         }
-    }
-
-    fn view_com_filtro() -> TransactionsView {
-        TransactionsView {
-            in_month_label: "em novembro".into(),
-            selected_category: Some(CategoryOption {
-                key: Some("c1".into()),
-                name: "Lazer".into(),
-                color: "sky".into(),
-                count: 3,
-            }),
-            authors: vec![crate::dashboard::view::AuthorOption {
-                id: "u1".into(),
-                name: "Rafael".into(),
-                color: "sky".into(),
-                avatar_uri: None,
-            }],
-            ..TransactionsView::default()
-        }
-    }
-
-    fn so_autor(key: &str) -> Filters {
-        Filters {
-            authors: [key.to_string()].into_iter().collect(),
-            ..Filters::default()
-        }
-    }
-
-    #[test]
-    fn texto_do_vazio_com_filtros() {
-        let v = view_com_filtro();
-        let sem_categoria = TransactionsView {
-            selected_category: None,
-            ..v.clone()
-        };
-        let categoria = Filters {
-            category: Some("c1".into()),
-            ..Filters::default()
-        };
-        assert_eq!(
-            filtered_text(&v, &categoria),
-            "Nenhum lançamento de Lazer em novembro."
-        );
-        assert_eq!(
-            filtered_text(&sem_categoria, &so_autor("u1")),
-            "Nenhum lançamento feito por Rafael em novembro."
-        );
-        let os_dois = Filters {
-            category: Some("c1".into()),
-            ..so_autor("u1")
-        };
-        assert_eq!(
-            filtered_text(&v, &os_dois),
-            "Nenhum lançamento de Lazer feito por Rafael em novembro."
-        );
-        assert_eq!(
-            filtered_text(&sem_categoria, &so_autor(NONE_KEY)),
-            "Nenhum lançamento feito por Sem autor em novembro."
-        );
-        assert_eq!(
-            filtered_text(&sem_categoria, &so_autor("sumiu")),
-            "Nenhum lançamento feito por autor removido em novembro."
-        );
-        assert_eq!(
-            filtered_text(&sem_categoria, &Filters::default()),
-            "Nenhum lançamento com esses filtros em novembro."
-        );
     }
 
     fn linha(report_state: Option<ReportState>, recurrence: Option<&str>) -> ListRow {

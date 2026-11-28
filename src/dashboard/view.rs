@@ -77,6 +77,11 @@ pub struct TransactionsView {
     pub count_label: String,
     /// "em novembro".
     pub in_month_label: String,
+    /// Complemento do titulo do card da lista: "em novembro", ou "com filtros" quando os filtros
+    /// esvaziaram o mes (a tela nao escreve texto).
+    pub list_suffix: String,
+    /// "Nenhum lançamento de Lazer feito por Rafael em novembro.": texto do vazio dos filtros.
+    pub filtered_empty_text: String,
 }
 
 impl TransactionsView {
@@ -153,35 +158,83 @@ pub fn build_transactions(
             tone: if d < 0 { Tone::Expense } else { Tone::Income },
         }
     });
+    let authors: Vec<AuthorOption> = dataset
+        .alive_users()
+        .into_iter()
+        .map(|u| AuthorOption {
+            id: u.id.clone(),
+            name: u.name.clone(),
+            color: u.color.clone(),
+            avatar_uri: u.avatar.clone(),
+        })
+        .collect();
+    let selected = filters
+        .category
+        .as_deref()
+        .map(|key| selected_category(dataset, key));
+    let in_month_label = format!("em {}", month_long(month));
+    let filtered_empty_text =
+        filtered_empty_text(selected.as_ref(), &authors, filters, &in_month_label);
+    let list_suffix = if list.count == 0 && filters.is_active() {
+        "com filtros".to_string()
+    } else {
+        in_month_label.clone()
+    };
     TransactionsView {
         visible_rows: PAGE_STEP,
+        list_suffix,
+        filtered_empty_text,
         delta,
         income_count_label: plural(list.totals.income_count, "entrada", "entradas"),
         expense_count_label: plural(list.totals.expense_count, "saída", "saídas"),
         count_label: plural(list.count, "lançamento", "lançamentos"),
-        in_month_label: format!("em {}", month_long(month)),
+        in_month_label,
         month: month.to_string(),
         month_label: month_label_capitalized(month),
         list,
         categories: category_options(dataset, month),
-        selected_category: filters
-            .category
-            .as_deref()
-            .map(|key| selected_category(dataset, key)),
-        authors: dataset
-            .alive_users()
-            .into_iter()
-            .map(|u| AuthorOption {
-                id: u.id.clone(),
-                name: u.name.clone(),
-                color: u.color.clone(),
-                avatar_uri: u.avatar.clone(),
-            })
-            .collect(),
+        selected_category: selected,
+        authors,
         unauthored_chip: has_unauthored(dataset, month) || filters.authors.contains(NONE_KEY),
         is_empty_hub: dataset.is_empty(),
         synced_devices: 0,
     }
+}
+
+/// "Nenhum lançamento de Lazer feito por Rafael em novembro." Cada pedaço só entra se o filtro
+/// correspondente está ligado; sem nenhum dos dois cai no texto genérico.
+fn filtered_empty_text(
+    category: Option<&CategoryOption>,
+    authors: &[AuthorOption],
+    filters: &Filters,
+    in_month: &str,
+) -> String {
+    let mut text = String::from("Nenhum lançamento");
+    if let Some(c) = category {
+        text.push_str(&format!(" de {}", c.name));
+    }
+    if !filters.authors.is_empty() {
+        let names: Vec<&str> = filters
+            .authors
+            .iter()
+            .map(|key| {
+                if key == NONE_KEY {
+                    "Sem autor"
+                } else {
+                    authors
+                        .iter()
+                        .find(|a| &a.id == key)
+                        .map_or("autor removido", |a| a.name.as_str())
+                }
+            })
+            .collect();
+        text.push_str(&format!(" feito por {}", names.join(" e ")));
+    }
+    if category.is_none() && filters.authors.is_empty() {
+        text.push_str(" com esses filtros");
+    }
+    text.push_str(&format!(" {in_month}."));
+    text
 }
 
 /// Tela Reservas. Sem mes escolhido: saldos sao acumulados e a janela e sempre a de `today`.
@@ -317,6 +370,71 @@ mod tests {
     use super::*;
     use crate::dashboard::fixtures;
     use crate::dashboard::list::{TypeFilter, category_options, list_month};
+
+    fn so_autor(key: &str) -> Filters {
+        Filters {
+            authors: [key.to_string()].into_iter().collect(),
+            ..Filters::default()
+        }
+    }
+
+    #[test]
+    fn texto_do_vazio_com_filtros() {
+        let lazer = CategoryOption {
+            key: Some("c1".into()),
+            name: "Lazer".into(),
+            color: "sky".into(),
+            count: 3,
+        };
+        let autores = [AuthorOption {
+            id: "u1".into(),
+            name: "Rafael".into(),
+            color: "sky".into(),
+            avatar_uri: None,
+        }];
+        let t = |c: Option<&CategoryOption>, f: &Filters| {
+            filtered_empty_text(c, &autores, f, "em novembro")
+        };
+        assert_eq!(
+            t(Some(&lazer), &Filters::default()),
+            "Nenhum lançamento de Lazer em novembro."
+        );
+        assert_eq!(
+            t(None, &so_autor("u1")),
+            "Nenhum lançamento feito por Rafael em novembro."
+        );
+        assert_eq!(
+            t(Some(&lazer), &so_autor("u1")),
+            "Nenhum lançamento de Lazer feito por Rafael em novembro."
+        );
+        assert_eq!(
+            t(None, &so_autor(NONE_KEY)),
+            "Nenhum lançamento feito por Sem autor em novembro."
+        );
+        assert_eq!(
+            t(None, &so_autor("sumiu")),
+            "Nenhum lançamento feito por autor removido em novembro."
+        );
+        assert_eq!(
+            t(None, &Filters::default()),
+            "Nenhum lançamento com esses filtros em novembro."
+        );
+    }
+
+    #[test]
+    fn titulo_da_lista_troca_o_sufixo_so_com_filtro_que_esvazia() {
+        let ds = fixtures();
+        let v = build_transactions(&ds, "2026-11-27", "2026-11", &Filters::default(), false);
+        assert_eq!(v.list_suffix, "em novembro");
+        let vazio = Filters {
+            category: Some("inexistente".into()),
+            ..Filters::default()
+        };
+        let v = build_transactions(&ds, "2026-11-27", "2026-11", &vazio, false);
+        assert_eq!(v.count_label, "0 lançamentos");
+        assert_eq!(v.list_suffix, "com filtros");
+        assert!(v.filtered_empty_text.starts_with("Nenhum lançamento de "));
+    }
 
     #[test]
     fn dashboard_conta_as_ignoradas() {

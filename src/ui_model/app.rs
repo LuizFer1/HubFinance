@@ -20,7 +20,9 @@ use crate::dashboard::grafite::{GrafiteView, build_grafite};
 use crate::dashboard::list::{Filters, NONE_KEY, TypeFilter};
 use crate::dashboard::people::{DeviceInfo, Person, people};
 use crate::dashboard::periods::{month_label, month_window};
-use crate::dashboard::view::{ReservesView, TransactionsView, build_reserves, build_transactions};
+use crate::dashboard::view::{
+    PAGE_STEP, ReservesView, TransactionsView, build_reserves, build_transactions,
+};
 use crate::desktop::{Desktop, DesktopEvent};
 use crate::hub::snapshot::{DeviceView, Snapshot, Status};
 use crate::hub::{AssistantCommand, Command, HubHandle};
@@ -219,6 +221,10 @@ pub struct App {
     pub(crate) months: Vec<String>,
     /// Indice em `months`; 11 = mes corrente.
     pub(crate) month_idx: usize,
+    /// Linhas da tabela de Lancamentos que a tela mostra. Vive aqui e nao no modelo da tela
+    /// porque `rebuild` (snapshot novo, olho) refaz o modelo e voltaria a 50 no meio da rolagem;
+    /// so mes e filtro novos voltam ao passo inicial.
+    pub(crate) visible_rows: usize,
     /// Conta do dashboard (seletor Pessoal | Comercial). So estado de UI: nada e gravado, e a
     /// janela sempre abre na pessoal.
     pub(crate) book: Book,
@@ -346,6 +352,9 @@ pub enum Msg {
     AllAuthors,
     SetType(TypeFilter),
     ClearFilters,
+    /// "Carregar mais" da tabela de Lancamentos: mais um passo de linhas.
+    #[allow(dead_code)] // usado na Tarefa 21
+    LoadMore,
     CloseRequested,
     ForceExit,
     /// O toolkit abriu a janela e respondeu: a janela existe e pode ser consultada.
@@ -507,6 +516,7 @@ impl App {
             today: String::new(),
             months: Vec::new(),
             month_idx: 0,
+            visible_rows: PAGE_STEP,
             book: Book::Personal,
             scope: Dataset::default(),
             filters: Filters::default(),
@@ -669,6 +679,7 @@ impl App {
             &self.filters,
             self.hide_values,
         );
+        self.transactions.visible_rows = self.visible_rows;
         // O "· N aparelhos" da linha Parcial dos Lancamentos: so aparelhos ativos que ja
         // enviaram. Vem do snapshot, nao do dataset; refazer o modelo sem isto o zeraria.
         self.transactions.synced_devices = self
@@ -822,6 +833,7 @@ impl App {
         let before = self.filters.clone();
         change(&mut self.filters);
         if self.filters != before {
+            self.visible_rows = PAGE_STEP;
             self.rebuild();
         }
     }
@@ -1114,6 +1126,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
         Msg::PrevMonth => {
             if app.month_idx > 0 {
                 app.month_idx -= 1;
+                app.visible_rows = PAGE_STEP;
                 app.upcoming_expanded = false;
                 app.rebuild();
             }
@@ -1122,6 +1135,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
         Msg::NextMonth => {
             if app.month_idx + 1 < app.months.len() {
                 app.month_idx += 1;
+                app.visible_rows = PAGE_STEP;
                 app.upcoming_expanded = false;
                 app.rebuild();
             }
@@ -1363,6 +1377,13 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
         }
         Msg::SetType(kind) => {
             app.set_filters(|f| f.kind = kind);
+            vec![]
+        }
+        Msg::LoadMore => {
+            if app.transactions.has_more() {
+                app.visible_rows = app.visible_rows.saturating_add(PAGE_STEP);
+                app.transactions.visible_rows = app.visible_rows;
+            }
             vec![]
         }
         Msg::ClearFilters => {
@@ -2952,6 +2973,44 @@ pub(crate) mod tests {
         assert_eq!(app.transactions.list.count, 7);
         // So D1: D2 nunca enviou, D3 foi revogado.
         assert_eq!(app.transactions.synced_devices, 1);
+    }
+
+    #[test]
+    fn paginacao_carrega_mais_e_volta_ao_trocar_mes_ou_filtro() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx, _tx) = app_with_fixtures(dir.path());
+        assert_eq!(app.transactions.visible_rows, 50);
+        assert!(!app.transactions.has_more());
+        let _ = update(&mut app, Msg::LoadMore);
+        assert_eq!(app.visible_rows, 50, "nada a carregar");
+        app.visible_rows = 2;
+        app.rebuild();
+        assert_eq!(app.transactions.shown_count(), 2);
+        assert!(app.transactions.has_more());
+        assert!(
+            app.transactions
+                .showing_label()
+                .starts_with("Mostrando 2 de 7")
+        );
+        let rows: usize = app
+            .transactions
+            .shown_groups()
+            .iter()
+            .map(|(_, r)| r.len())
+            .sum();
+        assert_eq!(rows, 2);
+        let _ = update(&mut app, Msg::LoadMore);
+        assert_eq!(app.visible_rows, 52);
+        assert!(!app.transactions.has_more());
+        app.visible_rows = 2;
+        let _ = update(&mut app, Msg::PrevMonth);
+        assert_eq!(app.visible_rows, 50);
+        app.visible_rows = 2;
+        let _ = update(&mut app, Msg::SetType(TypeFilter::Income));
+        assert_eq!(app.visible_rows, 50);
+        app.visible_rows = 80;
+        let _ = update(&mut app, Msg::ToggleHideValues);
+        assert_eq!(app.transactions.visible_rows, 80);
     }
 
     #[test]

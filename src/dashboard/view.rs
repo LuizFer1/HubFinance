@@ -10,10 +10,11 @@ use super::aggregate::NO_CATEGORY_COLOR;
 use super::contract::ReserveKind;
 use super::dataset::Dataset;
 use super::list::{
-    CategoryOption, Filters, ListView, NONE_KEY, category_options, has_unauthored, list_month,
+    CategoryOption, DayGroup, Filters, ListRow, ListView, NONE_KEY, category_options,
+    has_unauthored, list_month, month_totals,
 };
 use super::money::{BigMoney, Money};
-use super::periods::{month_label_capitalized, month_long, month_of, month_window};
+use super::periods::{month_label_capitalized, month_long, month_of, month_window, shift_month};
 use super::reserves::{
     EmergencyView, MovementRow, PotRow, ReserveSeries, ReserveShare, ReserveTotals, emergency_goal,
     emergency_view, movements, ordered, pot_row, pots_note, reserve_axis_top, series, shares,
@@ -30,6 +31,9 @@ pub struct AuthorOption {
     /// Data URI da foto; a UI decodifica uma vez por perfil.
     pub avatar_uri: Option<String>,
 }
+
+/// Passo da paginacao da tabela de Lancamentos: o primeiro quadro e cada "Carregar mais".
+pub const PAGE_STEP: usize = 50;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TransactionsView {
@@ -51,6 +55,54 @@ pub struct TransactionsView {
     /// Aparelhos ativos que ja enviaram dados. Vem do snapshot, nao do dataset: a UI preenche
     /// (aqui fica 0).
     pub synced_devices: usize,
+    /// Quantas linhas a tabela mostra (as mais recentes). `list` guarda o mes inteiro: a
+    /// paginacao e so de desenho, e a iced (que nao pagina) segue lendo `list.groups`.
+    pub visible_rows: usize,
+    /// Saldo do mes menos o do mes anterior, com os mesmos filtros. Texto com sinal sempre, ou
+    /// a mascara com "Ocultar valores".
+    pub balance_delta_minor: i64,
+    pub balance_delta: String,
+    /// O mes anterior tem lancamento com os filtros atuais: sem isso nao ha com o que comparar
+    /// e a tela nao mostra variacao.
+    pub has_previous: bool,
+}
+
+impl TransactionsView {
+    /// Linhas realmente mostradas: `min(visible_rows, count)`.
+    pub fn shown_count(&self) -> usize {
+        self.visible_rows.min(self.list.count)
+    }
+
+    pub fn has_more(&self) -> bool {
+        self.shown_count() < self.list.count
+    }
+
+    /// "Mostrando 50 de 59 · do mais recente para o mais antigo".
+    #[allow(dead_code)] // usado na Tarefa 21
+    pub fn showing_label(&self) -> String {
+        format!(
+            "Mostrando {} de {} · do mais recente para o mais antigo",
+            self.shown_count(),
+            self.list.count
+        )
+    }
+
+    /// Os grupos cortados em `visible_rows` linhas. O total do dia (`net`) continua o do dia
+    /// inteiro: cortar o grupo no meio nao muda o que o dia somou.
+    #[allow(dead_code)] // usado na Tarefa 21
+    pub fn shown_groups(&self) -> Vec<(&DayGroup, &[ListRow])> {
+        let mut left = self.visible_rows;
+        let mut out = Vec::new();
+        for g in &self.list.groups {
+            if left == 0 {
+                break;
+            }
+            let n = g.rows.len().min(left);
+            out.push((g, &g.rows[..n]));
+            left -= n;
+        }
+        out
+    }
 }
 
 pub fn build_transactions(
@@ -62,10 +114,21 @@ pub fn build_transactions(
     filters: &Filters,
     hidden: bool,
 ) -> TransactionsView {
+    let m = Money::new(hidden);
+    let list = list_month(dataset, month, filters, m);
+    let previous = month_totals(dataset, &shift_month(month, -1), filters);
+    let delta = list
+        .totals
+        .balance_minor
+        .saturating_sub(previous.balance_minor);
     TransactionsView {
+        visible_rows: PAGE_STEP,
+        balance_delta_minor: delta,
+        balance_delta: m.signed_plus(delta),
+        has_previous: previous.income_count + previous.expense_count > 0,
         month: month.to_string(),
         month_label: month_label_capitalized(month),
-        list: list_month(dataset, month, filters, Money::new(hidden)),
+        list,
         categories: category_options(dataset, month),
         selected_category: filters
             .category
@@ -268,6 +331,35 @@ mod tests {
         assert!(!v.is_empty_hub);
         assert_eq!(v.synced_devices, 0);
         assert_eq!(v.selected_category, None);
+    }
+
+    #[test]
+    fn delta_do_saldo_contra_o_mes_anterior_e_corte_da_pagina() {
+        let ds = fixtures();
+        let f = Filters::default();
+        let v = build_transactions(&ds, "2026-09-24", "2026-09", &f, false);
+        let prev = month_totals(&ds, "2026-08", &f);
+        assert_eq!(
+            v.balance_delta_minor,
+            v.list.totals.balance_minor - prev.balance_minor
+        );
+        assert_eq!(
+            v.balance_delta,
+            Money::SHOWN.signed_plus(v.balance_delta_minor)
+        );
+        assert!(v.has_previous);
+        let hidden = build_transactions(&ds, "2026-09-24", "2026-09", &f, true);
+        assert!(!hidden.balance_delta.chars().any(|c| c.is_ascii_digit()));
+        assert!(!build_transactions(&ds, "2026-09-24", "2020-01", &f, false).has_previous);
+        let mut v = v;
+        v.visible_rows = 1;
+        let shown = v.shown_groups();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].1.len(), 1);
+        assert_eq!(shown[0].0.net, v.list.groups[0].net);
+        v.visible_rows = 10_000;
+        assert_eq!(v.shown_groups().len(), v.list.groups.len());
+        assert!(!v.has_more());
     }
 
     #[test]

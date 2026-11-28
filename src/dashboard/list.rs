@@ -215,6 +215,13 @@ pub fn list_month(dataset: &Dataset, month: &str, filters: &Filters, m: Money) -
     }
 }
 
+/// Totais do mes com os mesmos filtros, sem montar linhas: o delta do saldo contra o mes
+/// anterior so precisa dos numeros, e montar a lista inteira so para descarta-la custaria um
+/// mes de `to_row` a cada reconstrucao.
+pub fn month_totals(dataset: &Dataset, month: &str, filters: &Filters) -> Totals {
+    totals(in_month(dataset, month).filter(|t| filters.matches(dataset, t)))
+}
+
 /// Uma opcao do menu de categoria. `color` e um token do app, ou `"neutral"` em "Todas", que a
 /// tela traduz para `neutral_600`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -284,6 +291,41 @@ pub fn has_unauthored(dataset: &Dataset, month: &str) -> bool {
 mod tests {
     use super::*;
     use crate::dashboard::fixtures;
+
+    #[test]
+    fn month_totals_bate_com_a_lista() {
+        let ds = fixtures();
+        let f = Filters::default();
+        let v = list_month(&ds, "2026-09", &f, Money::SHOWN);
+        assert_eq!(month_totals(&ds, "2026-09", &f), v.totals);
+        assert_eq!(month_totals(&ds, "2026-01", &f).income_count, 0);
+    }
+
+    #[test]
+    fn contagens_de_entradas_e_saidas_e_saldo_do_dia() {
+        let ds = fixtures();
+        let v = list_month(&ds, "2026-09", &Filters::default(), Money::SHOWN);
+        assert_eq!(
+            v.totals.income_count + v.totals.expense_count,
+            v.groups
+                .iter()
+                .flat_map(|g| &g.rows)
+                .filter(|r| r.report_state.is_none())
+                .count()
+        );
+        for g in &v.groups {
+            let net: i64 = g
+                .rows
+                .iter()
+                .filter(|r| r.report_state.is_none())
+                .map(|r| match r.kind {
+                    Kind::Income => r.amount_minor,
+                    Kind::Expense => -r.amount_minor,
+                })
+                .sum();
+            assert_eq!(g.net_minor, net, "{}", g.date);
+        }
+    }
 
     fn ids(view: &ListView) -> Vec<&str> {
         view.groups

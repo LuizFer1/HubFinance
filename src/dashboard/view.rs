@@ -333,6 +333,9 @@ pub struct ReservesView {
     pub axis_top: i64,
     /// Rotulos do eixo do grafico: teto, metade e zero ("•••" ocultos).
     pub y_labels: [String; 3],
+    /// Os mesmos rotulos sem o "R$ " (o artboard Reservas mostra "50 mil"); a iced congelada
+    /// segue lendo `y_labels`. Oculto continua a mascara.
+    pub y_labels_plain: [String; 3],
     /// "Total" do tooltip de cada mes da janela (soma dos saldos positivos).
     pub month_totals: Vec<String>,
     /// Soma dos saldos positivos no ultimo mes da janela: onde o marcador final do grafico fica.
@@ -512,6 +515,11 @@ pub fn build_reserves(dataset: &Dataset, today: &str, month: &str, hidden: bool)
         pots,
         axis_top,
         y_labels: [m.axis(axis_top), m.axis(axis_top / 2), m.axis(0)],
+        y_labels_plain: [
+            final_label(axis_top, m),
+            final_label(axis_top / 2, m),
+            final_label(0, m),
+        ],
         month_totals,
         final_total_minor,
         final_label: final_label(final_total_minor, m),
@@ -1329,6 +1337,7 @@ mod tests {
         assert_eq!(right, format!("de {MASK} · {pct}"));
         // Grafico e movimentos.
         assert_eq!(v.y_labels, [AXIS_MASK; 3]);
+        assert_eq!(v.y_labels_plain, [AXIS_MASK; 3]);
         assert!(v.month_totals.iter().all(|t| t == MASK));
         assert!(v.series.iter().flat_map(|s| &s.labels).all(|l| l == MASK));
         assert!(!v.movements.is_empty());
@@ -1348,6 +1357,7 @@ mod tests {
         assert_eq!(v.saved_note, "R$ 2.380,00 guardados em setembro");
         assert_eq!(v.total.text(), "R$ 6.030,00");
         assert_eq!(v.y_labels, ["R$ 12 mil", "R$ 6 mil", "R$ 0"]);
+        assert_eq!(v.y_labels_plain, ["12 mil", "6 mil", "0"]);
         assert_eq!(
             v.emergency.as_ref().and_then(|e| e.goal_note.as_deref()),
             Some("de R$ 3.900,00")

@@ -218,7 +218,7 @@ pub fn cost_help(informed: bool) -> &'static str {
     if informed {
         "Valor informado no app para o custo essencial."
     } else {
-        "Média das despesas essenciais dos últimos 6\u{a0}meses. Pode ser trocado pelo valor \
+        "Média das despesas essenciais dos últimos 6\u{a0}meses. Pode ser trocada pelo valor \
          informado no app."
     }
 }
@@ -819,7 +819,7 @@ fn evolution_card(t: &'static Tokens, v: &ReservesView, header_chip: Option<&str
         .text_size(px(12.0))
         .text_color(t.muted)
         .children(
-            v.y_labels
+            v.y_labels_plain
                 .iter()
                 .map(|l| div().h(px(16.0)).child(SharedString::from(l.clone()))),
         );
@@ -1423,7 +1423,9 @@ mod tests {
         e.pct_label = "103% da meta".into();
         e.coverage_label = "6,2".into();
         e.remaining_label = "Meta alcançada".into();
-        app.reserves.emergency_surplus = Some("+R$ 1.080,00".into());
+        // Pelo `Money` do app: oculto, o excedente vira a mascara como no modelo real.
+        app.reserves.emergency_surplus =
+            Some(crate::dashboard::money::Money::new(app.hide_values).plus(108_000));
         app.reserves.emergency_eta = None;
     }
 
@@ -1442,6 +1444,14 @@ mod tests {
         let mut app = with_reserves();
         coberta(&mut app);
         let _ = update(&mut app, Msg::ToggleHideValues);
+        // O toggle reconstroi `app.reserves`: reaplica a cobertura sobre o modelo oculto.
+        coberta(&mut app);
+        let e = app.reserves.emergency.as_ref().expect("emergencia");
+        assert_eq!(coverage(e), Coverage::Reached);
+        assert_eq!(
+            app.reserves.emergency_surplus.as_deref(),
+            Some(crate::dashboard::money::MASK)
+        );
         mount(app, true, 1440.0);
     }
 

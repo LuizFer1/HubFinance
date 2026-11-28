@@ -11,6 +11,7 @@ mod effects;
 mod fonts;
 mod icons;
 mod motion;
+mod qr;
 mod root;
 mod screens;
 mod shell;

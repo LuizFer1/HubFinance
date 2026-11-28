@@ -118,6 +118,9 @@ pub struct Snapshot {
     pub addresses: Vec<Ipv4Addr>,
     pub https_port: u16,
     pub http_port: u16,
+    /// Impressao digital (SHA-256, hex maiusculo com `:`) da CA, calculada uma vez no boot: a
+    /// tela Conexao mostra para o dono conferir com o que o celular exibe.
+    pub ca_fingerprint: Option<String>,
     pub pairing: Option<PairingView>,
     pub devices: Vec<DeviceView>,
     /// Mais recente primeiro.

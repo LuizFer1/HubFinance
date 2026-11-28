@@ -177,6 +177,7 @@ async fn boot(
     snap.epoch = store.epoch().to_string();
     snap.https_port = servers.https_addr.port();
     snap.http_port = servers.http_addr.port();
+    snap.ca_fingerprint = tls::ca::fingerprint(&material.ca.cert_pem);
     snap.addresses = ips;
     snap.status = network_status(&snap.addresses);
     let (assistant_tx, assistant_rx) = mpsc::unbounded_channel();

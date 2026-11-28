@@ -14,6 +14,7 @@ pub mod icons;
 pub mod keys;
 pub mod measure;
 pub mod motion;
+pub mod qr;
 pub mod remove;
 pub mod settings;
 pub mod shell;

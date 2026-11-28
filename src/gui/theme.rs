@@ -367,4 +367,16 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn resultado_pj_negativo_legivel_sobre_o_destaque() {
+        for t in [&*DARK, &*LIGHT] {
+            let c = crate::gui::screens::dashboard::result_color(t, true);
+            assert!(
+                contrast(c, t.highlight) >= 3.0,
+                "resultado negativo, dark={}",
+                t.dark
+            );
+        }
+    }
 }

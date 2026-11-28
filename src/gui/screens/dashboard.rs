@@ -7,7 +7,7 @@
 
 use gpui::{
     AnyElement, App, Div, Entity, FocusHandle, Hsla, IntoElement, ParentElement as _, Role,
-    SharedString, Styled as _, Window, div, prelude::*, px,
+    SharedString, Styled as _, Window, div, prelude::*, px, relative,
 };
 
 use crate::dashboard::desk::{
@@ -89,6 +89,7 @@ pub fn render(
     let cols = columns(app.window_size.w);
     let desk = &app.desk;
     let wide = span(cols, 2);
+    let narrow = show_narrow_blocks(cols);
     let mut grid = div()
         .grid()
         .grid_cols(u16::from(cols))
@@ -96,11 +97,17 @@ pub fn render(
         .w_full()
         .child(how_am_i(t, &desk.how_am_i, state, &focus.transactions).col_span(wide));
     if let Some(business) = &desk.business {
-        grid = grid.child(business_card(t, business));
+        grid = grid.child(business_card(t, business, narrow));
     }
-    grid.child(reserve_card(t, &desk.reserve, state, &focus.reserves))
-        .child(history_card(t, &desk.history).col_span(wide))
-        .into_any_element()
+    grid.child(reserve_card(
+        t,
+        &desk.reserve,
+        narrow,
+        state,
+        &focus.reserves,
+    ))
+    .child(history_card(t, &desk.history).col_span(wide))
+    .into_any_element()
 }
 
 /// Cabeçalho do card: bolinha com ícone, título 15/600 e, à direita, o que vier.
@@ -150,6 +157,8 @@ fn link(
     let state = state.clone();
     div()
         .id(id)
+        .role(Role::Link)
+        .aria_label(SharedString::from(label.to_string()))
         .track_focus(handle)
         .flex()
         .flex_none()
@@ -199,10 +208,16 @@ fn tile(
     id: &'static str,
     item: &LabeledValue,
     dot: Option<Hsla>,
-    bg: Hsla,
-    label_color: Hsla,
+    (bg, label_color): (Hsla, Hsla),
     value_color: Option<Hsla>,
+    compact: bool,
 ) -> Div {
+    // Faturado / Despesas PJ no design: padding 12/14 e valor a 6 px do rotulo.
+    let (px_, py_, mt_) = if compact {
+        (14.0, 12.0, 6.0)
+    } else {
+        (16.0, 14.0, 8.0)
+    };
     let mut value = Money::new(id, item.value.clone(), 20.0, t);
     if let Some(c) = value_color {
         value = value.color(c);
@@ -211,8 +226,8 @@ fn tile(
         .min_w_0()
         .bg(bg)
         .rounded(px(16.0))
-        .px(px(16.0))
-        .py(px(14.0))
+        .px(px(px_))
+        .py(px(py_))
         .child(
             div()
                 .flex()
@@ -223,7 +238,7 @@ fn tile(
                 .children(dot.map(|c| div().size(px(8.0)).rounded_full().bg(c)))
                 .child(SharedString::from(item.label.clone())),
         )
-        .child(div().mt(px(8.0)).child(value))
+        .child(div().mt(px(mt_)).child(value))
 }
 
 fn how_am_i(
@@ -302,7 +317,11 @@ fn how_am_i(
                                 .child(SharedString::from(u.percent.clone())),
                         ),
                 )
-                .child(Progress::new(f64::from(u.fill), 1.0, t).fill(fill)),
+                .child(
+                    Progress::new(f64::from(u.fill), 1.0, t)
+                        .fill(fill)
+                        .height(8.0),
+                ),
         );
     }
     card.child(
@@ -316,36 +335,48 @@ fn how_am_i(
                 "como-receitas",
                 &v.income,
                 Some(t.income),
-                t.surface_2,
-                t.muted,
+                (t.surface_2, t.muted),
                 None,
+                false,
             ))
             .child(tile(
                 t,
                 "como-despesas",
                 &v.expense,
                 Some(t.expense),
-                t.surface_2,
-                t.muted,
+                (t.surface_2, t.muted),
                 None,
+                false,
             ))
             .child(tile(
                 t,
                 "como-media",
                 &v.daily_average,
                 None,
-                t.surface_2,
-                t.muted,
+                (t.surface_2, t.muted),
                 None,
+                false,
             )),
     )
 }
 
-fn business_card(t: &'static Tokens, b: &DeskBusiness) -> AnyElement {
+/// Cor do Resultado PJ sobre o fundo `highlight`. `danger` sobre o amarelo tem contraste de
+/// ~1,4:1 (ilegivel justo no numero heroi); o sinal "−" ja diz que e prejuizo.
+pub(crate) fn result_color(t: &Tokens, _negative: bool) -> Hsla {
+    t.on_highlight
+}
+
+/// Os blocos `.nar` do design (Resultado PJ em barras e fluxo do mes na Reserva) so aparecem
+/// quando a grade encolhe: com 3 colunas o card ja e alto o bastante e o design os esconde.
+fn show_narrow_blocks(columns: u8) -> bool {
+    columns != 3
+}
+
+fn business_card(t: &'static Tokens, b: &DeskBusiness, narrow: bool) -> AnyElement {
     let ink = t.on_highlight;
     let muted = t.on_highlight_muted;
     let glass = rgba(255, 255, 255, 0.32);
-    let result_color = if b.result_negative { t.danger } else { ink };
+    let result_color = result_color(t, b.result_negative);
     let mut headline = div()
         .flex()
         .flex_wrap()
@@ -408,6 +439,7 @@ fn business_card(t: &'static Tokens, b: &DeskBusiness) -> AnyElement {
             .flex()
             .justify_center()
             .text_size(px(12.0))
+            .font_weight(fonts::weight(if bar.partial { 600 } else { 400 }))
             .text_color(muted)
             .child(SharedString::from(bar.label.clone()))
     });
@@ -436,21 +468,22 @@ fn business_card(t: &'static Tokens, b: &DeskBusiness) -> AnyElement {
                     "neg-faturado",
                     &b.income,
                     None,
-                    glass,
-                    muted,
+                    (glass, muted),
                     Some(ink),
+                    true,
                 ))
                 .child(tile(
                     t,
                     "neg-despesas",
                     &b.expense,
                     None,
-                    glass,
-                    muted,
+                    (glass, muted),
                     Some(ink),
+                    true,
                 )),
-        )
-        .child(
+        );
+    if narrow {
+        card = card.child(
             div()
                 .child(
                     div()
@@ -465,10 +498,13 @@ fn business_card(t: &'static Tokens, b: &DeskBusiness) -> AnyElement {
                 )
                 .child(div().mt(px(4.0)).flex().children(labels)),
         );
+    }
     if let Some(text) = &b.pro_labore {
         card = card.child(
             div()
-                .text_size(px(12.0))
+                .mt_auto()
+                .text_size(px(13.0))
+                .line_height(relative(1.5))
                 .text_color(muted)
                 .child(SharedString::from(text.clone())),
         );
@@ -484,6 +520,7 @@ fn bar_units(fraction: f32) -> i64 {
 fn reserve_card(
     t: &'static Tokens,
     r: &DeskReserve,
+    narrow: bool,
     state: &Entity<HubState>,
     handle: &FocusHandle,
 ) -> AnyElement {
@@ -516,7 +553,7 @@ fn reserve_card(
         );
     }
     rows.push(("res-total", &r.total));
-    if let Some(flow) = &r.month_flow {
+    if let Some(flow) = r.month_flow.as_ref().filter(|_| narrow) {
         rows.push(("res-fluxo", flow));
     }
     card.child(
@@ -570,7 +607,7 @@ fn emergency_block(t: &'static Tokens, e: &DeskEmergency) -> Div {
                         .child(SharedString::from(e.caption.clone())),
                 ),
         )
-        .child(Progress::new(f64::from(e.fill), 1.0, t))
+        .child(Progress::new(f64::from(e.fill), 1.0, t).height(8.0))
 }
 
 /// Linha "rótulo ........ valor" com filete em cima (lista da Reserva).
@@ -629,9 +666,19 @@ fn history_card(t: &'static Tokens, h: &DeskHistory) -> Card {
             .left_0()
             .right_0()
             .top(px(top))
-            .border_t_1()
-            .border_dashed()
-            .border_color(t.divider)
+            // O gpui nao pinta borda de quad de altura zero nem tracejado so no topo: a linha
+            // tracejada do design (4 px cheios, 4 vazios) vira uma fileira de tracos de 1 px.
+            .h(px(1.0))
+            .flex()
+            .overflow_hidden()
+            .children((0..300).map(|_| {
+                div()
+                    .flex_none()
+                    .w(px(4.0))
+                    .h(px(1.0))
+                    .mr(px(4.0))
+                    .bg(t.divider)
+            }))
     };
     let axis = div()
         .flex()
@@ -753,6 +800,13 @@ mod tests {
         assert_eq!(columns(1100.0), 2);
         assert_eq!(columns(760.0), 2);
         assert_eq!(columns(759.9), 1);
+    }
+
+    #[test]
+    fn blocos_estreitos_so_fora_das_tres_colunas() {
+        assert!(!show_narrow_blocks(columns(1440.0)));
+        assert!(show_narrow_blocks(columns(1100.0)));
+        assert!(show_narrow_blocks(columns(700.0)));
     }
 
     #[test]

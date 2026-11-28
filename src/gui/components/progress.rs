@@ -18,6 +18,7 @@ pub struct Progress {
     fraction: f32,
     fill: Option<Hsla>,
     track: Option<Hsla>,
+    height: f32,
     tokens: &'static Tokens,
 }
 
@@ -27,12 +28,19 @@ impl Progress {
             fraction: fraction(value, total),
             fill: None,
             track: None,
+            height: 6.0,
             tokens,
         }
     }
 
     pub fn fill(mut self, color: Hsla) -> Progress {
         self.fill = Some(color);
+        self
+    }
+
+    /// Altura da barra em px (padrao 6; o Dashboard usa 8, como o design).
+    pub fn height(mut self, px: f32) -> Progress {
+        self.height = px;
         self
     }
 
@@ -47,7 +55,7 @@ impl RenderOnce for Progress {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let t = self.tokens;
         div()
-            .h(px(6.0))
+            .h(px(self.height))
             .w_full()
             .rounded_full()
             .bg(self.track.unwrap_or(t.divider))

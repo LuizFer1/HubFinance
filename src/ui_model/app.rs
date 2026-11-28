@@ -331,6 +331,8 @@ pub enum Msg {
     Tick,
     PrevMonth,
     NextMonth,
+    /// "Ir para o mês atual" do vazio de Lançamentos: o último mês da janela.
+    CurrentMonth,
     /// Seletor Pessoal | Comercial.
     SelectBook(Book),
     /// Olho do cabecalho (e Ctrl+H): "Ocultar valores" / "Mostrar valores".
@@ -353,7 +355,6 @@ pub enum Msg {
     SetType(TypeFilter),
     ClearFilters,
     /// "Carregar mais" da tabela de Lancamentos: mais um passo de linhas.
-    #[allow(dead_code)] // usado na Tarefa 21
     LoadMore,
     CloseRequested,
     ForceExit,
@@ -1142,6 +1143,16 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
         Msg::NextMonth => {
             if app.month_idx + 1 < app.months.len() {
                 app.month_idx += 1;
+                app.visible_rows = PAGE_STEP;
+                app.upcoming_expanded = false;
+                app.rebuild();
+            }
+            vec![]
+        }
+        Msg::CurrentMonth => {
+            let last = app.months.len().saturating_sub(1);
+            if app.month_idx != last {
+                app.month_idx = last;
                 app.visible_rows = PAGE_STEP;
                 app.upcoming_expanded = false;
                 app.rebuild();

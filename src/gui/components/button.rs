@@ -35,7 +35,8 @@ pub enum State {
     Rest,
     Hover,
     Pressed,
-    #[allow(dead_code)] // usado na Tarefa 21 (Limpar filtros desabilitado)
+    #[allow(dead_code)]
+    // usado na Tarefa 28 (o Button usa o flag `disabled`; o estado so a vitrine nomeia)
     Disabled,
 }
 

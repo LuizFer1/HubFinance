@@ -2,3 +2,4 @@
 //! `Screen` do modelo e so repassa o estado.
 
 pub mod dashboard;
+pub mod transactions;

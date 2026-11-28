@@ -90,7 +90,6 @@ impl TransactionsView {
     }
 
     /// "Mostrando 50 de 59 · do mais recente para o mais antigo".
-    #[allow(dead_code)] // usado na Tarefa 21
     pub fn showing_label(&self) -> String {
         format!(
             "Mostrando {} de {} · do mais recente para o mais antigo",
@@ -101,7 +100,6 @@ impl TransactionsView {
 
     /// Os grupos cortados em `visible_rows` linhas. O total do dia (`net`) continua o do dia
     /// inteiro: cortar o grupo no meio nao muda o que o dia somou.
-    #[allow(dead_code)] // usado na Tarefa 21
     pub fn shown_groups(&self) -> Vec<(&DayGroup, &[ListRow])> {
         let mut left = self.visible_rows;
         let mut out = Vec::new();

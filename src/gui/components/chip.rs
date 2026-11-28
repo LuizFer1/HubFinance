@@ -75,7 +75,7 @@ impl Pill {
         self
     }
 
-    #[allow(dead_code)] // usado na Tarefa 21 (pilula de categoria)
+    #[allow(dead_code)] // usado na Tarefa 28 (Ajustes; Lancamentos usa a pilula propria de 40 px)
     pub fn on_click(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Pill {
         self.on_click = Some(Box::new(f));
         self

@@ -6,20 +6,20 @@
 //! por cima do botão "Ocultar valores". Cada bloco decide o próprio vazio (spec §6.3).
 
 use gpui::{
-    AnyElement, App, Div, Entity, FocusHandle, Hsla, IntoElement, ParentElement as _, Role,
-    SharedString, Styled as _, Window, div, prelude::*, px, relative,
+    AnyElement, App, Div, Entity, FocusHandle, HighlightStyle, Hsla, IntoElement,
+    ParentElement as _, Role, SharedString, Styled as _, StyledText, Window, div, prelude::*, px,
+    relative,
 };
 
 use super::dashboard::{big_text, card_header, columns};
 use crate::dashboard::contract::MovementKind;
-use crate::dashboard::money::BigMoney;
 use crate::dashboard::periods::{
     month_label, month_label_capitalized, month_long, month_short, month_short_year,
 };
 use crate::dashboard::reserves::{
     EmergencyView, MovementRow, Pace, PotRow, ReserveColor, ReserveSeries,
 };
-use crate::dashboard::view::ReservesView;
+use crate::dashboard::view::{ReservesView, RichSentence};
 use crate::gui::charts::ring::Ring;
 use crate::gui::charts::stacked::StackedArea;
 use crate::gui::components::avatar::profile_color;
@@ -42,6 +42,8 @@ use crate::ui_model::shell::{Arrival, OPENING_TEXT, plural, screen_arrival};
 /// Altura da área do gráfico de evolução (o `viewBox` do design tem 162 de plotagem; 176 com o
 /// respiro dos rótulos).
 const CHART_HEIGHT: f32 = 176.0;
+/// Folga a direita da plotagem para o rótulo do valor final ("45,1 mil").
+const FINAL_GUTTER: f32 = 60.0;
 
 /// Quantos meses de dados o gráfico precisa para dizer alguma coisa (spec §6.3).
 const MIN_HISTORY_MONTHS: usize = 2;
@@ -377,7 +379,6 @@ fn flow_card(
     };
     Card::new(t)
         .flex_1()
-        .flex_1()
         .min_w(px(280.0))
         .min_h(px(120.0))
         .flex_row()
@@ -418,7 +419,7 @@ fn total_card(t: &'static Tokens, v: &ReservesView) -> Card {
         (t.on_highlight, t.on_highlight_muted)
     };
     let base = if empty {
-        Card::new(t).flex_1()
+        Card::new(t)
     } else {
         Card::highlight(t).relative().overflow_hidden()
     };
@@ -501,13 +502,9 @@ fn emergency_card(t: &'static Tokens, v: &ReservesView, focus: &ReservesFocus) -
         Coverage::Reached => card
             .child(covered_block(t, e, v))
             .child(cost_rows(t, e, focus)),
-        Coverage::Short | Coverage::NoGoal => card.child(short_block(t, e, state)),
+        Coverage::Short | Coverage::NoGoal => card.child(short_block(t, e, v, state)),
     }
     .into_any_element()
-}
-
-fn balance_text(b: &BigMoney) -> String {
-    big_text(b)
 }
 
 fn covered_block(t: &'static Tokens, e: &EmergencyView, v: &ReservesView) -> Div {
@@ -558,12 +555,7 @@ fn covered_block(t: &'static Tokens, e: &EmergencyView, v: &ReservesView) -> Div
                 .gap(px(6.0))
                 .min_w_0()
                 .child(StatusChip::new(Kind::Ok, "Emergência coberta", t))
-                .child(Money::new(
-                    "res-em-saldo",
-                    balance_text(&e.balance),
-                    30.0,
-                    t,
-                ))
+                .child(Money::new("res-em-saldo", big_text(&e.balance), 30.0, t))
                 .child(
                     div()
                         .text_size(px(12.0))
@@ -575,7 +567,26 @@ fn covered_block(t: &'static Tokens, e: &EmergencyView, v: &ReservesView) -> Div
 
 /// Emergência com meta ainda não alcançada (ou sem meta): cobertura em meses, barra, o que falta
 /// e a projeção (artboard Estados · "Ainda não coberta").
-fn short_block(t: &'static Tokens, e: &EmergencyView, state: Coverage) -> Div {
+/// Os `<strong>` do design (peso 600, cor do texto) sobre os intervalos que o view-model marcou.
+fn eta_text(t: &Tokens, s: &RichSentence) -> StyledText {
+    let marks = s
+        .bold
+        .iter()
+        .map(|r| {
+            (
+                r.clone(),
+                HighlightStyle {
+                    color: Some(t.text),
+                    font_weight: Some(fonts::weight(600)),
+                    ..HighlightStyle::default()
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    StyledText::new(SharedString::from(s.text.clone())).with_highlights(marks)
+}
+
+fn short_block(t: &'static Tokens, e: &EmergencyView, v: &ReservesView, state: Coverage) -> Div {
     let mut block = div().flex().flex_col().gap(px(14.0));
     if state == Coverage::Short {
         block = block
@@ -600,25 +611,22 @@ fn short_block(t: &'static Tokens, e: &EmergencyView, state: Coverage) -> Div {
             )
             .child(Progress::new(goal_fraction(e), 1.0, t).height(8.0));
     } else {
-        block = block.child(Money::new(
-            "res-em-saldo",
-            balance_text(&e.balance),
-            30.0,
-            t,
-        ));
+        block = block.child(Money::new("res-em-saldo", big_text(&e.balance), 30.0, t));
     }
-    let detail = if state == Coverage::Short {
-        format!("{}. {}.", e.remaining_label, e.eta_label)
-    } else {
-        e.remaining_label.clone()
-    };
-    block = block.child(
-        div()
-            .text_size(px(13.0))
-            .line_height(px(20.0))
-            .text_color(t.muted)
-            .child(SharedString::from(detail)),
-    );
+    let detail = div()
+        .text_size(px(13.0))
+        .line_height(px(20.0))
+        .text_color(t.muted);
+    // Projetada: frase do design com valor e mes em destaque. Sem projecao (sem deposito mensal),
+    // o aviso do `eta_label` entra depois do "Faltam".
+    block = block.child(match (&v.emergency_eta, state) {
+        (Some(s), Coverage::Short) => detail.child(eta_text(t, s)),
+        (None, Coverage::Short) => detail.child(SharedString::from(format!(
+            "{}. {}.",
+            e.remaining_label, e.eta_label
+        ))),
+        _ => detail.child(SharedString::from(e.remaining_label.clone())),
+    });
     if let Some(cost) = &e.cost {
         block = block.child(div().text_size(px(12.0)).text_color(t.muted).child(
             SharedString::from(format!(
@@ -857,6 +865,30 @@ fn evolution_card(t: &'static Tokens, v: &ReservesView, header_chip: Option<&str
                 .child(chart),
         )
         .child(div().relative().mt(px(10.0)).h(px(16.0)).children(labels));
+    // Rotulo do valor final: texto por cima do canvas (spec 8), na vertical do marcador final, na
+    // folga a direita da plotagem (o design para a plotagem em x=572 de 640 para dar o lugar dele).
+    let marker_y = CHART_HEIGHT
+        - if v.axis_top > 0 {
+            (v.final_total_minor as f32 / v.axis_top as f32).clamp(0.0, 1.0) * CHART_HEIGHT
+        } else {
+            0.0
+        };
+    let final_gutter = div()
+        .relative()
+        .flex_none()
+        .w(px(FINAL_GUTTER))
+        .h(px(CHART_HEIGHT))
+        .child(
+            div()
+                .absolute()
+                .left(px(2.0))
+                .top(px((marker_y - 8.0).max(0.0)))
+                .text_size(px(13.0))
+                .font_weight(fonts::weight(600))
+                .text_color(t.text)
+                .whitespace_nowrap()
+                .child(SharedString::from(v.final_label.clone())),
+        );
     let mut card = Card::new(t)
         .flex_1()
         .gap(px(14.0))
@@ -869,7 +901,8 @@ fn evolution_card(t: &'static Tokens, v: &ReservesView, header_chip: Option<&str
                 .gap(px(12.0))
                 .px(px(4.0))
                 .child(axis)
-                .child(plot),
+                .child(plot)
+                .child(final_gutter),
         );
     if v.partial {
         card = card.child(
@@ -882,7 +915,7 @@ fn evolution_card(t: &'static Tokens, v: &ReservesView, header_chip: Option<&str
     card.into_any_element()
 }
 
-/// Linha tracejada do design (4 cheios, 4 vazios): fileira de quads de 1 px, porque o gpui não
+/// Linha tracejada do design (`stroke-dasharray="3 4"`: 3 px cheios, 4 vazios): fileira de quads de 1 px, porque o gpui não
 /// pinta borda tracejada de altura zero.
 fn dashed_line(t: &'static Tokens, top: f32) -> Div {
     div()
@@ -944,7 +977,7 @@ fn pots_card(t: &'static Tokens, v: &ReservesView) -> AnyElement {
             div()
                 .text_size(px(13.0))
                 .text_color(t.muted)
-                .child(SharedString::from(v.pots_note.clone()))
+                .child(SharedString::from(v.pots_summary.clone()))
                 .into_any_element(),
         ),
     );
@@ -1162,6 +1195,7 @@ mod tests {
     use gpui::{Render, TestAppContext};
 
     use crate::dashboard::list::RowAuthor;
+    use crate::dashboard::reserves::EmergencyView;
     use crate::hub::snapshot::Snapshot;
     use crate::ui_model::app::tests::{app_with, app_with_fixtures, app_with_reserves};
     use crate::ui_model::app::{Msg, Screen, update};
@@ -1377,5 +1411,62 @@ mod tests {
             v.emergency_surplus.is_some() || e.balance_minor == e.goal_minor
         );
         assert!((0.0..=1.0).contains(&goal_fraction(e)));
+    }
+
+    /// Emergência do artboard principal: 103% da meta (+R$ 1.080,00), a partir da das fixtures.
+    fn coberta(app: &mut Model) {
+        let e = app
+            .reserves
+            .emergency
+            .as_mut()
+            .expect("emergencia nas fixtures");
+        e.balance_minor = e.goal_minor + 108_000;
+        e.pct_label = "103% da meta".into();
+        e.coverage_label = "6,2".into();
+        e.remaining_label = "Meta alcançada".into();
+        app.reserves.emergency_surplus = Some("+R$ 1.080,00".into());
+        app.reserves.emergency_eta = None;
+    }
+
+    #[test]
+    fn monta_a_emergencia_coberta_nos_dois_temas_ocultos_e_estreita() {
+        for dark in [true, false] {
+            for width in [1440.0, 700.0] {
+                let mut app = with_reserves();
+                coberta(&mut app);
+                let e = app.reserves.emergency.as_ref().expect("emergencia");
+                assert_eq!(coverage(e), Coverage::Reached);
+                assert!(e.cost.is_some(), "as linhas de custo precisam de custo");
+                mount(app, dark, width);
+            }
+        }
+        let mut app = with_reserves();
+        coberta(&mut app);
+        let _ = update(&mut app, Msg::ToggleHideValues);
+        mount(app, true, 1440.0);
+    }
+
+    fn emergencia(balance: i64, goal: i64) -> EmergencyView {
+        let mut base = with_reserves()
+            .reserves
+            .emergency
+            .expect("emergencia nas fixtures");
+        base.balance_minor = balance;
+        base.goal_minor = goal;
+        base
+    }
+
+    #[test]
+    fn cobertura_e_fracao_da_meta() {
+        let c = |b, g| {
+            let e = emergencia(b, g);
+            (coverage(&e), goal_fraction(&e))
+        };
+        assert_eq!(c(390_000, 390_000), (Coverage::Reached, 1.0));
+        assert_eq!(c(498_000, 390_000), (Coverage::Reached, 1.0));
+        assert_eq!(c(195_000, 390_000), (Coverage::Short, 0.5));
+        assert_eq!(c(-5_000, 390_000), (Coverage::Short, 0.0));
+        assert_eq!(c(100, 0), (Coverage::NoGoal, 0.0));
+        assert_eq!(c(100, -1), (Coverage::NoGoal, 0.0));
     }
 }

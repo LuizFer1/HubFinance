@@ -17,12 +17,13 @@ use super::list::{
 };
 use super::money::{BigMoney, Money};
 use super::periods::{
-    day_label, last_months, month_label_capitalized, month_long, month_of, month_short, shift_month,
+    day_label, last_months, month_label_capitalized, month_long, month_of, month_short,
+    month_short_year, shift_month,
 };
 use super::reserves::{
-    EmergencyView, MovementRow, PotRow, ReserveSeries, ReserveShare, ReserveTotals, div_round,
-    emergency_goal, emergency_view, month_movements_alive, movements, ordered, pot_row, pots_note,
-    reserve_axis_top, series, shares, total_until, totals, withdrawals_note,
+    EmergencyEta, EmergencyView, MovementRow, PotRow, ReserveSeries, ReserveShare, ReserveTotals,
+    div_round, emergency_goal, emergency_view, month_movements_alive, movements, ordered, pot_row,
+    pots_note, reserve_axis_top, series, shares, total_until, totals, withdrawals_note,
 };
 
 /// Um chip de autor: perfil vivo.
@@ -236,6 +237,40 @@ fn filtered_empty_text(
     text
 }
 
+/// Frase com trechos em destaque (os `<strong>` do design). `bold` guarda intervalos de bytes de
+/// `text`; a tela os desenha sem reparsear o texto, entao o destaque nao depende de achar o valor
+/// de novo na frase (um valor mascarado repetido apontaria para o trecho errado).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RichSentence {
+    pub text: String,
+    pub bold: Vec<std::ops::Range<usize>>,
+}
+
+/// "Faltam R$ 15.690,00. No ritmo atual (R$ 1.300,00/mes), a meta e atingida em dez 2027." (artboard
+/// Estados, "Ainda nao coberta"). So com projecao; nos outros casos a tela usa `remaining_label`
+/// e `eta_label`. `eta_label` continua como esta porque a iced e os testes dela o usam.
+pub fn eta_sentence(e: &EmergencyView, recurring: i64, m: Money) -> Option<RichSentence> {
+    let EmergencyEta::Projected { month } = &e.eta else {
+        return None;
+    };
+    let missing = m.brl(e.goal_minor.saturating_sub(e.balance_minor));
+    let when = month_short_year(month);
+    let mut text = String::from("Faltam ");
+    let first = text.len()..text.len() + missing.len();
+    text.push_str(&missing);
+    text.push_str(&format!(
+        ". No ritmo atual ({}/mês), a meta é atingida em ",
+        m.brl(recurring)
+    ));
+    let second = text.len()..text.len() + when.len();
+    text.push_str(&when);
+    text.push('.');
+    Some(RichSentence {
+        text,
+        bold: vec![first, second],
+    })
+}
+
 /// Tela Reservas pelo mes escolhido: saldos acumulados ate o fim dele e janela de 12 meses
 /// terminando nele (nao mais a de `today`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -284,15 +319,46 @@ pub struct ReservesView {
     pub emergency_surplus: Option<String>,
     pub pots: Vec<PotRow>,
     pub pots_note: String,
+    /// "4 caixinhas · R$ 11.480,00": cabecalho do card Caixinhas no design (quantas e quanto
+    /// guardado nelas). `pots_note` (com objetivo / sem meta) segue para a iced.
+    pub pots_summary: String,
+    /// Frase do ETA com destaques; `None` fora do caso "projetada".
+    pub emergency_eta: Option<RichSentence>,
     pub series: Vec<ReserveSeries>,
     pub axis_top: i64,
     /// Rotulos do eixo do grafico: teto, metade e zero ("•••" ocultos).
     pub y_labels: [String; 3],
     /// "Total" do tooltip de cada mes da janela (soma dos saldos positivos).
     pub month_totals: Vec<String>,
+    /// Soma dos saldos positivos no ultimo mes da janela: onde o marcador final do grafico fica.
+    pub final_total_minor: i64,
+    /// "45,1 mil": rotulo do valor final ao lado do marcador (sem o "R$ " do eixo, como no
+    /// artboard); "•••" com os valores ocultos.
+    pub final_label: String,
     /// Movimentacoes do mes escolhido (ate `MOVEMENT_ROWS`, as mais recentes) e o total do mes.
     pub movements: Vec<MovementRow>,
     pub movement_count: usize,
+}
+
+pub fn final_label(total: i64, m: Money) -> String {
+    let label = m.axis(total);
+    label.strip_prefix("R$ ").unwrap_or(&label).to_string()
+}
+
+/// "+R$ 1.080,00": so com a meta ultrapassada (exatamente na meta nao ha excedente a mostrar).
+pub fn emergency_surplus(e: &EmergencyView, m: Money) -> Option<String> {
+    (e.goal_minor > 0 && e.balance_minor > e.goal_minor)
+        .then(|| m.plus(e.balance_minor.saturating_sub(e.goal_minor)))
+}
+
+/// "1 caixinha · R$ 100,00" / "4 caixinhas · R$ 11.480,00" (o valor some com "Ocultar valores").
+pub fn pots_summary(pots: &[PotRow], m: Money) -> String {
+    let total = pots
+        .iter()
+        .fold(0i64, |a, p| a.saturating_add(p.balance_minor));
+    let n = pots.len();
+    let noun = if n == 1 { "caixinha" } else { "caixinhas" };
+    format!("{n} {noun} · {}", m.brl(total))
 }
 
 pub fn build_reserves(dataset: &Dataset, today: &str, month: &str, hidden: bool) -> ReservesView {
@@ -324,16 +390,17 @@ pub fn build_reserves(dataset: &Dataset, today: &str, month: &str, hidden: bool)
         .max()
         .unwrap_or(0);
     // O tooltip soma so os saldos positivos: e o que as pilhas desenham.
+    let positive_total = |i: usize| {
+        series
+            .iter()
+            .filter_map(|s| s.balances.get(i).copied())
+            .filter(|v| *v > 0)
+            .fold(0i64, i64::saturating_add)
+    };
     let month_totals = (0..months.len())
-        .map(|i| {
-            let total = series
-                .iter()
-                .filter_map(|s| s.balances.get(i).copied())
-                .filter(|v| *v > 0)
-                .fold(0i64, i64::saturating_add);
-            m.brl(total)
-        })
+        .map(|i| m.brl(positive_total(i)))
         .collect();
+    let final_total_minor = months.len().checked_sub(1).map_or(0, positive_total);
     let totals = totals(dataset, &months);
     // So o mes escolhido ("Movimentacoes do mes"), nao a janela de 12 meses do grafico.
     let (movements, movement_count) = movements(dataset, std::slice::from_ref(&current), m);
@@ -361,6 +428,12 @@ pub fn build_reserves(dataset: &Dataset, today: &str, month: &str, hidden: bool)
             signed(m, minor)
         }
     };
+    let emergency_eta = emergency_view_of.as_ref().and_then(|e| {
+        let rec = emergency
+            .and_then(|r| r.recurring_amount_minor)
+            .filter(|v| *v > 0)?;
+        eta_sentence(e, rec, m)
+    });
     ReservesView {
         is_empty: !dataset.has_reserves(),
         reserve_count: dataset.reserve_count(),
@@ -385,14 +458,17 @@ pub fn build_reserves(dataset: &Dataset, today: &str, month: &str, hidden: bool)
         shares: shares(dataset, &current),
         emergency_surplus: emergency_view_of
             .as_ref()
-            .filter(|e| e.goal_minor > 0 && e.balance_minor > e.goal_minor)
-            .map(|e| m.plus(e.balance_minor.saturating_sub(e.goal_minor))),
+            .and_then(|e| emergency_surplus(e, m)),
         emergency: emergency_view_of,
         pots_note: pots_note(&pots),
+        pots_summary: pots_summary(&pots, m),
+        emergency_eta,
         pots,
         axis_top,
         y_labels: [m.axis(axis_top), m.axis(axis_top / 2), m.axis(0)],
         month_totals,
+        final_total_minor,
+        final_label: final_label(final_total_minor, m),
         series,
         movements,
         movement_count,
@@ -722,6 +798,135 @@ mod tests {
             );
         }
         assert!(with.has_reserves() && !plain.has_reserves());
+    }
+
+    fn emergencia(balance: i64, goal: i64, eta: EmergencyEta) -> EmergencyView {
+        EmergencyView {
+            balance_minor: balance,
+            goal_minor: goal,
+            eta,
+            ..EmergencyView {
+                id: String::new(),
+                name: String::new(),
+                balance_minor: 0,
+                balance: BigMoney::default(),
+                goal_note: None,
+                multiple: 6,
+                cost: None,
+                goal_minor: 0,
+                coverage: None,
+                coverage_label: String::new(),
+                pct_label: String::new(),
+                remaining_label: String::new(),
+                segments: Vec::new(),
+                eta: EmergencyEta::NoGoal,
+                eta_label: String::new(),
+            }
+        }
+    }
+
+    use super::emergency_surplus as surplus;
+
+    #[test]
+    fn frase_do_eta_com_destaques() {
+        let e = emergencia(
+            234_310,
+            390_000,
+            EmergencyEta::Projected {
+                month: "2027-12".into(),
+            },
+        );
+        let s = eta_sentence(&e, 130_000, Money::SHOWN).expect("projetada");
+        assert_eq!(
+            s.text,
+            "Faltam R$ 1.556,90. No ritmo atual (R$ 1.300,00/mês), a meta é atingida em dez 2027."
+        );
+        let marked: Vec<&str> = s.bold.iter().map(|r| &s.text[r.clone()]).collect();
+        assert_eq!(marked, vec!["R$ 1.556,90", "dez 2027"]);
+        let hidden = eta_sentence(&e, 130_000, Money::new(true)).expect("projetada");
+        assert_eq!(
+            hidden.text,
+            "Faltam R$ •••••. No ritmo atual (R$ •••••/mês), a meta é atingida em dez 2027."
+        );
+        let marked: Vec<&str> = hidden
+            .bold
+            .iter()
+            .map(|r| &hidden.text[r.clone()])
+            .collect();
+        assert_eq!(marked, vec!["R$ •••••", "dez 2027"]);
+        for eta in [
+            EmergencyEta::NoGoal,
+            EmergencyEta::Reached,
+            EmergencyEta::NoRecurring,
+        ] {
+            assert_eq!(
+                eta_sentence(&emergencia(1, 2, eta), 100, Money::SHOWN),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn rotulo_do_valor_final() {
+        assert_eq!(final_label(4_510_000, Money::SHOWN), "45,1 mil");
+        assert_eq!(final_label(5_000_000, Money::SHOWN), "50 mil");
+        assert_eq!(final_label(50_000, Money::SHOWN), "500");
+        assert_eq!(final_label(4_510_000, Money::new(true)), "•••");
+    }
+
+    #[test]
+    fn resumo_das_caixinhas() {
+        let pot = |b: i64| PotRow {
+            id: String::new(),
+            name: String::new(),
+            icon: String::new(),
+            color: crate::dashboard::reserves::ReserveColor::Accent,
+            balance_minor: b,
+            balance: String::new(),
+            goal_minor: None,
+            due_month: None,
+            progress: None,
+            meta_left: String::new(),
+            meta_right: None,
+            pace: crate::dashboard::reserves::Pace::NoGoal,
+            pace_label: None,
+        };
+        let pots = [pot(100_000), pot(48_000)];
+        assert_eq!(
+            pots_summary(&pots, Money::SHOWN),
+            "2 caixinhas · R$ 1.480,00"
+        );
+        assert_eq!(
+            pots_summary(&pots[..1], Money::SHOWN),
+            "1 caixinha · R$ 1.000,00"
+        );
+        assert_eq!(
+            pots_summary(&pots, Money::new(true)),
+            "2 caixinhas · R$ •••••"
+        );
+    }
+
+    #[test]
+    fn excedente_da_emergencia() {
+        let none = EmergencyEta::Reached;
+        let over = emergencia(390_000 + 108_000, 390_000, none.clone());
+        assert_eq!(
+            surplus(&over, Money::SHOWN).as_deref(),
+            Some("+R$ 1.080,00")
+        );
+        assert_eq!(
+            surplus(&over, Money::new(true)).as_deref(),
+            Some("R$ •••••")
+        );
+        assert_eq!(
+            surplus(&emergencia(390_000, 390_000, none.clone()), Money::SHOWN),
+            None
+        );
+        assert_eq!(
+            surplus(&emergencia(100, 390_000, none.clone()), Money::SHOWN),
+            None
+        );
+        assert_eq!(surplus(&emergencia(100, 0, none), Money::SHOWN), None);
     }
 
     #[test]

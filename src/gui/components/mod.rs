@@ -22,6 +22,7 @@ pub mod month_picker;
 pub mod progress;
 pub mod radio;
 pub mod segmented;
+pub mod select_pill;
 #[cfg(debug_assertions)]
 pub mod showcase;
 pub mod sparkle;

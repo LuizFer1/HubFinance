@@ -332,6 +332,8 @@ pub struct App {
     /// Sistema escolhido no "Ver como" do cartao do certificado. Proprio da tela: nao cria
     /// `ConnectFlow`, que tem efeitos (dialogo aberto, atalhos bloqueados, Esc cancela).
     pub(crate) cert_os: PhoneOs,
+    /// Menu "Ver como" da tela Conexao aberto.
+    pub(crate) cert_menu_open: bool,
     /// Aviso curto sem "Desfazer" e o prazo dele. Separado do `pending_removal` de proposito:
     /// aquele vira comando para o nucleo ao vencer, trocar de tela ou fechar.
     pub(crate) notice: Option<(String, Instant)>,
@@ -475,8 +477,8 @@ pub enum Msg {
     ClosePreview,
     /// "Enviar ao OpenRouter" da previa: a pessoa viu o que sai e libera o envio desta conversa.
     ApproveCloudSend,
-    /// "Conectar um celular" (cabecalho de Aparelhos, Resumo e vazios): vai a Aparelhos com o
-    /// dialogo aberto, ou com o fluxo em tela quando nao ha aparelho.
+    /// "Conectar um celular" (cabecalho, Resumo, vazios e bandeja): so leva a tela Conexao, que
+    /// tem o pareamento fixo; nao abre dialogo nem fluxo.
     ConnectPhone,
     /// Abre o dialogo de tres passos (so a iced manda; a tela nova tem o pareamento fixo).
     OpenConnectDialog,
@@ -485,6 +487,10 @@ pub enum Msg {
     ConnectBack,
     /// Segmentado Android | iPhone do passo 2.
     ConnectOs(PhoneOs),
+    /// Abre/fecha o menu "Ver como".
+    ToggleCertMenu,
+    /// Clique fora do menu "Ver como".
+    CloseCertMenu,
     /// "x", Esc ou clique no scrim: fecha o dialogo e cancela o codigo pendente.
     ConnectClose,
     /// Tecla que nenhum widget consumiu; `keys::shortcut` decide o que ela faz.
@@ -567,6 +573,7 @@ impl App {
             pairing_last: None,
             qr_cache: None,
             cert_os: PhoneOs::default(),
+            cert_menu_open: false,
             notice: None,
             desktop,
             tooltip: String::new(),
@@ -1241,6 +1248,15 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             if app.connect.is_some() {
                 app.close_connect();
             }
+            // Pareamento fixo da tela Conexao: a tela segue sendo Conexao com a janela fechada,
+            // entao o `step` nao ve "saiu da tela"; sem cancelar aqui o codigo ficaria valendo
+            // sem ninguem olhando.
+            if app.pairing_seen {
+                app.pairing_seen = false;
+                app.pairing_last = None;
+                app.qr_cache = None;
+                let _ = app.handle.commands.send(Command::CancelPairingToken);
+            }
             // Os dialogos do assistente tambem: a chave digitada nao fica na memoria de uma
             // janela fechada, e a previa nao reaparece sozinha.
             app.close_setup();
@@ -1355,6 +1371,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             app.preview_after = None;
             app.screen = screen;
             app.cat_menu_open = false;
+            app.cert_menu_open = false;
             top
         }
         Msg::ConnectPhone => step(app, Msg::SelectScreen(Screen::Connection)),
@@ -1400,10 +1417,19 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             }
             vec![]
         }
+        Msg::ToggleCertMenu => {
+            app.cert_menu_open = !app.cert_menu_open;
+            vec![]
+        }
+        Msg::CloseCertMenu => {
+            app.cert_menu_open = false;
+            vec![]
+        }
         Msg::ConnectOs(os) => {
             // So guarda a escolha: criar o fluxo aqui abria o dialogo (invisivel na GPUI) e
             // bloqueava os atalhos. Um fluxo ja aberto acompanha.
             app.cert_os = os;
+            app.cert_menu_open = false;
             if let Some(flow) = app.connect.as_mut() {
                 flow.os = os;
             }
@@ -3441,6 +3467,20 @@ pub(crate) mod tests {
         app.connect = Some(ConnectFlow::new(true));
         let _ = update(&mut app, Msg::CloseRequested);
         assert_eq!(app.connect, None);
+        assert_eq!(drain(&mut rx), vec![Command::CancelPairingToken]);
+        assert!(!app.closing);
+    }
+
+    #[test]
+    fn com_bandeja_fechar_a_janela_na_tela_conexao_cancela_o_codigo_visto() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _fake, mut rx) = with_tray(dir.path());
+        app.screen = Screen::Connection;
+        app.pairing_seen = true;
+        app.pairing_last = Some("483 921".into());
+        app.qr_cache = Some(("t".into(), None));
+        let _ = update(&mut app, Msg::CloseRequested);
+        assert!(!app.pairing_seen && app.pairing_last.is_none() && app.qr_cache.is_none());
         assert_eq!(drain(&mut rx), vec![Command::CancelPairingToken]);
         assert!(!app.closing);
     }
@@ -5674,6 +5714,13 @@ pub(crate) mod tests {
         app.screen = Screen::Connection;
         let _ = update(&mut app, Msg::ConnectOs(PhoneOs::Iphone));
         assert_eq!(app.cert_os, PhoneOs::Iphone);
+        let _ = update(&mut app, Msg::ToggleCertMenu);
+        assert!(app.cert_menu_open);
+        let _ = update(&mut app, Msg::CloseCertMenu);
+        assert!(!app.cert_menu_open);
+        let _ = update(&mut app, Msg::ToggleCertMenu);
+        let _ = update(&mut app, Msg::ConnectOs(PhoneOs::Iphone));
+        assert!(!app.cert_menu_open, "escolher fecha");
         assert!(app.connect.is_none(), "nenhum fluxo nasce do seletor");
         assert!(!app.any_dialog_open(), "os atalhos seguem valendo");
         assert!(drain(&mut rx).is_empty(), "nada de cancelar o codigo");
@@ -5751,7 +5798,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn conectar_pela_bandeja_pede_a_janela_e_abre_o_fluxo() {
+    fn conectar_pela_bandeja_pede_a_janela_e_leva_a_tela_conexao() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _fake, _rx) = with_tray(dir.path());
         app.window = None;

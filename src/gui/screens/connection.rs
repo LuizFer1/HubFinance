@@ -17,7 +17,7 @@ use crate::gui::components::avatar::Avatar;
 use crate::gui::components::button::{Button, Variant};
 use crate::gui::components::card::Card;
 use crate::gui::components::empty::EmptyState;
-use crate::gui::components::segmented::Segmented;
+use crate::gui::components::select_pill::{SelectPill, scrim};
 use crate::gui::fonts;
 use crate::gui::icons::{Icon, icon};
 use crate::gui::qr::qr_view;
@@ -34,13 +34,15 @@ use crate::ui_model::shell::plural;
 /// Quantos "Remover" têm handle de foco (mais aparelhos que isso é raro numa casa; o excedente
 /// responde só ao mouse em vez de a janela alocar handle por quadro).
 const REMOVE_HANDLES: usize = 8;
-/// Lado do QR do design (módulos + zona de silêncio).
-const QR_SIDE: f32 = 220.0;
+/// Lado do SVG do QR no artboard (`width=168`, já com a zona de silêncio: viewBox 33). O quadro
+/// branco soma o padding de 14 de cada lado em volta dele.
+const QR_SIDE: f32 = 168.0;
 
 pub struct ConnectionFocus {
     pub generate: FocusHandle,
     pub copy_address: FocusHandle,
     pub copy_fingerprint: FocusHandle,
+    pub os_trigger: FocusHandle,
     pub os: Vec<FocusHandle>,
     pub remove: Vec<FocusHandle>,
 }
@@ -51,6 +53,7 @@ impl ConnectionFocus {
             generate: cx.focus_handle().tab_stop(true),
             copy_address: cx.focus_handle().tab_stop(true),
             copy_fingerprint: cx.focus_handle().tab_stop(true),
+            os_trigger: cx.focus_handle().tab_stop(true),
             os: (0..2).map(|_| cx.focus_handle().tab_stop(true)).collect(),
             remove: (0..REMOVE_HANDLES)
                 .map(|_| cx.focus_handle().tab_stop(true))
@@ -121,6 +124,7 @@ pub fn render(
 ) -> AnyElement {
     let cols = columns(app.window_size.w);
     let now = SystemTime::now();
+    let close = state.clone();
     div()
         .id("conexao-tela")
         .grid()
@@ -145,6 +149,12 @@ pub fn render(
         ))
         .child(place(users_card(t, app, state, focus), cols, Area::Users))
         .child(place(activity_card(t, app, now), cols, Area::Activity))
+        .when(app.cert_menu_open, |d| {
+            // Camada que fecha o menu "Ver como" ao clicar fora (mesmo padrão dos Lançamentos).
+            d.child(scrim("conexao-fecha-menu", move |_, cx: &mut App| {
+                dispatch_later(&close, Msg::CloseCertMenu, cx);
+            }))
+        })
         .into_any_element()
 }
 
@@ -307,12 +317,13 @@ fn generate_button(
     label: &'static str,
     variant: Variant,
     up: bool,
+    ring_gap: gpui::Hsla,
 ) -> Button {
     let state = state.clone();
     Button::new("conexao-gerar", label, variant, t)
         .focus(&focus.generate)
         .disabled(!up)
-        .ring_gap(t.surface)
+        .ring_gap(ring_gap)
         .on_click(move |_, cx: &mut App| dispatch_later(&state, Msg::IssueToken, cx))
 }
 
@@ -343,7 +354,7 @@ fn idle_side(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(Icon::QrCode, px(56.0), t.muted)),
+                .child(icon(Icon::QrCode, px(40.0), t.muted)),
         )
         .child(muted(t, 13.0, hint).max_w(px(240.0)).text_center())
         .child(generate_button(
@@ -353,6 +364,7 @@ fn idle_side(
             "Gerar código",
             Variant::Primary,
             up,
+            t.surface,
         ))
 }
 
@@ -378,10 +390,10 @@ fn expired_side(
                 .relative()
                 .size(px(FRAME))
                 .p(px(14.0))
-                .rounded(px(16.0))
+                .rounded(px(14.0))
                 .bg(gpui::white())
                 .overflow_hidden()
-                .child(div().opacity(0.3).when_some(qr, |d, q| d.child(q)))
+                .child(div().opacity(0.6).when_some(qr, |d, q| d.child(q)))
                 .child(
                     div()
                         .absolute()
@@ -390,7 +402,8 @@ fn expired_side(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_color(gpui::white())
+                        .text_size(px(13.0))
+                        .text_color(crate::gui::theme::rgba(242, 242, 242, 1.0))
                         .font_weight(fonts::weight(600))
                         .child("Código expirado"),
                 ),
@@ -400,6 +413,7 @@ fn expired_side(
                 .font_family("Consolas")
                 .text_size(px(24.0))
                 .text_color(t.muted)
+                .font_weight(fonts::weight(600))
                 .line_through()
                 .child(SharedString::from(last)),
         )
@@ -410,6 +424,7 @@ fn expired_side(
             "Gerar outro código",
             Variant::Primary,
             up,
+            t.surface,
         ))
 }
 
@@ -429,16 +444,18 @@ fn active_side(
         .filter(|(token, _)| *token == p.token)
         .and_then(|(_, m)| m.clone())
         .map(|m| qr_view(m, QR_SIDE));
+    // Painel `surface-2` (padding 20, raio 20, gap 14) em volta da coluna inteira, como no
+    // artboard Conexao: QR, "ou digite o código", "Expira em" e "Gerar outro código".
     side_column()
+        .p(px(20.0))
+        .rounded(px(20.0))
+        .bg(t.surface_2)
         .child(
-            // Painel `surface-2` (padding 20, raio 20) em volta do quadro branco do QR.
-            div().p(px(20.0)).rounded(px(20.0)).bg(t.surface_2).child(
-                div()
-                    .p(px(14.0))
-                    .rounded(px(14.0))
-                    .bg(gpui::white())
-                    .when_some(qr, |d, q| d.child(q)),
-            ),
+            div()
+                .p(px(14.0))
+                .rounded(px(14.0))
+                .bg(gpui::white())
+                .when_some(qr, |d, q| d.child(q)),
         )
         .child(
             div()
@@ -472,6 +489,7 @@ fn active_side(
             "Gerar outro código",
             Variant::Outline,
             true,
+            t.surface_2,
         ))
 }
 
@@ -588,22 +606,26 @@ fn certificate_card(
     let os = app.cert_os;
     let steps = certificate_steps(os);
     let picker = {
-        let state = state.clone();
-        Segmented::new(
+        let toggle = state.clone();
+        let pick = state.clone();
+        SelectPill::new(
             "conexao-os",
+            "Ver como",
             vec!["Android".into(), "iPhone".into()],
             usize::from(os == PhoneOs::Iphone),
+            app.cert_menu_open,
             t,
         )
-        .label("Ver como")
-        .focus_handles(focus.os.clone())
-        .on_select(move |i, _, cx: &mut App| {
+        .ring_gap(t.surface_2)
+        .focus_handles(&focus.os_trigger, focus.os.clone())
+        .on_toggle(move |_, cx: &mut App| dispatch_later(&toggle, Msg::ToggleCertMenu, cx))
+        .on_pick(move |i, _, cx: &mut App| {
             let os = if i == 1 {
                 PhoneOs::Iphone
             } else {
                 PhoneOs::Android
             };
-            dispatch_later(&state, Msg::ConnectOs(os), cx);
+            dispatch_later(&pick, Msg::ConnectOs(os), cx);
         })
     };
     let mut list = div().flex().flex_col().gap(px(4.0));
@@ -923,6 +945,20 @@ mod tests {
         app
     }
 
+    fn seen_app(dir: &std::path::Path) -> Model {
+        let mut app = running_app(dir);
+        let mut snap = app.snapshot.clone();
+        snap.pairing = Some(PairingView {
+            token: "483921".into(),
+            display: "483 921".into(),
+            expires_at: SystemTime::now() + Duration::from_secs(270),
+            qr_url: "http://192.168.0.12:7778/p/483921".into(),
+        });
+        let _ = crate::ui_model::app::update(&mut app, Msg::Snapshot(Box::new(snap)));
+        assert!(app.qr_cache.as_ref().is_some_and(|(_, m)| m.is_some()));
+        app
+    }
+
     #[test]
     fn monta_os_tres_estados_do_pareamento_e_os_vazios() {
         for dark in [true, false] {
@@ -931,17 +967,17 @@ mod tests {
                 // Antes de gerar.
                 mount(running_app(dir.path()), dark, width);
                 // Ativo.
-                let mut app = running_app(dir.path());
-                app.snapshot.pairing = Some(PairingView {
-                    token: "483921".into(),
-                    display: "483 921".into(),
-                    expires_at: SystemTime::now() + Duration::from_secs(270),
-                    qr_url: "http://192.168.0.12:7778/p/483921".into(),
-                });
+                // O snapshot passa pelo `update` (como em producao) para o `step` marcar a
+                // visita e guardar o QR: sem isso o `qr_view` nunca e desenhado.
+                let mut app = seen_app(dir.path());
+                let _ = crate::ui_model::app::update(&mut app, Msg::ToggleCertMenu);
                 mount(app, dark, width);
-                // Expirado.
-                let mut app = running_app(dir.path());
-                app.pairing_last = Some("483 921".into());
+                // Expirado: o codigo sumiu do snapshot depois de visto (QR ainda em cache).
+                let mut app = seen_app(dir.path());
+                let mut snap = app.snapshot.clone();
+                snap.pairing = None;
+                let _ = crate::ui_model::app::update(&mut app, Msg::Snapshot(Box::new(snap)));
+                assert!(app.pairing_seen && app.pairing_last.is_some());
                 mount(app, dark, width);
             }
         }

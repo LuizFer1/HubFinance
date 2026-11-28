@@ -260,7 +260,7 @@ fn data(
         ))
         .child(history_card(t, &desk.history).col_span(wide));
     // Linha r3: grade própria, com as áreas do design. Sem "O que vem" (mês fechado) ou sem
-    // "Pessoas" (um autor só) a área some e as outras mantêm a posição, como no CSS.
+    // "Pessoas" (um autor só) a área some e quem sobra ocupa o espaço dela (ver `r3_cell`).
     let (up, pe) = (desk.upcoming.is_some(), desk.people.is_some());
     let mut r3 = div()
         .grid()
@@ -496,17 +496,22 @@ fn empty(
     focus: &DashboardFocus,
 ) -> AnyElement {
     let never = never_synced(app);
-    let text = if never {
-        "Aguardando o primeiro sync. Pareie um celular na tela Conexão e toque em “Sincronizar com o hub” no app."
-    } else {
-        "Ainda não há lançamentos na conta pessoal. Os que o app enviar aparecem aqui."
-    };
+    let text = empty_text(never);
     let card = Card::new(t).px(px(24.0)).py(px(48.0)).child(
         EmptyState::new(Icon::SyncW18, "Nenhum dado por aqui ainda", text, t)
             .large()
             .action(connect_button(t, state, focus)),
     );
     arrival_column(t, card, app, !never)
+}
+
+/// Texto do estado vazio: só promete sync enquanto nunca houve um.
+fn empty_text(never: bool) -> &'static str {
+    if never {
+        "Aguardando o primeiro sync. Pareie um celular na tela Conexão e toque em “Sincronizar com o hub” no app."
+    } else {
+        "Ainda não há lançamentos na conta pessoal. Os que o app enviar aparecem aqui."
+    }
 }
 
 /// Os estados sem dado: o card e, embaixo, o rodapé ("Ainda sem sync · 0 lançamentos" quando
@@ -536,11 +541,11 @@ fn empty_line(t: &Tokens, text: &str) -> Div {
 }
 
 fn where_card(t: &'static Tokens, w: &DeskWhere) -> Card {
-    let mut card =
-        Card::new(t)
-            .gap(px(18.0))
-            .min_w_0()
-            .child(card_header(t, Icon::Pie, &w.title, None));
+    let mut card = Card::new(t)
+        .gap(px(18.0))
+        .justify_between()
+        .min_w_0()
+        .child(card_header(t, Icon::Pie, &w.title, None));
     if let Some(empty) = &w.empty {
         return card.child(empty_line(t, empty));
     }
@@ -988,8 +993,23 @@ fn people_card(
 ) -> Card {
     // Cores neutras (text a 0,75 e muted a 0,6), alternadas: a divisão não repete as cores do
     // perfil, que já aparecem no avatar de cada linha.
+    // O ContentMask do gpui é só retângulo: `overflow_hidden` não arredonda os filhos, então as
+    // pontas da pílula vêm da primeira e da última fatia. A última é `flex_1` para absorver o
+    // `gap` e a soma não passar de 100%.
+    let last = p.split.len().saturating_sub(1);
     let split = p.split.iter().enumerate().map(|(i, s)| {
-        let bar = div().h_full().w(relative(s.fraction));
+        let mut bar = div().h_full();
+        bar = if i == last {
+            bar.flex_1()
+        } else {
+            bar.w(relative(s.fraction))
+        };
+        if i == 0 {
+            bar = bar.rounded_l_full();
+        }
+        if i == last {
+            bar = bar.rounded_r_full();
+        }
         if i % 2 == 0 {
             bar.bg(t.text.opacity(0.75))
         } else {
@@ -1787,21 +1807,18 @@ fn history_card(t: &'static Tokens, h: &DeskHistory) -> Card {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn estado_vazio_sem_espaco_duplo() {
-        let src = include_str!("dashboard.rs");
-        let linha = src
-            .lines()
-            .find(|l| l.contains("Aguardando o primeiro sync. Pareie"))
-            .unwrap();
-        assert!(
-            !linha.contains("  “"),
-            "espaco duplo no texto do estado vazio"
-        );
-        assert!(linha.contains("toque em “Sincronizar com o hub” no app."));
+        for never in [true, false] {
+            assert!(
+                !empty_text(never).contains("  "),
+                "espaco duplo no estado vazio"
+            );
+        }
+        assert!(empty_text(true).contains("toque em “Sincronizar com o hub” no app."));
     }
-
-    use super::*;
 
     const AREAS: [Area; 4] = [Area::Where, Area::Upcoming, Area::Recent, Area::People];
 

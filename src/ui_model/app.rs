@@ -186,6 +186,9 @@ pub struct App {
     /// da barra nao fazem nada (e o `warn!` sai uma vez so).
     pub(crate) window: Option<WindowId>,
     pub(crate) warned_no_window: bool,
+    /// `CloseRequested` com bandeja: a janela some mas `window` so zera no `WindowClosed`. Neste
+    /// intervalo a tela Conexao nao esta visivel, e o `step` nao pode rearmar o codigo visto.
+    pub(crate) window_hiding: bool,
     /// Maximizada, a moldura de redimensionar some: borda de janela maximizada nao arrasta.
     pub(crate) maximized: bool,
     /// Botao pressionado na barra de titulo e ainda sem arrasto: o arrasto so comeca quando o
@@ -523,6 +526,7 @@ impl App {
             offset,
             window: None,
             warned_no_window: false,
+            window_hiding: false,
             maximized: false,
             title_pressed: false,
             theme: prefs.theme,
@@ -1046,7 +1050,7 @@ pub(crate) fn step(app: &mut App, message: Msg) -> Vec<Effect> {
     }
     // Pareamento fixo da tela Conexao: o codigo visto vale so enquanto a tela esta aberta. Ao
     // sair, cancela no nucleo (nenhum codigo pode ficar valendo sem ninguem ver) e zera.
-    if app.screen == Screen::Connection {
+    if app.screen == Screen::Connection && !app.window_hiding {
         if let Some(p) = &app.snapshot.pairing {
             app.pairing_seen = true;
             app.pairing_last = Some(p.display.clone());
@@ -1060,7 +1064,7 @@ pub(crate) fn step(app: &mut App, message: Msg) -> Vec<Effect> {
         }
     }
     // QR uma vez por codigo: so recalcula quando o token muda.
-    let wanted = (app.screen == Screen::Connection)
+    let wanted = (app.screen == Screen::Connection && !app.window_hiding)
         .then_some(app.snapshot.pairing.as_ref())
         .flatten();
     match wanted {
@@ -1251,6 +1255,8 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             // Pareamento fixo da tela Conexao: a tela segue sendo Conexao com a janela fechada,
             // entao o `step` nao ve "saiu da tela"; sem cancelar aqui o codigo ficaria valendo
             // sem ninguem olhando.
+            app.window_hiding = true;
+            app.cert_menu_open = false;
             if app.pairing_seen {
                 app.pairing_seen = false;
                 app.pairing_last = None;
@@ -1300,6 +1306,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
         Msg::ForceExit => vec![Effect::Exit],
         Msg::WindowOpened(id) => {
             if app.window == Some(id) {
+                app.window_hiding = false;
                 vec![Effect::QueryMaximized]
             } else {
                 vec![]
@@ -1308,6 +1315,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
         Msg::WindowClosed(id) => {
             if app.window == Some(id) {
                 app.window = None;
+                app.window_hiding = false;
                 app.maximized = false;
                 app.window_size = INITIAL_SIZE;
                 // A geometria em cache pertence ao compositor, que morreu com a janela.
@@ -3476,13 +3484,20 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _fake, mut rx) = with_tray(dir.path());
         app.screen = Screen::Connection;
-        app.pairing_seen = true;
-        app.pairing_last = Some("483 921".into());
-        app.qr_cache = Some(("t".into(), None));
-        let _ = update(&mut app, Msg::CloseRequested);
+        app.cert_menu_open = true;
+        let _ = step(&mut app, Msg::Snapshot(Box::new(pairing_snapshot(vec![]))));
+        assert!(app.pairing_seen && app.pairing_last.is_some() && app.qr_cache.is_some());
+        let _ = step(&mut app, Msg::CloseRequested);
         assert!(!app.pairing_seen && app.pairing_last.is_none() && app.qr_cache.is_none());
+        assert!(!app.cert_menu_open, "o menu nao reaparece com a janela");
         assert_eq!(drain(&mut rx), vec![Command::CancelPairingToken]);
         assert!(!app.closing);
+        // O nucleo ainda nao processou o Cancel: o snapshot segue com o codigo e o `step`
+        // nao pode rearmar o visto nem recalcular o QR com a janela escondida.
+        let _ = step(&mut app, Msg::Snapshot(Box::new(pairing_snapshot(vec![]))));
+        let _ = step(&mut app, Msg::Tick);
+        assert!(!app.pairing_seen && app.pairing_last.is_none() && app.qr_cache.is_none());
+        assert!(drain(&mut rx).is_empty(), "Cancel uma vez so");
     }
 
     #[test]

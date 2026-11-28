@@ -110,6 +110,8 @@ fn escape(app: &App) -> Option<Msg> {
         Some(Msg::CloseAssistantSetup)
     } else if app.screen == Screen::Transactions && app.cat_menu_open {
         Some(Msg::CloseCategoryMenu)
+    } else if app.screen == Screen::Connection && app.cert_menu_open {
+        Some(Msg::CloseCertMenu)
     } else {
         None
     }
@@ -171,6 +173,13 @@ mod tests {
         app.screen = Screen::Transactions;
         app.cat_menu_open = true;
         assert!(is(shortcut(&app, &esc()), "Some(CloseCategoryMenu)"));
+        app.cat_menu_open = false;
+        app.screen = Screen::Connection;
+        app.cert_menu_open = true;
+        assert!(is(shortcut(&app, &esc()), "Some(CloseCertMenu)"));
+        app.cert_menu_open = false;
+        app.screen = Screen::Transactions;
+        app.cat_menu_open = true;
         // O dialogo de configuracao fica por cima do menu, e vale em qualquer tela.
         app.assistant_setup = Some(crate::ui_model::assistant_setup::AssistantSetup::open(
             &Default::default(),

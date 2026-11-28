@@ -185,7 +185,7 @@ fn pairing_card(
         .flex_col()
         .gap(px(20.0))
         .h_full()
-        .child(card_header(t, Icon::QrCode, "Parear um aparelho", None))
+        .child(card_header(t, Icon::Phone, "Parear um aparelho", None))
         .child(
             div()
                 .flex()

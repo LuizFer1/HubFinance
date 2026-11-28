@@ -126,6 +126,7 @@ fn open_window(state: &Entity<HubState>, cx: &mut App) {
             // O id vai ao estado na hora: os botoes da barra nao esperam o `WindowOpened`.
             state.update(cx, |hub, cx| {
                 hub.app.window = Some(id);
+                hub.app.window_hiding = false;
                 cx.notify();
             });
             let first = handle

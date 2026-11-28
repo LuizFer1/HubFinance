@@ -185,7 +185,7 @@ pub fn pairing_state(app: &App, now: SystemTime) -> PairingState {
     match &app.snapshot.pairing {
         Some(p) if now < p.expires_at => PairingState::Active,
         Some(_) => PairingState::Expired,
-        None if app.pairing_seen => PairingState::Expired,
+        None if app.pairing_last.is_some() => PairingState::Expired,
         None => PairingState::Idle,
     }
 }
@@ -388,7 +388,7 @@ mod tests {
         );
         // O nucleo limpou o codigo que a tela viu: expirado, nao "antes de gerar".
         app.snapshot.pairing = None;
-        app.pairing_seen = true;
+        app.pairing_last = Some("483 921".into());
         assert_eq!(pairing_state(&app, now), PairingState::Expired);
     }
 

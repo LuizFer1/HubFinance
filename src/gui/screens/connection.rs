@@ -29,7 +29,6 @@ use crate::ui_model::connect::{
     ACTIVITY_SHOWN, PairingState, PhoneOs, activity_time, certificate_steps, code_groups,
     expires_label, fingerprint_label, hub_url, is_up, pairing_state, sync_label,
 };
-use crate::ui_model::qr;
 use crate::ui_model::shell::plural;
 
 /// Quantos "Remover" têm handle de foco (mais aparelhos que isso é raro numa casa; o excedente
@@ -71,16 +70,22 @@ pub enum Area {
     Activity,
 }
 
-/// `(coluna inicial, coluna final, linha)`, contadas de 1 como no CSS. Com três colunas o
-/// pareamento ocupa duas e a pilha (endereço + certificado) a terceira; em seguida usuários e
-/// atividade (duas). Abaixo disso tudo empilha em largura cheia, numa coluna só: duas colunas
-/// de 360 px não comportam o QR ao lado dos passos, e o design empilha nessa largura.
+/// `(coluna inicial, coluna final, linha)`, contadas de 1 como no CSS, pelas três faixas de
+/// `columns()`. Com três colunas o pareamento ocupa duas e a pilha (endereço + certificado) a
+/// terceira; em seguida usuários e atividade (duas). Com duas (760 a 1180 px) o pareamento ocupa
+/// as duas, a pilha vira uma linha com endereço e certificado lado a lado (`.stk{display:
+/// contents}` do design) e usuários e atividade dividem a linha de baixo. Abaixo de 760 tudo
+/// empilha em largura cheia.
 pub fn cell(columns: u8, area: Area) -> (i16, i16, i16) {
     match (columns, area) {
         (3, Area::Pairing) => (1, 3, 1),
         (3, Area::Stack) => (3, 4, 1),
         (3, Area::Users) => (1, 2, 2),
         (3, Area::Activity) => (2, 4, 2),
+        (2, Area::Pairing) => (1, 3, 1),
+        (2, Area::Stack) => (1, 3, 2),
+        (2, Area::Users) => (1, 2, 3),
+        (2, Area::Activity) => (2, 3, 3),
         (_, Area::Pairing) => (1, 2, 1),
         (_, Area::Stack) => (1, 2, 2),
         (_, Area::Users) => (1, 2, 3),
@@ -114,11 +119,7 @@ pub fn render(
     state: &Entity<HubState>,
     focus: &ConnectionFocus,
 ) -> AnyElement {
-    let cols = if columns(app.window_size.w) == 3 {
-        3
-    } else {
-        1
-    };
+    let cols = columns(app.window_size.w);
     let now = SystemTime::now();
     div()
         .id("conexao-tela")
@@ -134,7 +135,8 @@ pub fn render(
         .child(place(
             div()
                 .flex()
-                .flex_col()
+                .when(cols == 2, |d| d.flex_row().items_stretch())
+                .when(cols != 2, |d| d.flex_col())
                 .gap(px(20.0))
                 .child(address_card(t, app, state, focus))
                 .child(certificate_card(t, app, state, focus)),
@@ -164,8 +166,8 @@ fn pairing_card(
 ) -> AnyElement {
     let up = is_up(&app.snapshot);
     let side = match (pairing_state(app, now), &app.snapshot.pairing) {
-        (PairingState::Active, Some(p)) => active_side(t, state, focus, p, now),
-        (PairingState::Expired, _) => expired_side(t, state, focus, up),
+        (PairingState::Active, Some(p)) => active_side(t, app, state, focus, p, now),
+        (PairingState::Expired, _) => expired_side(t, app, state, focus, up),
         _ => idle_side(t, state, focus, up),
     };
     Card::new(t)
@@ -196,7 +198,7 @@ const STEPS: [(&str, &str); 4] = [
         "Instale o certificado do hub",
         "Uma vez por aparelho. Veja o passo a passo ao lado.",
     ),
-    ("No app, abra Ajustes", "Menu inferior · Ajustes."),
+    ("No app, abra Ajustes", "Menu inferior › Ajustes."),
     (
         "Toque em “Sincronizar com o hub”",
         "Aponte a câmera para o QR code ou digite o código.",
@@ -204,7 +206,16 @@ const STEPS: [(&str, &str); 4] = [
 ];
 
 fn steps_column(t: &'static Tokens) -> Div {
-    let mut list = div().flex().flex_col().gap(px(22.0));
+    // A linha vertical que liga os números: 2 px na cor do divisor, de 14 a 30 px das pontas.
+    let mut list = div().relative().flex().flex_col().gap(px(26.0)).child(
+        div()
+            .absolute()
+            .left(px(13.0))
+            .top(px(14.0))
+            .bottom(px(30.0))
+            .w(px(2.0))
+            .bg(t.divider),
+    );
     for (i, (title, detail)) in STEPS.iter().enumerate() {
         list = list.child(
             div()
@@ -218,11 +229,19 @@ fn steps_column(t: &'static Tokens) -> Div {
                         .rounded_full()
                         .bg(t.accent_900)
                         .text_color(t.accent_200)
+                        // Anel de 4 px na cor do cartão: recorta a linha vertical ao redor do disco.
+                        .shadow(vec![gpui::BoxShadow {
+                            color: t.surface,
+                            offset: gpui::point(px(0.0), px(0.0)),
+                            blur_radius: px(0.0),
+                            spread_radius: px(4.0),
+                            inset: false,
+                        }])
                         .flex()
                         .items_center()
                         .justify_center()
                         .text_size(px(13.0))
-                        .font_weight(fonts::weight(600))
+                        .font_weight(fonts::weight(700))
                         .child(format!("{}", i + 1)),
                 )
                 .child(
@@ -297,18 +316,8 @@ fn generate_button(
         .on_click(move |_, cx: &mut App| dispatch_later(&state, Msg::IssueToken, cx))
 }
 
-fn status_disc(t: &'static Tokens, glyph: Icon, bg: gpui::Hsla, fg: gpui::Hsla) -> Div {
-    div()
-        .size(px(56.0))
-        .rounded_full()
-        .bg(bg)
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .child(icon(glyph, px(26.0), fg))
-        .text_color(t.text)
-}
+/// Moldura de 168 px dos estados sem código (artboard Estados).
+const FRAME: f32 = 168.0;
 
 /// "Antes de gerar" (artboard Estados): nada de QR falso, só o convite para gerar.
 fn idle_side(
@@ -318,19 +327,25 @@ fn idle_side(
     up: bool,
 ) -> Div {
     let hint = if up {
-        "O código vale por alguns minutos e some ao sair desta tela."
+        "O código vale por 5 minutos e só funciona na sua rede."
     } else {
         "O hub precisa estar ligado para gerar um código."
     };
     side_column()
         .w(px(QR_SIDE))
-        .child(status_disc(t, Icon::QrCode, t.accent_900, t.accent_200))
         .child(
             div()
-                .font_weight(fonts::weight(600))
-                .child("Nenhum código gerado"),
+                .size(px(FRAME))
+                .rounded(px(16.0))
+                .border_2()
+                .border_dashed()
+                .border_color(t.divider)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(Icon::QrCode, px(56.0), t.muted)),
         )
-        .child(muted(t, 12.0, hint).text_center())
+        .child(muted(t, 13.0, hint).max_w(px(240.0)).text_center())
         .child(generate_button(
             t,
             state,
@@ -341,27 +356,58 @@ fn idle_side(
         ))
 }
 
-/// "Código expirado" (artboard Estados).
+/// "Código expirado" (artboard Estados): o QR desbotado sob uma camada escura, o último código
+/// riscado e o botão para gerar outro.
 fn expired_side(
     t: &'static Tokens,
+    app: &Model,
     state: &Entity<HubState>,
     focus: &ConnectionFocus,
     up: bool,
 ) -> Div {
+    let qr = app
+        .qr_cache
+        .as_ref()
+        .and_then(|(_, m)| m.clone())
+        .map(|m| qr_view(m, FRAME - 28.0));
+    let last = app.pairing_last.clone().unwrap_or_default();
     side_column()
         .w(px(QR_SIDE))
-        .child(status_disc(t, Icon::Timer, t.surface_2, t.warning))
         .child(
             div()
-                .font_weight(fonts::weight(600))
-                .child("Código expirado"),
+                .relative()
+                .size(px(FRAME))
+                .p(px(14.0))
+                .rounded(px(16.0))
+                .bg(gpui::white())
+                .overflow_hidden()
+                .child(div().opacity(0.3).when_some(qr, |d, q| d.child(q)))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(crate::gui::theme::rgba(19, 19, 19, 0.72))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(gpui::white())
+                        .font_weight(fonts::weight(600))
+                        .child("Código expirado"),
+                ),
         )
-        .child(muted(t, 12.0, "Gere um novo código para parear.").text_center())
+        .child(
+            div()
+                .font_family("Consolas")
+                .text_size(px(24.0))
+                .text_color(t.muted)
+                .line_through()
+                .child(SharedString::from(last)),
+        )
         .child(generate_button(
             t,
             state,
             focus,
-            "Gerar código",
+            "Gerar outro código",
             Variant::Primary,
             up,
         ))
@@ -369,27 +415,37 @@ fn expired_side(
 
 fn active_side(
     t: &'static Tokens,
+    app: &Model,
     state: &Entity<HubState>,
     focus: &ConnectionFocus,
     p: &PairingView,
     now: SystemTime,
 ) -> Div {
-    // `matrix` devolve `Option` (URL que não cabe num QR): sem matriz o código digitado ainda
-    // serve, então o quadro branco simplesmente fica sem QR.
-    let qr = qr::matrix(&p.qr_url).map(|m| qr_view(m, QR_SIDE));
+    // A matriz vem do cache do modelo (uma vez por token). `None` = URL que não cabe num QR:
+    // o código digitado ainda serve, então o quadro branco simplesmente fica sem QR.
+    let qr = app
+        .qr_cache
+        .as_ref()
+        .filter(|(token, _)| *token == p.token)
+        .and_then(|(_, m)| m.clone())
+        .map(|m| qr_view(m, QR_SIDE));
     side_column()
         .child(
-            div()
-                .p(px(14.0))
-                .rounded(px(14.0))
-                .bg(gpui::white())
-                .when_some(qr, |d, q| d.child(q)),
+            // Painel `surface-2` (padding 20, raio 20) em volta do quadro branco do QR.
+            div().p(px(20.0)).rounded(px(20.0)).bg(t.surface_2).child(
+                div()
+                    .p(px(14.0))
+                    .rounded(px(14.0))
+                    .bg(gpui::white())
+                    .when_some(qr, |d, q| d.child(q)),
+            ),
         )
         .child(
             div()
                 .flex()
                 .flex_col()
                 .items_center()
+                .mt(px(4.0))
                 .child(muted(t, 12.0, "ou digite o código"))
                 .child(
                     div()
@@ -428,16 +484,16 @@ fn field(t: &'static Tokens, value: Option<String>) -> Div {
         .h(px(40.0))
         .flex()
         .items_center()
-        .px(px(12.0))
+        .px(px(14.0))
         .rounded(px(12.0))
         .bg(t.surface_2)
-        .text_size(px(14.0))
+        .text_size(px(13.0))
         .font_family("Consolas")
         .overflow_hidden()
         .whitespace_nowrap()
         .child(match value {
             Some(v) => div().truncate().child(SharedString::from(v)),
-            None => muted(t, 14.0, "indisponível"),
+            None => muted(t, 13.0, "indisponível"),
         })
 }
 
@@ -529,7 +585,7 @@ fn certificate_card(
 ) -> AnyElement {
     let label = fingerprint_label(app.snapshot.ca_fingerprint.as_deref());
     let has = label.is_some();
-    let os = app.connect.map(|f| f.os).unwrap_or_default();
+    let os = app.cert_os;
     let steps = certificate_steps(os);
     let picker = {
         let state = state.clone();
@@ -786,10 +842,15 @@ mod tests {
         assert_eq!(cell(3, Area::Pairing), (1, 3, 1));
         assert_eq!(cell(3, Area::Stack), (3, 4, 1));
         assert_eq!(cell(3, Area::Activity), (2, 4, 2));
-        // Abaixo de 3 colunas tudo empilha, cada bloco na sua linha.
+        // Duas colunas: pareamento nas duas, pilha em linha, usuários e atividade lado a lado.
+        assert_eq!(cell(2, Area::Pairing), (1, 3, 1));
+        assert_eq!(cell(2, Area::Stack), (1, 3, 2));
+        assert_eq!(cell(2, Area::Users), (1, 2, 3));
+        assert_eq!(cell(2, Area::Activity), (2, 3, 3));
+        // Uma coluna: cada bloco na sua linha.
         let rows: Vec<i16> = [Area::Pairing, Area::Stack, Area::Users, Area::Activity]
             .iter()
-            .map(|a| cell(2, *a).2)
+            .map(|a| cell(1, *a).2)
             .collect();
         assert_eq!(rows, vec![1, 2, 3, 4]);
         assert_eq!(cell(1, Area::Users), (1, 2, 3));
@@ -865,7 +926,7 @@ mod tests {
     #[test]
     fn monta_os_tres_estados_do_pareamento_e_os_vazios() {
         for dark in [true, false] {
-            for width in [1440.0, 900.0] {
+            for width in [1440.0, 900.0, 700.0] {
                 let dir = tempfile::tempdir().unwrap();
                 // Antes de gerar.
                 mount(running_app(dir.path()), dark, width);
@@ -880,7 +941,7 @@ mod tests {
                 mount(app, dark, width);
                 // Expirado.
                 let mut app = running_app(dir.path());
-                app.pairing_seen = true;
+                app.pairing_last = Some("483 921".into());
                 mount(app, dark, width);
             }
         }

@@ -319,9 +319,19 @@ pub struct App {
     /// Fluxo "Conectar um celular" (spec 8.4): passo, sistema escolhido e se e o dialogo ou o
     /// fluxo em tela. `None` = fechado (o fluxo em tela, sem aparelho, nasce no passo 1).
     pub(crate) connect: Option<ConnectFlow>,
-    /// Um codigo ja apareceu na tela Conexao nesta visita: sem ele no snapshot, e "expirado", e
-    /// nao "antes de gerar". Sai da tela, zera: o proximo acesso recomeca sem codigo.
+    /// Pode haver um codigo valendo por causa desta visita a tela Conexao: marcado ao pedir
+    /// (`IssueToken`, antes de o snapshot voltar) e ao ver um no snapshot. Sair da tela com a
+    /// marca cancela o codigo no nucleo, mesmo que ele nunca tenha chegado a ser desenhado.
     pub(crate) pairing_seen: bool,
+    /// O ultimo codigo (`display`) que a tela viu nesta visita: sem ele no snapshot, o cartao
+    /// mostra "expirado" com ele riscado, e nao "antes de gerar". Sai da tela, zera.
+    pub(crate) pairing_last: Option<String>,
+    /// Matriz do QR do codigo ativo, chaveada pelo token: gerada uma vez por codigo, nao a cada
+    /// quadro. `None` dentro do par = URL que nao cabe num QR.
+    pub(crate) qr_cache: Option<(String, Option<crate::ui_model::qr::QrMatrix>)>,
+    /// Sistema escolhido no "Ver como" do cartao do certificado. Proprio da tela: nao cria
+    /// `ConnectFlow`, que tem efeitos (dialogo aberto, atalhos bloqueados, Esc cancela).
+    pub(crate) cert_os: PhoneOs,
     /// Aviso curto sem "Desfazer" e o prazo dele. Separado do `pending_removal` de proposito:
     /// aquele vira comando para o nucleo ao vencer, trocar de tela ou fechar.
     pub(crate) notice: Option<(String, Instant)>,
@@ -554,6 +564,9 @@ impl App {
             deleting: HashSet::new(),
             connect: None,
             pairing_seen: false,
+            pairing_last: None,
+            qr_cache: None,
+            cert_os: PhoneOs::default(),
             notice: None,
             desktop,
             tooltip: String::new(),
@@ -1027,12 +1040,27 @@ pub(crate) fn step(app: &mut App, message: Msg) -> Vec<Effect> {
     // Pareamento fixo da tela Conexao: o codigo visto vale so enquanto a tela esta aberta. Ao
     // sair, cancela no nucleo (nenhum codigo pode ficar valendo sem ninguem ver) e zera.
     if app.screen == Screen::Connection {
-        if app.snapshot.pairing.is_some() {
+        if let Some(p) = &app.snapshot.pairing {
             app.pairing_seen = true;
+            app.pairing_last = Some(p.display.clone());
         }
-    } else if app.pairing_seen {
-        app.pairing_seen = false;
-        let _ = app.handle.commands.send(Command::CancelPairingToken);
+    } else {
+        app.pairing_last = None;
+        app.qr_cache = None;
+        if app.pairing_seen {
+            app.pairing_seen = false;
+            let _ = app.handle.commands.send(Command::CancelPairingToken);
+        }
+    }
+    // QR uma vez por codigo: so recalcula quando o token muda.
+    let wanted = (app.screen == Screen::Connection)
+        .then_some(app.snapshot.pairing.as_ref())
+        .flatten();
+    match wanted {
+        Some(p) if app.qr_cache.as_ref().map(|(t, _)| t) != Some(&p.token) => {
+            app.qr_cache = Some((p.token.clone(), crate::ui_model::qr::matrix(&p.qr_url)));
+        }
+        _ => {}
     }
     // Uma vez por mensagem, depois de tudo: a deteccao de "abriu agora" nao depende de qual
     // dos cinco dialogos (ou qual caminho, snapshot incluso) mudou o estado.
@@ -1071,6 +1099,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
                 // snapshot chegar: cancela mesmo assim, para nenhum codigo ficar valendo.
                 app.close_connect();
                 app.pairing_seen = false;
+                app.pairing_last = None;
                 app.notice = Some((format!("{name} conectado"), Instant::now() + NOTICE_FOR));
             }
             let stopped = s.status == Status::Stopped;
@@ -1114,6 +1143,10 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             vec![]
         }
         Msg::IssueToken => {
+            // Marca ja no pedido: o codigo pode nascer e a pessoa sair antes do snapshot voltar.
+            if app.screen == Screen::Connection {
+                app.pairing_seen = true;
+            }
             let _ = app.handle.commands.send(Command::IssuePairingToken);
             vec![]
         }
@@ -1368,10 +1401,12 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             vec![]
         }
         Msg::ConnectOs(os) => {
-            let modal = !connect::in_screen_case(app);
-            app.connect
-                .get_or_insert_with(|| ConnectFlow::new(modal))
-                .os = os;
+            // So guarda a escolha: criar o fluxo aqui abria o dialogo (invisivel na GPUI) e
+            // bloqueava os atalhos. Um fluxo ja aberto acompanha.
+            app.cert_os = os;
+            if let Some(flow) = app.connect.as_mut() {
+                flow.os = os;
+            }
             vec![]
         }
         Msg::ConnectClose => {
@@ -5615,6 +5650,104 @@ pub(crate) mod tests {
         assert_eq!(drain(&mut rx), vec![Command::CancelPairingToken]);
         let _ = update(&mut app, Msg::SelectScreen(Screen::Reserves));
         assert!(drain(&mut rx).is_empty());
+    }
+
+    fn pairing_snapshot(devices: Vec<DeviceView>) -> Snapshot {
+        Snapshot {
+            pairing: Some(crate::hub::snapshot::PairingView {
+                token: "483921".into(),
+                display: "483 921".into(),
+                expires_at: std::time::SystemTime::now() + Duration::from_secs(270),
+                qr_url: "http://192.168.0.12:7778/p/483921".into(),
+            }),
+            ..running_with(devices)
+        }
+    }
+
+    #[test]
+    fn ver_como_so_guarda_o_sistema_sem_abrir_dialogo_nem_cancelar_o_codigo() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut rx, _tx) = app_with(
+            running_with(vec![phone("D1", "Pixel 7")]),
+            dir.path().to_path_buf(),
+        );
+        app.screen = Screen::Connection;
+        let _ = update(&mut app, Msg::ConnectOs(PhoneOs::Iphone));
+        assert_eq!(app.cert_os, PhoneOs::Iphone);
+        assert!(app.connect.is_none(), "nenhum fluxo nasce do seletor");
+        assert!(!app.any_dialog_open(), "os atalhos seguem valendo");
+        assert!(drain(&mut rx).is_empty(), "nada de cancelar o codigo");
+        // Sem aparelho nenhum o fluxo em tela invisivel tambem nao nasce.
+        let (mut app, _rx, _tx) = app_with(running_with(vec![]), dir.path().to_path_buf());
+        app.screen = Screen::Connection;
+        let _ = update(&mut app, Msg::ConnectOs(PhoneOs::Android));
+        assert!(app.connect.is_none());
+    }
+
+    #[test]
+    fn snapshot_com_codigo_na_tela_marca_a_visita_e_guarda_o_qr_uma_vez() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut rx, _tx) = app_with(
+            running_with(vec![phone("D1", "Pixel 7")]),
+            dir.path().to_path_buf(),
+        );
+        app.screen = Screen::Connection;
+        assert!(!app.pairing_seen);
+        let _ = update(
+            &mut app,
+            Msg::Snapshot(Box::new(pairing_snapshot(vec![phone("D1", "Pixel 7")]))),
+        );
+        assert!(app.pairing_seen);
+        assert_eq!(app.pairing_last.as_deref(), Some("483 921"));
+        assert_eq!(
+            app.qr_cache.as_ref().map(|(t, _)| t.as_str()),
+            Some("483921")
+        );
+        // Sair cancela uma vez e zera tudo.
+        let _ = drain(&mut rx);
+        let _ = update(&mut app, Msg::SelectScreen(Screen::Dashboard));
+        assert_eq!(drain(&mut rx), vec![Command::CancelPairingToken]);
+        assert!(!app.pairing_seen && app.pairing_last.is_none() && app.qr_cache.is_none());
+    }
+
+    #[test]
+    fn gerar_e_sair_antes_do_snapshot_ainda_cancela_o_codigo() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut rx, _tx) = app_with_two_people(dir.path());
+        app.screen = Screen::Connection;
+        let _ = drain(&mut rx);
+        let _ = update(&mut app, Msg::IssueToken);
+        assert!(app.pairing_seen, "o pedido ja marca a visita");
+        let _ = update(&mut app, Msg::SelectScreen(Screen::Dashboard));
+        assert_eq!(
+            drain(&mut rx),
+            vec![Command::IssuePairingToken, Command::CancelPairingToken]
+        );
+        assert!(!app.pairing_seen);
+    }
+
+    #[test]
+    fn aparelho_novo_com_o_codigo_na_tela_mostra_o_aviso_e_zera_a_visita() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut rx, _tx) = app_with(
+            running_with(vec![phone("D1", "Pixel 7")]),
+            dir.path().to_path_buf(),
+        );
+        app.screen = Screen::Connection;
+        let _ = update(
+            &mut app,
+            Msg::Snapshot(Box::new(pairing_snapshot(vec![phone("D1", "Pixel 7")]))),
+        );
+        let _ = drain(&mut rx);
+        let snap = running_with(vec![phone("D1", "Pixel 7"), phone("D2", "Pixel da Ana")]);
+        let _ = update(&mut app, Msg::Snapshot(Box::new(snap)));
+        assert_eq!(
+            app.notice.as_ref().map(|(text, _)| text.as_str()),
+            Some("Pixel da Ana conectado")
+        );
+        assert!(!app.pairing_seen);
+        assert!(app.pairing_last.is_none());
+        assert!(drain(&mut rx).contains(&Command::CancelPairingToken));
     }
 
     #[test]

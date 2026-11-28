@@ -9,19 +9,20 @@ use super::donut::arc;
 use super::geometry::{self, Pt, Slice};
 use super::paint;
 
+/// Espessura do anel do design (Reservas: 104 de lado, miolo de 82).
+const THICKNESS: f32 = 11.0;
+
 #[derive(IntoElement)]
 pub struct Ring {
     id: ElementId,
     label: SharedString,
     fraction: f64,
     size: f32,
-    thickness: f32,
     fill: Hsla,
     track: Hsla,
 }
 
 impl Ring {
-    /// Espessura 11: o anel do design (Reservas) tem 104 de lado e miolo de 82.
     pub fn new(
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
@@ -35,22 +36,15 @@ impl Ring {
             label: label.into(),
             fraction,
             size,
-            thickness: 11.0,
             fill,
             track,
         }
-    }
-
-    #[allow(dead_code)] // usado na Tarefa 23
-    pub fn thickness(mut self, t: f32) -> Ring {
-        self.thickness = t;
-        self
     }
 }
 
 impl RenderOnce for Ring {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let (size, thick, fill, track) = (self.size, self.thickness, self.fill, self.track);
+        let (size, thick, fill, track) = (self.size, THICKNESS, self.fill, self.track);
         let sweep = geometry::ring_sweep(self.fraction);
         let layer = canvas(
             |_, _, _| (),

@@ -278,6 +278,10 @@ pub struct ReservesView {
     /// Barra dividida do card Total: saldo > 0, ordem padrao.
     pub shares: Vec<ReserveShare>,
     pub emergency: Option<EmergencyView>,
+    /// "+R$ 1.080,00": quanto o saldo da emergencia passa da meta, so com a meta alcancada e
+    /// ultrapassada ("103% da meta (+R$ 1.080,00)"). Fica aqui e nao no `EmergencyView` porque
+    /// esse tipo tem literais em testes da iced congelada.
+    pub emergency_surplus: Option<String>,
     pub pots: Vec<PotRow>,
     pub pots_note: String,
     pub series: Vec<ReserveSeries>,
@@ -349,6 +353,7 @@ pub fn build_reserves(dataset: &Dataset, today: &str, month: &str, hidden: bool)
             _ => "0%".to_string(),
         }
     });
+    let emergency_view_of = emergency.map(|r| emergency_view(dataset, r, &current, m));
     let flow = |minor: i64, signed: fn(Money, i64) -> String| {
         if minor == 0 {
             m.brl(0)
@@ -378,7 +383,11 @@ pub fn build_reserves(dataset: &Dataset, today: &str, month: &str, hidden: bool)
         withdrawals: flow(totals.withdrawals_minor, Money::minus),
         totals,
         shares: shares(dataset, &current),
-        emergency: emergency.map(|r| emergency_view(dataset, r, &current, m)),
+        emergency_surplus: emergency_view_of
+            .as_ref()
+            .filter(|e| e.goal_minor > 0 && e.balance_minor > e.goal_minor)
+            .map(|e| m.plus(e.balance_minor.saturating_sub(e.goal_minor))),
+        emergency: emergency_view_of,
         pots_note: pots_note(&pots),
         pots,
         axis_top,

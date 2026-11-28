@@ -86,7 +86,7 @@ impl DashboardFocus {
 }
 
 /// O valor grande do `DeskView` como o `Money` o entende ("−R$ 96,40").
-fn big_text(m: &BigMoney) -> String {
+pub(crate) fn big_text(m: &BigMoney) -> String {
     format!("{}{}\u{a0}{}{}", m.sign, m.currency, m.whole, m.cents)
 }
 
@@ -1079,7 +1079,7 @@ fn people_card(
 }
 
 /// Cabeçalho do card: bolinha com ícone, título 15/600 e, à direita, o que vier.
-fn card_header(t: &Tokens, glyph: Icon, title: &str, right: Option<AnyElement>) -> Div {
+pub(crate) fn card_header(t: &Tokens, glyph: Icon, title: &str, right: Option<AnyElement>) -> Div {
     div()
         .flex()
         .items_center()

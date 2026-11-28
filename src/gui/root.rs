@@ -150,6 +150,7 @@ pub struct HubWindow {
     shell_focus: super::shell::ShellFocus,
     dash_focus: super::screens::dashboard::DashboardFocus,
     tx_focus: super::screens::transactions::TransactionsFocus,
+    res_focus: super::screens::reserves::ReservesFocus,
     #[cfg(debug_assertions)]
     demo_fields: Option<super::components::showcase::Fields>,
 }
@@ -170,12 +171,14 @@ impl HubWindow {
         let shell_focus = super::shell::ShellFocus::new(cx);
         let dash_focus = super::screens::dashboard::DashboardFocus::new(cx);
         let tx_focus = super::screens::transactions::TransactionsFocus::new(cx);
+        let res_focus = super::screens::reserves::ReservesFocus::new(cx);
         HubWindow {
             state,
             focus,
             shell_focus,
             dash_focus,
             tx_focus,
+            res_focus,
             #[cfg(debug_assertions)]
             demo_fields,
         }
@@ -283,6 +286,14 @@ impl Render for HubWindow {
                                     app,
                                     &state_for_shell,
                                     &self.dash_focus,
+                                ))
+                            })
+                            .when(app.screen == Screen::Reserves, |d| {
+                                d.child(super::screens::reserves::render(
+                                    tokens,
+                                    app,
+                                    &state_for_shell,
+                                    &self.res_focus,
                                 ))
                             })
                             .when(app.screen == Screen::Transactions, |d| {

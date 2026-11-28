@@ -643,6 +643,10 @@ impl App {
             .iter()
             .position(|m| *m == previous)
             .unwrap_or(last);
+        // Mudou de mes (o anterior saiu da janela): outra lista, volta a 50.
+        if self.month() != previous {
+            self.visible_rows = PAGE_STEP;
+        }
         self.today = today;
         self.rebuild();
     }
@@ -824,6 +828,9 @@ impl App {
         }
         self.book = book;
         self.filters = Filters::default();
+        // Filtros limpos e outra lista: a paginacao volta ao primeiro quadro (vale tambem para a
+        // volta automatica a Pessoal feita por `rebuild`).
+        self.visible_rows = PAGE_STEP;
         self.cat_menu_open = false;
         self.upcoming_expanded = false;
     }
@@ -1381,7 +1388,8 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
         }
         Msg::LoadMore => {
             if app.transactions.has_more() {
-                app.visible_rows = app.visible_rows.saturating_add(PAGE_STEP);
+                app.visible_rows =
+                    super::transactions::load_more(app.visible_rows, app.transactions.list.count);
                 app.transactions.visible_rows = app.visible_rows;
             }
             vec![]
@@ -3011,6 +3019,71 @@ pub(crate) mod tests {
         app.visible_rows = 80;
         let _ = update(&mut app, Msg::ToggleHideValues);
         assert_eq!(app.transactions.visible_rows, 80);
+    }
+
+    /// Snapshot da Grafite com 40 entradas a mais em novembro (60 linhas) e uma conta comercial:
+    /// o corte padrao de 50 e a troca de conta passam a existir de verdade.
+    fn grafite_60_snapshot() -> Snapshot {
+        use crate::dashboard::dataset::{BOOKS, TRANSACTIONS};
+        use crate::dashboard::{dataset_from, grafite_rows};
+        let mut rows = grafite_rows();
+        for i in 0..40 {
+            rows.push((
+                TRANSACTIONS,
+                format!("1105-{i:02}-EXTRA"),
+                serde_json::json!({ "kind": "income", "description": "x", "amountMinor": 100,
+                    "occurredOn": "2026-11-05" }),
+            ));
+        }
+        rows.push((
+            BOOKS,
+            "BK".to_string(),
+            serde_json::json!({ "kind": "business", "name": "Padaria", "color": "amber",
+                "icon": "storefront" }),
+        ));
+        Snapshot {
+            dashboard: std::sync::Arc::new(dataset_from(rows)),
+            ..Snapshot::default()
+        }
+    }
+
+    #[test]
+    fn paginacao_da_grafite_corta_em_50_carrega_mais_e_volta_ao_trocar_de_mes_conta_ou_filtro() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx, _tx) = app_with(grafite_60_snapshot(), dir.path().to_path_buf());
+        app.set_today(crate::dashboard::GRAFITE_TODAY.into());
+        assert_eq!(app.month(), "2026-11");
+        assert_eq!(app.transactions.list.count, 60);
+        assert_eq!(app.transactions.shown_count(), 50);
+        assert!(app.transactions.has_more());
+        let _ = update(&mut app, Msg::LoadMore);
+        assert_eq!(app.visible_rows, 100);
+        assert_eq!(app.transactions.shown_count(), 60);
+        assert!(!app.transactions.has_more());
+        // Mes: volta a 50 (e o rebuild preserva o que foi carregado enquanto nada muda).
+        let _ = update(&mut app, Msg::PrevMonth);
+        assert_eq!(app.visible_rows, 50);
+        let _ = update(&mut app, Msg::NextMonth);
+        let _ = update(&mut app, Msg::LoadMore);
+        assert_eq!(app.visible_rows, 100);
+        // Filtro.
+        let _ = update(&mut app, Msg::SetType(TypeFilter::Income));
+        assert_eq!(app.visible_rows, 50);
+        // Conta: Pessoal -> Comercial (a lista de la e outra, com filtros limpos).
+        let _ = update(&mut app, Msg::ClearFilters);
+        let _ = update(&mut app, Msg::LoadMore);
+        assert_eq!(app.visible_rows, 100);
+        let _ = update(&mut app, Msg::SelectBook(Book::Business));
+        assert_eq!(app.book, Book::Business);
+        assert_eq!(app.visible_rows, 50);
+        assert_eq!(app.transactions.visible_rows, 50);
+        // Virada de "hoje" que tira o mes escolhido da janela: outro mes, volta a 50.
+        let _ = update(&mut app, Msg::SelectBook(Book::Personal));
+        let _ = update(&mut app, Msg::LoadMore);
+        assert_eq!(app.visible_rows, 100);
+        app.set_today("2028-03-10".into());
+        assert_eq!(app.month(), "2028-03");
+        assert_eq!(app.visible_rows, 50);
     }
 
     #[test]

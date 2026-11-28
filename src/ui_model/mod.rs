@@ -18,4 +18,5 @@ pub mod remove;
 pub mod settings;
 pub mod shell;
 pub mod time;
+pub mod transactions;
 pub mod window;

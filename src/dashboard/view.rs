@@ -9,12 +9,17 @@
 use super::aggregate::NO_CATEGORY_COLOR;
 use super::contract::ReserveKind;
 use super::dataset::Dataset;
+use super::desk::DeskDelta;
+use super::grafite::Tone;
 use super::list::{
     CategoryOption, DayGroup, Filters, ListRow, ListView, NONE_KEY, category_options,
     has_unauthored, list_month, month_totals,
 };
 use super::money::{BigMoney, Money};
-use super::periods::{month_label_capitalized, month_long, month_of, month_window, shift_month};
+use super::periods::{
+    day_label, month_label_capitalized, month_long, month_of, month_short, month_window,
+    shift_month,
+};
 use super::reserves::{
     EmergencyView, MovementRow, PotRow, ReserveSeries, ReserveShare, ReserveTotals, emergency_goal,
     emergency_view, movements, ordered, pot_row, pots_note, reserve_axis_top, series, shares,
@@ -58,13 +63,20 @@ pub struct TransactionsView {
     /// Quantas linhas a tabela mostra (as mais recentes). `list` guarda o mes inteiro: a
     /// paginacao e so de desenho, e a iced (que nao pagina) segue lendo `list.groups`.
     pub visible_rows: usize,
-    /// Saldo do mes menos o do mes anterior, com os mesmos filtros. Texto com sinal sempre, ou
-    /// a mascara com "Ocultar valores".
-    pub balance_delta_minor: i64,
-    pub balance_delta: String,
-    /// O mes anterior tem lancamento com os filtros atuais: sem isso nao ha com o que comparar
-    /// e a tela nao mostra variacao.
-    pub has_previous: bool,
+    /// Saldo do mes menos o do mes anterior (mesmos filtros): "+R$ 611,75" / "vs. out" / tom.
+    /// `None` quando nao ha lancamento antes do mes: e a mesma regra do "Como estou" do
+    /// Dashboard (`how_am_i`), para as duas telas concordarem no mesmo mes. Com filtros a
+    /// comparacao e entre saldos filtrados, mas a existencia de "mes anterior" olha o hub todo:
+    /// um filtro que esvazia o mes anterior compara contra R$ 0,00, nao some com a variacao.
+    pub delta: Option<DeskDelta>,
+    /// "3 entradas" / "1 entrada" (plural resolvido aqui: a tela nao escreve texto).
+    pub income_count_label: String,
+    /// "59 saidas" / "1 saida".
+    pub expense_count_label: String,
+    /// "62 lançamentos" / "1 lançamento": titulo do card da lista.
+    pub count_label: String,
+    /// "em novembro".
+    pub in_month_label: String,
 }
 
 impl TransactionsView {
@@ -105,27 +117,51 @@ impl TransactionsView {
     }
 }
 
+fn plural(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("{n} {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
 pub fn build_transactions(
     dataset: &Dataset,
-    // Sem uso por enquanto: fica na assinatura para as duas telas nascerem do mesmo par
-    // (hoje, mes) e uma regra de "mes corrente" na lista nao exigir mudar quem chama.
-    _today: &str,
+    // "Hoje" decide os cabecalhos "Hoje ·"/"Ontem ·" dos dias (`DayGroup::day_label`).
+    today: &str,
     month: &str,
     filters: &Filters,
     hidden: bool,
 ) -> TransactionsView {
     let m = Money::new(hidden);
-    let list = list_month(dataset, month, filters, m);
-    let previous = month_totals(dataset, &shift_month(month, -1), filters);
-    let delta = list
-        .totals
-        .balance_minor
-        .saturating_sub(previous.balance_minor);
+    let mut list = list_month(dataset, month, filters, m);
+    for g in &mut list.groups {
+        g.day_label = day_label(&g.date, today);
+    }
+    let prev_month = shift_month(month, -1);
+    let previous = month_totals(dataset, &prev_month, filters);
+    // "2026-09" < "2026-09-01": qualquer lancamento antes do mes (mesma regra do `how_am_i`).
+    let had_previous = dataset
+        .alive_transactions()
+        .any(|t| t.occurred_on.as_str() < month);
+    let delta = had_previous.then(|| {
+        let d = list
+            .totals
+            .balance_minor
+            .saturating_sub(previous.balance_minor);
+        DeskDelta {
+            value: m.signed_plus(d),
+            suffix: format!("vs. {}", month_short(&prev_month)),
+            tone: if d < 0 { Tone::Expense } else { Tone::Income },
+        }
+    });
     TransactionsView {
         visible_rows: PAGE_STEP,
-        balance_delta_minor: delta,
-        balance_delta: m.signed_plus(delta),
-        has_previous: previous.income_count + previous.expense_count > 0,
+        delta,
+        income_count_label: plural(list.totals.income_count, "entrada", "entradas"),
+        expense_count_label: plural(list.totals.expense_count, "saída", "saídas"),
+        count_label: plural(list.count, "lançamento", "lançamentos"),
+        in_month_label: format!("em {}", month_long(month)),
         month: month.to_string(),
         month_label: month_label_capitalized(month),
         list,
@@ -315,7 +351,20 @@ mod tests {
         let v = build_transactions(&ds, "2026-09-24", "2026-09", &filters, false);
         assert_eq!(v.month, "2026-09");
         assert_eq!(v.month_label, "Setembro 2026");
-        assert_eq!(v.list, list_month(&ds, "2026-09", &filters, Money::SHOWN));
+        // A lista e a de `list_month`; so o `day_label` (que depende de "hoje") e preenchido aqui.
+        let mut expected = list_month(&ds, "2026-09", &filters, Money::SHOWN);
+        let labels: Vec<_> = expected
+            .groups
+            .iter()
+            .map(|g| g.day_label.as_str())
+            .collect();
+        assert!(labels.iter().all(|l| l.is_empty()));
+        for g in &mut expected.groups {
+            g.day_label = day_label(&g.date, "2026-09-24");
+        }
+        assert_eq!(v.list, expected);
+        assert_eq!(v.list.groups[0].day_label, "Hoje · qui, 24 set");
+        assert_eq!(v.list.groups[1].day_label, "Sáb, 5 set");
         assert_eq!(v.list.count, 3);
         assert_eq!(v.categories, category_options(&ds, "2026-09"));
         let authors: Vec<(&str, &str, &str)> = v
@@ -334,23 +383,25 @@ mod tests {
     }
 
     #[test]
-    fn delta_do_saldo_contra_o_mes_anterior_e_corte_da_pagina() {
+    fn delta_do_saldo_e_corte_da_pagina_na_fixture_de_setembro() {
         let ds = fixtures();
         let f = Filters::default();
         let v = build_transactions(&ds, "2026-09-24", "2026-09", &f, false);
-        let prev = month_totals(&ds, "2026-08", &f);
-        assert_eq!(
-            v.balance_delta_minor,
-            v.list.totals.balance_minor - prev.balance_minor
-        );
-        assert_eq!(
-            v.balance_delta,
-            Money::SHOWN.signed_plus(v.balance_delta_minor)
-        );
-        assert!(v.has_previous);
+        let d = v.delta.clone().expect("ha lancamento antes de setembro");
+        assert_eq!(d.suffix, "vs. ago");
         let hidden = build_transactions(&ds, "2026-09-24", "2026-09", &f, true);
-        assert!(!hidden.balance_delta.chars().any(|c| c.is_ascii_digit()));
-        assert!(!build_transactions(&ds, "2026-09-24", "2020-01", &f, false).has_previous);
+        let hd = hidden.delta.expect("delta");
+        assert!(!hd.value.chars().any(|c| c.is_ascii_digit()));
+        assert_eq!(hd.suffix, "vs. ago", "o mes nao e valor: nao e mascarado");
+        assert!(
+            build_transactions(&ds, "2026-09-24", "2020-01", &f, false)
+                .delta
+                .is_none()
+        );
+        // A fixture tem 7 lancamentos: o corte padrao de 50 mostra tudo; cortar em 1 e em
+        // 10_000 exercita as duas pontas.
+        assert_eq!(v.shown_count(), 7);
+        assert!(!v.has_more());
         let mut v = v;
         v.visible_rows = 1;
         let shown = v.shown_groups();
@@ -360,6 +411,87 @@ mod tests {
         v.visible_rows = 10_000;
         assert_eq!(v.shown_groups().len(), v.list.groups.len());
         assert!(!v.has_more());
+    }
+
+    /// Novembro da fixture Grafite (hoje = 19/11): 1 entrada, 19 saidas, 20 lancamentos, saldo
+    /// de R$ 386,59 e outubro fechado com R$ 1.410,29. Valores literais, nao recalculados.
+    #[test]
+    fn grafite_novembro_contagens_delta_e_saldo_do_dia() {
+        use crate::dashboard::{GRAFITE_TODAY, fixtures_grafite};
+        let ds = fixtures_grafite();
+        let v = build_transactions(&ds, GRAFITE_TODAY, "2026-11", &Filters::default(), false);
+        assert_eq!(v.income_count_label, "1 entrada");
+        assert_eq!(v.expense_count_label, "19 saídas");
+        assert_eq!(v.count_label, "20 lançamentos");
+        assert_eq!(v.in_month_label, "em novembro");
+        assert_eq!(v.list.totals.balance_minor, 38_659);
+        let d = v.delta.clone().expect("delta");
+        assert_eq!(
+            (d.value.as_str(), d.suffix.as_str(), d.tone),
+            ("−R$ 1.023,70", "vs. out", Tone::Expense)
+        );
+        // Total liquido do dia 18 (3 linhas) e os rotulos de dia.
+        let g = &v.list.groups[0];
+        assert_eq!((g.date.as_str(), g.rows.len()), ("2026-11-18", 3));
+        assert_eq!((g.net_minor, g.net.as_str()), (-20_526, "−R$ 205,26"));
+        assert_eq!(g.day_label, "Ontem · qua, 18 nov");
+        assert_eq!(
+            g.heading, "Qua, 18 de novembro",
+            "a iced segue com o heading"
+        );
+        assert_eq!(v.list.groups[1].day_label, "Ter, 17 nov");
+        // 20 linhas cabem no passo de 50: a fixture nao chega a 50 (o corte esta no teste abaixo).
+        assert_eq!((v.shown_count(), v.has_more()), (20, false));
+        assert_eq!(
+            v.showing_label(),
+            "Mostrando 20 de 20 · do mais recente para o mais antigo"
+        );
+    }
+
+    /// Outubro e o primeiro mes da fixture: sem lancamento antes, sem delta (como o Dashboard).
+    #[test]
+    fn grafite_primeiro_mes_sem_delta() {
+        use crate::dashboard::{GRAFITE_TODAY, fixtures_grafite};
+        let ds = fixtures_grafite();
+        let out = build_transactions(&ds, GRAFITE_TODAY, "2026-10", &Filters::default(), false);
+        assert_eq!(out.delta, None);
+        assert_eq!(out.count_label, "5 lançamentos");
+        assert_eq!(out.income_count_label, "1 entrada");
+        assert_eq!(out.expense_count_label, "4 saídas");
+    }
+
+    /// Mais de 50 linhas: 20 de novembro + 40 entradas = 60. O corte padrao e o de 50.
+    #[test]
+    fn grafite_com_mais_de_50_linhas_corta_em_50() {
+        use crate::dashboard::dataset::TRANSACTIONS;
+        use crate::dashboard::{GRAFITE_TODAY, dataset_from, grafite_rows};
+        let mut rows = grafite_rows();
+        for i in 0..40 {
+            rows.push((
+                TRANSACTIONS,
+                format!("1105-{i:02}-EXTRA"),
+                serde_json::json!({ "kind": "income", "description": "x", "amountMinor": 100,
+                    "occurredOn": "2026-11-05" }),
+            ));
+        }
+        let ds = dataset_from(rows);
+        let mut v = build_transactions(&ds, GRAFITE_TODAY, "2026-11", &Filters::default(), false);
+        assert_eq!(v.list.count, 60);
+        assert_eq!(
+            (v.visible_rows, v.shown_count(), v.has_more()),
+            (50, 50, true)
+        );
+        assert_eq!(
+            v.showing_label(),
+            "Mostrando 50 de 60 · do mais recente para o mais antigo"
+        );
+        let rows: usize = v.shown_groups().iter().map(|(_, r)| r.len()).sum();
+        assert_eq!(rows, 50);
+        assert_eq!(v.income_count_label, "41 entradas");
+        v.visible_rows = 100;
+        assert_eq!((v.shown_count(), v.has_more()), (60, false));
+        v.visible_rows = 60;
+        assert!(!v.has_more(), "fronteira exata");
     }
 
     #[test]

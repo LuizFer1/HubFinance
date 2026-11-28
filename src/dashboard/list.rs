@@ -118,6 +118,9 @@ pub struct DayGroup {
     pub date: String,
     /// "Qui, 24 de setembro".
     pub heading: String,
+    /// "Hoje · sex, 27 nov" / "Ontem · qui, 26 nov" / "Qua, 25 nov" (o cabecalho da GUI nova).
+    /// `list_month` nao conhece "hoje": quem monta a tela (`build_transactions`) preenche.
+    pub day_label: String,
     /// Receitas menos despesas do dia (das linhas que passaram no filtro).
     pub net_minor: i64,
     /// `net_minor` com sinal sempre ("+R$ 0,00" no zero), ou a mascara.
@@ -195,6 +198,7 @@ pub fn list_month(dataset: &Dataset, month: &str, filters: &Filters, m: Money) -
             _ => groups.push(DayGroup {
                 date: tx.occurred_on.clone(),
                 heading: day_heading(&tx.occurred_on),
+                day_label: String::new(),
                 net_minor: signed,
                 net: String::new(),
                 rows: vec![to_row(dataset, tx, m)],
@@ -291,6 +295,27 @@ pub fn has_unauthored(dataset: &Dataset, month: &str) -> bool {
 mod tests {
     use super::*;
     use crate::dashboard::fixtures;
+
+    /// Fixture Grafite, valores literais: novembro tem 1 entrada e 19 saidas; outubro 1 e 4.
+    #[test]
+    fn grafite_contagens_e_total_do_dia_com_valores_literais() {
+        use crate::dashboard::fixtures_grafite;
+        let ds = fixtures_grafite();
+        let f = Filters::default();
+        let nov = month_totals(&ds, "2026-11", &f);
+        assert_eq!((nov.income_count, nov.expense_count), (1, 19));
+        assert_eq!(nov.balance_minor, 38_659);
+        let out = month_totals(&ds, "2026-10", &f);
+        assert_eq!((out.income_count, out.expense_count), (1, 4));
+        assert_eq!(out.balance_minor, 141_029);
+        let v = list_month(&ds, "2026-11", &f, Money::SHOWN);
+        assert_eq!(v.count, 20);
+        assert_eq!(v.totals, nov);
+        assert_eq!(
+            (v.groups[0].date.as_str(), v.groups[0].net.as_str()),
+            ("2026-11-18", "−R$ 205,26")
+        );
+    }
 
     #[test]
     fn month_totals_bate_com_a_lista() {

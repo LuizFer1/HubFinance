@@ -146,6 +146,30 @@ pub fn day_heading(date: &str) -> String {
     }
 }
 
+/// Cabecalho do grupo do dia na tabela de Lancamentos: "Hoje · sex, 27 nov", "Ontem · qui, 26
+/// nov" e, nos demais, "Qua, 25 nov". Data invalida volta crua. `today` entra por parametro
+/// (nunca o relogio): e o mesmo "hoje" que o resto do modelo usa.
+pub fn day_label(date: &str, today: &str) -> String {
+    let short = short_date(date);
+    let (Some(d), Some(t)) = (parse_date(date), parse_date(today)) else {
+        return short;
+    };
+    let prefix = if d == t {
+        "Hoje"
+    } else if t.previous_day() == Some(d) {
+        "Ontem"
+    } else {
+        return short;
+    };
+    // Com prefixo o dia da semana vai em minuscula, como no design.
+    let mut chars = short.chars();
+    let lowered: String = chars
+        .next()
+        .map(|c| c.to_lowercase().chain(chars).collect())
+        .unwrap_or_default();
+    format!("{prefix} · {lowered}")
+}
+
 /// "Qui, 24 set": linha compacta (dia sem zero a esquerda).
 pub fn short_date(date: &str) -> String {
     match parse_date(date) {
@@ -306,6 +330,16 @@ pub fn relative_secs(secs: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotulo_do_dia_hoje_ontem_e_demais() {
+        assert_eq!(day_label("2026-11-27", "2026-11-27"), "Hoje · sex, 27 nov");
+        assert_eq!(day_label("2026-11-26", "2026-11-27"), "Ontem · qui, 26 nov");
+        assert_eq!(day_label("2026-11-25", "2026-11-27"), "Qua, 25 nov");
+        assert_eq!(day_label("2025-12-31", "2026-01-01"), "Ontem · qua, 31 dez");
+        assert_eq!(day_label("2026-11-28", "2026-11-27"), "Sáb, 28 nov");
+        assert_eq!(day_label("lixo", "2026-11-27"), "lixo");
+    }
 
     #[test]
     fn mes_da_data() {

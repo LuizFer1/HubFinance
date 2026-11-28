@@ -497,7 +497,7 @@ fn empty(
 ) -> AnyElement {
     let never = never_synced(app);
     let text = if never {
-        "Aguardando o primeiro sync. Pareie um celular na tela Conexão e toque em          “Sincronizar com o hub” no app."
+        "Aguardando o primeiro sync. Pareie um celular na tela Conexão e toque em “Sincronizar com o hub” no app."
     } else {
         "Ainda não há lançamentos na conta pessoal. Os que o app enviar aparecem aqui."
     };
@@ -842,6 +842,7 @@ fn recent_row(t: &'static Tokens, i: usize, l: &DeskRecentLine) -> Div {
         .flex()
         .items_center()
         .gap(px(12.0))
+        .py(px(9.0))
         .child(CategoryTile::new(l.icon.clone(), l.color.clone(), t).size(36.0))
         .child(
             div()
@@ -873,6 +874,7 @@ fn recent_row(t: &'static Tokens, i: usize, l: &DeskRecentLine) -> Div {
                 )
                 .child(
                     div()
+                        .mt(px(2.0))
                         .text_size(px(12.0))
                         .text_color(t.muted)
                         .child(SharedString::from(l.meta.clone())),
@@ -895,7 +897,7 @@ fn recent_card(
     state: &Entity<HubState>,
     handle: &FocusHandle,
 ) -> Card {
-    let card = Card::new(t).gap(px(16.0)).min_w_0().child(card_header(
+    let card = Card::new(t).gap(px(10.0)).min_w_0().child(card_header(
         t,
         Icon::Receipt,
         &r.title,
@@ -915,7 +917,6 @@ fn recent_card(
         div()
             .flex()
             .flex_col()
-            .gap(px(14.0))
             .children(r.lines.iter().enumerate().map(|(i, l)| recent_row(t, i, l))),
     )
 }
@@ -1786,6 +1787,20 @@ fn history_card(t: &'static Tokens, h: &DeskHistory) -> Card {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn estado_vazio_sem_espaco_duplo() {
+        let src = include_str!("dashboard.rs");
+        let linha = src
+            .lines()
+            .find(|l| l.contains("Aguardando o primeiro sync. Pareie"))
+            .unwrap();
+        assert!(
+            !linha.contains("  “"),
+            "espaco duplo no texto do estado vazio"
+        );
+        assert!(linha.contains("toque em “Sincronizar com o hub” no app."));
+    }
+
     use super::*;
 
     const AREAS: [Area; 4] = [Area::Where, Area::Upcoming, Area::Recent, Area::People];

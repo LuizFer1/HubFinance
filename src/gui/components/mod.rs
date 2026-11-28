@@ -5,8 +5,8 @@
 //! `root::dispatch_later`). Assim o estado continua num lugar so e o teste de cor/medida roda
 //! sem janela, sobre funcoes puras.
 //!
-//! O modulo inteiro e anotado com `dead_code`: so a vitrine de debug os usa ate as telas
-//! (Tarefa 18 em diante) chegarem.
+//! Sem `#![allow(dead_code)]` no modulo: o que ainda nao tem uso numa tela leva a marca por
+//! item, apontando a tarefa que o usa (ou a 39a, que remove o que sobrar).
 
 pub mod avatar;
 pub mod badge;

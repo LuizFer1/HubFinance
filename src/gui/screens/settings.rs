@@ -226,7 +226,7 @@ fn outline(
         .ring_gap(t.surface)
         .on_click(move |_, cx: &mut App| dispatch_later(&state, msg.clone(), cx));
     match glyph {
-        Some(g) => b.icon(g),
+        Some(g) => b.icon(g).icon_size(15.0),
         None => b,
     }
 }
@@ -442,7 +442,7 @@ fn assistant(
         if armed {
             Variant::DangerFilled
         } else {
-            Variant::Danger
+            Variant::DangerOutline
         },
         t,
     )
@@ -627,7 +627,7 @@ fn about(t: &'static Tokens, app: &Model, state: &Entity<HubState>, focus: &Sett
                     .flex()
                     .flex_wrap()
                     .mt(px(4.0))
-                    .font_family("Consolas")
+                    .font_family(TEXT_MONO)
                     .text_size(px(12.0))
                     .line_height(relative(1.5))
                     .children(

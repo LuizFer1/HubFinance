@@ -26,6 +26,8 @@ pub enum Variant {
     Ghost,
     /// Texto e borda `danger` (acao destrutiva comum).
     Danger,
+    /// Contorno de Ajustes: borda `divider` como as irmas, so o texto em `danger`.
+    DangerOutline,
     /// Cheio `danger`/`on_danger`: so o destrutivo do passo 3 do Remover.
     DangerFilled,
 }
@@ -105,6 +107,11 @@ pub fn button_colors(variant: Variant, state: State, t: &Tokens) -> Colors {
             fg: t.text,
             border: (variant == Variant::Outline).then_some(t.divider),
         },
+        Variant::DangerOutline => Colors {
+            fg: t.danger,
+            border: Some(t.divider),
+            ..button_colors(Variant::Outline, state, t)
+        },
         Variant::Danger => Colors {
             bg: if pressed {
                 Some(t.danger.opacity(0.22))
@@ -132,6 +139,7 @@ pub struct Button {
     variant: Variant,
     size: Size,
     icon: Option<Icon>,
+    icon_px: Option<f32>,
     disabled: bool,
     tokens: &'static Tokens,
     ring_gap: Option<Hsla>,
@@ -158,6 +166,7 @@ impl Button {
                 Size::Medium
             },
             icon: None,
+            icon_px: None,
             disabled: false,
             tokens,
             ring_gap: None,
@@ -181,6 +190,12 @@ impl Button {
 
     pub fn icon(mut self, icon: Icon) -> Button {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Tamanho do icone; sem isso acompanha o `Size` (Small 14, demais 18).
+    pub fn icon_size(mut self, px: f32) -> Button {
+        self.icon_px = Some(px);
         self
     }
 
@@ -221,6 +236,9 @@ impl RenderOnce for Button {
         } else {
             (16.0, 6.0, 13.0)
         };
+        let icon_px = self
+            .icon_px
+            .unwrap_or(if self.size == Size::Small { 14.0 } else { 18.0 });
         let ring = focus::style(t, self.ring_gap.unwrap_or(t.bg));
         let enabled = !self.disabled;
         let handler = self.on_click;
@@ -259,7 +277,7 @@ impl RenderOnce for Button {
             .when_some(handler.filter(|_| enabled), |d, f| {
                 d.on_click(move |_: &ClickEvent, window, cx| f(window, cx))
             })
-            .when_some(self.icon, |d, i| d.child(icon(i, px(18.0), rest.fg)))
+            .when_some(self.icon, |d, i| d.child(icon(i, px(icon_px), rest.fg)))
             .child(self.label)
     }
 }
@@ -494,6 +512,8 @@ mod tests {
                 assert_eq!((d(s).fg, d(s).border), (t.danger, Some(t.danger)), "{s:?}");
             }
             assert_eq!(d(State::Disabled), d(State::Rest));
+            let o = button_colors(Variant::DangerOutline, State::Rest, t);
+            assert_eq!((o.fg, o.border), (t.danger, Some(t.divider)));
             let f = |s| button_colors(Variant::DangerFilled, s, t);
             assert_eq!(f(State::Disabled), f(State::Rest));
         }

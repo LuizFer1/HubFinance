@@ -46,7 +46,7 @@ impl Radio {
         self
     }
 
-    #[allow(dead_code)] // usado na Tarefa 28
+    #[allow(dead_code)] // usado na Tarefa 31 (passo 1 de Configurar assistente)
     pub fn on_select(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Radio {
         self.on_select = Some(Box::new(f));
         self

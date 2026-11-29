@@ -316,6 +316,9 @@ pub struct App {
     pub(crate) autostart_failed: bool,
     /// "Ocultar valores" (todas as telas de dados), lembrado no `ui.json` como o tema.
     pub(crate) hide_values: bool,
+    /// Preferencia "Ocultar valores ao abrir" (o `hide_values` do `ui.json`). Separada do estado
+    /// da sessao: o olho do cabecalho muda so `hide_values`, e so o interruptor de Ajustes grava.
+    pub(crate) hide_on_open: bool,
     /// Texto digitado no chat da Analise.
     pub(crate) chat_input: String,
     /// Painel da Analise no segmentado da janela estreita.
@@ -388,6 +391,10 @@ pub enum Msg {
     SelectBook(Book),
     /// Olho do cabecalho (e Ctrl+H): "Ocultar valores" / "Mostrar valores".
     ToggleHideValues,
+    /// Interruptor "Ocultar valores ao abrir" de Ajustes: unico que grava a preferencia.
+    SetHideOnOpen(bool),
+    /// "Abrir pasta" de Ajustes > Sobre.
+    OpenFolder(crate::ui_model::settings::FolderTarget),
     /// "Reduzir movimento" de Ajustes.
     ToggleReduceMotion,
     /// Um quadro do relogio de animacao do toolkit, so enquanto alguma animacao anda.
@@ -599,6 +606,7 @@ impl App {
             autostart_pref: prefs.autostart,
             autostart_failed: false,
             hide_values: prefs.hide_values,
+            hide_on_open: prefs.hide_values,
             chat_input: String::new(),
             analysis_tab: AnalysisTab::Findings,
             copied_reply: None,
@@ -635,7 +643,7 @@ impl App {
             theme: self.theme,
             system_dark: self.theme == ThemeMode::System && self.system_dark,
             autostart: self.autostart_pref,
-            hide_values: self.hide_values,
+            hide_values: self.hide_on_open,
             reduce_motion: self.motion.reduce(),
         }
     }
@@ -1543,7 +1551,21 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             app.rebuild_valued();
             // Os rotulos em R$ dos graficos estao gravados na geometria em cache.
             app.clear_charts();
+            // So a sessao: quem grava a preferencia e `SetHideOnOpen`.
+            vec![]
+        }
+        Msg::SetHideOnOpen(on) => {
+            if app.hide_on_open == on {
+                return vec![];
+            }
+            app.hide_on_open = on;
             vec![Effect::SavePrefs(app.prefs())]
+        }
+        Msg::OpenFolder(target) => {
+            vec![Effect::OpenFolder(crate::ui_model::settings::folder_path(
+                &app.snapshot,
+                target,
+            ))]
         }
         Msg::SetTheme(mode) => {
             if mode == app.theme {
@@ -6084,15 +6106,11 @@ pub(crate) mod tests {
         let shown_transactions = app.transactions.clone();
         let base = app.prefs();
 
+        // O olho vale so na sessao: nao grava.
         let effects = update(&mut app, Msg::ToggleHideValues);
-        assert_eq!(
-            save_prefs_of(&effects),
-            vec![UiPrefs {
-                hide_values: true,
-                ..base.clone()
-            }]
-        );
+        assert!(save_prefs_of(&effects).is_empty());
         assert!(app.hide_values);
+        assert!(!app.hide_on_open);
         assert!(app.dashboard.hidden);
         assert_eq!(app.dashboard.header.hide_toggle, "Mostrar valores");
         assert_eq!(app.dashboard.month, app.month());
@@ -6110,22 +6128,39 @@ pub(crate) mod tests {
             save_prefs_of(&effects),
             vec![UiPrefs {
                 theme: ThemeMode::Light,
-                hide_values: true,
                 ..base.clone()
             }]
         );
 
-        let effects = update(&mut app, Msg::ToggleHideValues);
+        // O interruptor de Ajustes e o que grava.
+        let effects = update(&mut app, Msg::SetHideOnOpen(true));
         assert_eq!(
             save_prefs_of(&effects),
             vec![UiPrefs {
                 theme: ThemeMode::Light,
-                hide_values: false,
-                ..base
+                hide_values: true,
+                ..base.clone()
             }]
         );
+        assert!(save_prefs_of(&update(&mut app, Msg::SetHideOnOpen(true))).is_empty());
+        let effects = update(&mut app, Msg::ToggleHideValues);
+        assert!(save_prefs_of(&effects).is_empty());
         assert!(!app.dashboard.hidden);
         assert_eq!(app.transactions, shown_transactions);
+    }
+
+    #[test]
+    fn abrir_pasta_pede_a_pasta_do_snapshot() {
+        use crate::ui_model::settings::FolderTarget;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx, _tx) = app_with_fixtures(dir.path());
+        let effects = update(&mut app, Msg::OpenFolder(FolderTarget::Logs));
+        match effects.as_slice() {
+            [Effect::OpenFolder(p)] => {
+                assert_eq!(p, &config::logs_dir(&app.snapshot.data_dir));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -6146,7 +6181,7 @@ pub(crate) mod tests {
         assert!(!app.motion.animating(), "sem animacao com a opcao ligada");
         assert_eq!(app.motion.scrim(), 1.0);
         // A gravacao e do arquivo inteiro: trocar o olho nao apaga a escolha.
-        let effects = update(&mut app, Msg::ToggleHideValues);
+        let effects = update(&mut app, Msg::SetHideOnOpen(true));
         assert_eq!(
             save_prefs_of(&effects),
             vec![UiPrefs {

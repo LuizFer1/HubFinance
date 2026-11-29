@@ -5,4 +5,5 @@ pub mod connection;
 pub mod dashboard;
 pub mod remove;
 pub mod reserves;
+pub mod settings;
 pub mod transactions;

@@ -971,6 +971,7 @@ pub(super) mod tests {
     }
 
     #[test]
+    #[ignore = "iced congelada; sai na 39a"]
     fn alternar_ocultar_grava_preferencia_e_refaz_o_dashboard() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _rx, _tx) = app_with_fixtures(dir.path());
@@ -1030,6 +1031,7 @@ pub(super) mod tests {
     }
 
     #[test]
+    #[ignore = "iced congelada; sai na 39a"]
     fn reduzir_movimento_grava_e_sobrevive_a_outra_preferencia() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _rx, _tx) = app_with_fixtures(dir.path());

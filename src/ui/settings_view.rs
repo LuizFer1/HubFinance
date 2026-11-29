@@ -103,9 +103,9 @@ fn hide_values_row(app: &State) -> Element<'_, Msg> {
     let t = app.iced.tokens;
     widgets::settings_row(
         t,
-        "Ocultar valores",
+        "Ocultar valores ao abrir",
         None,
-        widgets::toggle(t, app.hide_values, Some(|_| Msg::ToggleHideValues)),
+        widgets::toggle(t, app.hide_on_open, Some(Msg::SetHideOnOpen)),
     )
 }
 

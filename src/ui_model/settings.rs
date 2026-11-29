@@ -1,9 +1,144 @@
 //! Textos de Ajustes que nao dependem de toolkit: o resumo do assistente, as linhas de "Sobre" e
 //! o rodape de rede. Puros para a interface nova e a antiga dizerem o mesmo.
 
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use time::{OffsetDateTime, UtcOffset};
+
 use crate::assistant::settings::{ProviderChoice, Settings};
 use crate::config;
 use crate::hub::snapshot::Snapshot;
+use crate::ui_model::app::App;
+use crate::ui_model::shell::plural;
+
+/// Qual das duas pastas o "Abrir pasta" de Sobre abre. Um enum fechado (e nao um caminho na
+/// mensagem) para a tela nunca mandar o sistema abrir algo que nao seja do hub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderTarget {
+    Data,
+    Logs,
+}
+
+/// A pasta que o botao abre: a mesma que "Dados em" / "Logs em" mostram e "Copiar" copia.
+pub fn folder_path(snap: &Snapshot, target: FolderTarget) -> PathBuf {
+    match target {
+        FolderTarget::Data => snap.data_dir.clone(),
+        FolderTarget::Logs => config::logs_dir(&snap.data_dir),
+    }
+}
+
+/// "Versão 1.5.0": o destaque de Sobre (`about_lines` traz o nome junto, para a iced).
+pub fn version_label() -> String {
+    format!("Versão {}", config::VERSION)
+}
+
+/// "21 nov 2026", a data do arquivo no fuso local. Mes abreviado como o resto do app.
+pub fn installed_label(when: SystemTime, offset: UtcOffset) -> String {
+    let t = OffsetDateTime::from(when).to_offset(offset);
+    let month = crate::dashboard::periods::month_short(&format!(
+        "{:04}-{:02}",
+        t.year(),
+        u8::from(t.month())
+    ));
+    format!("{} {month} {}", t.day(), t.year())
+}
+
+/// Data de "instalada em": o mtime do arquivo. `None` quando o sistema nao informa (a linha some
+/// em vez de mostrar uma data inventada).
+pub fn installed_on(path: &Path, offset: UtcOffset) -> Option<String> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(installed_label(modified, offset))
+}
+
+/// O caminho em pedacos que terminam no separador: a tela poe um pedaco por caixa e deixa a
+/// linha quebrar entre eles. A quebra de linha de texto corrido nao reconhece `\` como
+/// oportunidade (cairia no meio de um nome); juntar os pedacos devolve o caminho exato.
+pub fn path_segments(path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for c in path.chars() {
+        cur.push(c);
+        if c == '\\' || c == '/' {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Conversas guardadas de todas as contas, menos as que ja sumiram com "Apagar" pendente.
+pub fn saved_conversations(app: &App) -> usize {
+    app.snapshot
+        .assistant
+        .conversations
+        .iter()
+        .filter(|c| !app.conversation_hidden(&c.id))
+        .count()
+}
+
+/// "2 conversas, guardadas só neste computador." / "Nenhuma conversa guardada."
+pub fn conversations_line(n: usize) -> String {
+    if n == 0 {
+        "Nenhuma conversa guardada.".to_string()
+    } else {
+        format!(
+            "{}, guardadas só neste computador.",
+            plural(n, "conversa", "conversas")
+        )
+    }
+}
+
+/// Uma linha de "O que sai deste computador".
+#[derive(Debug, PartialEq, Eq)]
+pub struct LeaveLine {
+    pub title: &'static str,
+    pub text: &'static str,
+    /// `true` = algo sai (marca verde); `false` = nada sai (marca neutra).
+    pub leaves: bool,
+}
+
+/// As tres linhas do design. A do assistente so conta como "sai" quando a nuvem e mesmo o
+/// destino: com o assistente desligado ou local, dizer que resumos saem seria mentira.
+pub fn leave_lines(settings: &Settings) -> [LeaveLine; 3] {
+    let cloud = settings.destination().is_some_and(|d| d.is_cloud());
+    [
+        LeaveLine {
+            title: "Sync com os celulares",
+            text: "Só na rede local, com o certificado do hub.",
+            leaves: true,
+        },
+        if cloud {
+            LeaveLine {
+                title: "Assistente na nuvem",
+                text: "Resumos e totais, só quando você envia uma mensagem.",
+                leaves: true,
+            }
+        } else {
+            LeaveLine {
+                title: "Assistente na nuvem",
+                text: "Desligado: nada vai para a nuvem.",
+                leaves: false,
+            }
+        },
+        LeaveLine {
+            title: "Nada mais",
+            text: "Lançamentos um a um, descrições, aparelhos e o endereço do hub nunca saem.",
+            leaves: false,
+        },
+    ]
+}
+
+/// "O que é enviado": depende de onde o assistente roda.
+pub fn sent_line(settings: &Settings) -> &'static str {
+    match settings.destination() {
+        Some(d) if d.is_cloud() => "Só resumos e totais, e só quando você envia uma mensagem.",
+        Some(_) => "Nada sai deste computador: o modelo roda aqui.",
+        None => "Nada: o assistente está desligado.",
+    }
+}
 
 /// Resumo de uma linha da configuracao do assistente, o mesmo criterio de `Settings`: o que
 /// esta escolhido, e se a nuvem esta com o envio desligado.
@@ -51,6 +186,83 @@ pub fn network_note(settings: &Settings) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caminho_em_pedacos_junta_de_volta() {
+        let path = r"C:\Users\Ana\AppData\HubFinance\dados";
+        let parts = path_segments(path);
+        assert_eq!(parts.first().map(String::as_str), Some(r"C:\"));
+        assert_eq!(parts.last().map(String::as_str), Some("dados"));
+        assert_eq!(parts.concat(), path);
+        assert_eq!(path_segments("/home/ana/"), vec!["/", "home/", "ana/"]);
+        assert!(path_segments("").is_empty());
+    }
+
+    #[test]
+    fn data_de_instalacao_no_fuso_local_e_some_sem_arquivo() {
+        let when = SystemTime::from(time::macros::datetime!(2026-11-21 02:30 UTC));
+        assert_eq!(installed_label(when, UtcOffset::UTC), "21 nov 2026");
+        // Em Brasilia (UTC-3) a madrugada ainda e o dia 20.
+        let brt = UtcOffset::from_hms(-3, 0, 0).unwrap();
+        assert_eq!(installed_label(when, brt), "20 nov 2026");
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(installed_on(&dir.path().join("nao-existe.exe"), brt), None);
+        let file = dir.path().join("hub.exe");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(installed_on(&file, brt).is_some());
+    }
+
+    #[test]
+    fn pastas_abertas_sao_as_mesmas_que_a_tela_mostra() {
+        let snap = Snapshot {
+            data_dir: PathBuf::from("C:/x/HubFinance/data"),
+            ..Snapshot::default()
+        };
+        let lines = about_lines(&snap);
+        assert_eq!(
+            folder_path(&snap, FolderTarget::Data).display().to_string(),
+            lines.data_dir
+        );
+        assert_eq!(
+            folder_path(&snap, FolderTarget::Logs).display().to_string(),
+            lines.logs_dir
+        );
+        assert_eq!(version_label(), format!("Versão {}", config::VERSION));
+    }
+
+    #[test]
+    fn texto_das_conversas_salvas() {
+        assert_eq!(conversations_line(0), "Nenhuma conversa guardada.");
+        assert_eq!(
+            conversations_line(1),
+            "1 conversa, guardadas só neste computador."
+        );
+        assert_eq!(
+            conversations_line(2),
+            "2 conversas, guardadas só neste computador."
+        );
+    }
+
+    #[test]
+    fn o_que_sai_so_diz_nuvem_quando_a_nuvem_e_o_destino() {
+        let mut s = Settings::default();
+        let off = leave_lines(&s);
+        assert!(off[0].leaves);
+        assert!(!off[1].leaves);
+        assert!(!off[2].leaves);
+        assert_eq!(sent_line(&s), "Nada: o assistente está desligado.");
+        s.provider = ProviderChoice::Local;
+        assert!(!leave_lines(&s)[1].leaves);
+        assert_eq!(
+            sent_line(&s),
+            "Nada sai deste computador: o modelo roda aqui."
+        );
+        s.provider = ProviderChoice::Cloud;
+        s.cloud.enabled = true;
+        let on = leave_lines(&s);
+        assert!(on[1].leaves);
+        assert!(sent_line(&s).starts_with("Só resumos e totais"));
+    }
 
     #[test]
     fn resumo_do_assistente_por_escolha() {

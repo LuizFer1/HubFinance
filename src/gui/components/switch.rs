@@ -54,7 +54,6 @@ impl Switch {
     }
 
     /// Recebe o valor novo (o contrario do atual); quem desenha guarda o estado.
-    #[allow(dead_code)] // usado na Tarefa 28
     pub fn on_toggle(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Switch {
         self.on_toggle = Some(Box::new(f));
         self

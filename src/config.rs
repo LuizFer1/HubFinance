@@ -156,6 +156,8 @@ pub struct UiPrefs {
     /// `System` fica `false` e nao pesa.
     pub system_dark: bool,
     pub autostart: Option<bool>,
+    /// "Ocultar valores ao abrir": so o interruptor de Ajustes grava; o olho do cabecalho vale
+    /// so na sessao. O nome e o formato do arquivo nao mudam (um hub 1.5.0 le o mesmo `ui.json`).
     pub hide_values: bool,
     /// "Reduzir movimento" de Ajustes: desliga as tres animacoes da janela (spec 11).
     pub reduce_motion: bool,

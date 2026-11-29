@@ -27,7 +27,7 @@ pub enum Effect {
     CopyToClipboard(String),
     /// Abre a URL no navegador; se o sistema recusar, volta `Msg::OpenUrlFailed`.
     OpenUrl(&'static str),
-    #[allow(dead_code)] // usado na Tarefa 28
+    /// Abre a pasta no gerenciador de arquivos ("Abrir pasta" de Ajustes).
     OpenFolder(PathBuf),
     FocusNext,
     FocusPrevious,

@@ -68,14 +68,9 @@ fn severity_mark(t: &Tokens, s: Severity, size: f32) -> AnyElement {
             .font_weight(fonts::weight(800))
             .child("!")
             .into_any_element(),
-        // O GPUI nao gira div: o "losango" do design vira o quadrado arredondado menor.
-        Severity::Attention => div()
-            .flex_none()
-            .size(px(size * 0.5))
-            .m(px(size * 0.25))
-            .rounded(px(2.0))
-            .bg(color)
-            .into_any_element(),
+        // O GPUI nao gira div, mas o icone ja e o quadrado girado 45 graus: num quadro de 20 px
+        // o lado fica perto de 13,75 px, como o losango do design.
+        Severity::Attention => icon(Icon::StatusDiamond, px(size), color).into_any_element(),
         Severity::GoodSign => div()
             .flex()
             .flex_none()
@@ -135,7 +130,7 @@ pub fn render(t: &'static Tokens, app: &Model, state: &Entity<HubState>) -> AnyE
         let body = if app.analysis_tab == AnalysisTab::Chat {
             assistant_panel(t, app)
         } else {
-            findings_panel(t, app, state)
+            findings_panel(t, app, state, &[])
         };
         return root
             .flex_col()
@@ -143,7 +138,7 @@ pub fn render(t: &'static Tokens, app: &Model, state: &Entity<HubState>) -> AnyE
             .child(body)
             .into_any_element();
     }
-    root.child(findings_panel(t, app, state))
+    root.child(findings_panel(t, app, state, &[]))
         .child(
             div()
                 .flex_none()
@@ -180,7 +175,14 @@ fn assistant_panel(t: &'static Tokens, app: &Model) -> AnyElement {
         .into_any_element()
 }
 
-fn findings_panel(t: &'static Tokens, app: &Model, state: &Entity<HubState>) -> AnyElement {
+/// `cited`: indices (na lista inteira) dos achados que a conversa citou; a Tarefa 30 passa o
+/// conjunto real, ate la a tela recebe vazio.
+fn findings_panel(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    cited: &[usize],
+) -> AnyElement {
     let findings = &app.analysis.findings;
     let mut card = Card::new(t)
         .flex()
@@ -210,7 +212,7 @@ fn findings_panel(t: &'static Tokens, app: &Model, state: &Entity<HubState>) -> 
         for g in groups {
             card = card.child(group_title(t, g.severity, g.items.len()));
             for (index, f) in g.items {
-                card = card.child(finding_row(t, app, state, index, f));
+                card = card.child(finding_row(t, app, state, index, f, cited.contains(&index)));
             }
         }
     }
@@ -272,12 +274,18 @@ fn header(t: &'static Tokens, app: &Model) -> Div {
 fn filter_bar(t: &'static Tokens, app: &Model, state: &Entity<HubState>) -> Div {
     let labels: Vec<SharedString> = FILTERS
         .iter()
-        .map(|f| {
-            SharedString::from(format!(
-                "{} {}",
-                f.label(),
-                filter_count(&app.analysis.findings, *f)
-            ))
+        .map(|f| SharedString::from(f.label()))
+        .collect();
+    // A contagem vai em peso 600 (`.n` do design) e a marca da gravidade antes do rotulo.
+    let counts: Vec<SharedString> = FILTERS
+        .iter()
+        .map(|f| SharedString::from(filter_count(&app.analysis.findings, *f).to_string()))
+        .collect();
+    let marks: Vec<Option<AnyElement>> = FILTERS
+        .iter()
+        .map(|f| match f {
+            FindingFilter::All => None,
+            FindingFilter::Only(s) => Some(severity_mark(t, *s, 14.0)),
         })
         .collect();
     let selected = FILTERS
@@ -288,6 +296,9 @@ fn filter_bar(t: &'static Tokens, app: &Model, state: &Entity<HubState>) -> Div 
     div().mt(px(10.0)).flex().child(
         Segmented::new("achados-filtro", labels, selected, t)
             .label("Filtrar achados")
+            .leading(marks)
+            .suffixes(counts)
+            .fit()
             .on_select(move |i, _, cx| {
                 let filter = FILTERS.get(i).copied().unwrap_or(FindingFilter::All);
                 dispatch_later(&state, Msg::SetFindingFilter(filter), cx);
@@ -350,33 +361,67 @@ fn finding_row(
     state: &Entity<HubState>,
     index: usize,
     f: &Finding,
+    cited: bool,
 ) -> Div {
-    let mut text = f.detail.clone();
-    if let Some(action) = &f.action {
-        text.push(' ');
-        text.push_str(action);
-    }
+    let title = div()
+        .text_size(px(15.0))
+        .font_weight(fonts::weight(600))
+        .child(SharedString::from(
+            analysis::mask(app, &f.title).into_owned(),
+        ));
+    let title_row = if cited {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_x(px(12.0))
+            .gap_y(px(6.0))
+            .child(title)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.0))
+                    .h(px(24.0))
+                    .px(px(10.0))
+                    .rounded_full()
+                    .bg(t.highlight)
+                    .text_color(t.on_highlight)
+                    .text_size(px(12.0))
+                    .font_weight(fonts::weight(600))
+                    .child(icon(Icon::Sparkle, px(12.0), t.on_highlight))
+                    .child("Citado na conversa"),
+            )
+    } else {
+        div().child(title)
+    };
     let mut body = div()
         .flex()
         .flex_col()
         .flex_1()
         .min_w_0()
-        .child(
-            div()
-                .text_size(px(15.0))
-                .font_weight(fonts::weight(600))
-                .child(SharedString::from(
-                    analysis::mask(app, &f.title).into_owned(),
-                )),
-        )
+        .child(title_row)
         .child(
             div()
                 .mt(px(4.0))
                 .text_size(px(13.0))
                 .line_height(px(19.5))
                 .text_color(t.muted)
-                .child(rich(t, analysis::mask(app, &text).into_owned())),
+                .child(rich(t, analysis::mask(app, &f.detail).into_owned())),
         );
+    // A acao e um segundo paragrafo, na cor do texto (no design nao e `muted`).
+    if let Some(action) = &f.action {
+        body = body.child(
+            div()
+                .mt(px(6.0))
+                .text_size(px(13.0))
+                .line_height(px(19.5))
+                .text_color(t.text)
+                .child(rich(t, analysis::mask(app, action).into_owned())),
+        );
+    }
     if let Some(c) = comparison(f) {
         body = body.child(comparison_bars(t, app, f.severity, &c));
     }
@@ -407,18 +452,33 @@ fn finding_row(
                 }),
             )),
     );
+    let mark = div()
+        .flex_none()
+        .mt(px(1.0))
+        .child(severity_mark(t, f.severity, 20.0));
+    if cited {
+        // Estado "Citado na conversa" (AnaliseConversa): fundo a900, anel de 1 px no accent a 45%
+        // e o chip da cor de destaque a direita do titulo.
+        return div()
+            .flex()
+            .gap(px(13.0))
+            .mx(px(-14.0))
+            .my(px(6.0))
+            .p(px(13.0))
+            .rounded(px(16.0))
+            .bg(t.accent_900)
+            .border_1()
+            .border_color(t.accent.opacity(0.45))
+            .child(mark)
+            .child(body);
+    }
     div()
         .flex()
         .gap(px(14.0))
         .py(px(16.0))
         .border_t_1()
         .border_color(t.divider)
-        .child(
-            div()
-                .flex_none()
-                .mt(px(1.0))
-                .child(severity_mark(t, f.severity, 20.0)),
-        )
+        .child(mark)
         .child(body)
 }
 
@@ -472,4 +532,178 @@ fn comparison_bars(t: &'static Tokens, app: &Model, severity: Severity, c: &Comp
         .max_w(px(600.0))
         .child(line("No mês", c.real, severity_color(t, severity), true))
         .child(line(c.reference_label, c.reference, t.muted, false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::advisor::{Figure, FindingKind};
+    use crate::hub::snapshot::Snapshot;
+    use crate::ui_model::app::Screen;
+    use crate::ui_model::app::tests::app_with;
+    use crate::ui_model::window::Size as WinSize;
+    use gpui::{Render, TestAppContext};
+
+    struct Probe {
+        state: Entity<HubState>,
+        dark: bool,
+        cited: Vec<usize>,
+    }
+
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let app = &self.state.read(cx).app;
+            let t = Tokens::of(self.dark);
+            let body = if self.cited.is_empty() {
+                render(t, app, &self.state)
+            } else {
+                findings_panel(t, app, &self.state, &self.cited)
+            };
+            div()
+                .w(px(1400.0))
+                .h(px(900.0))
+                .flex()
+                .flex_col()
+                .child(body)
+        }
+    }
+
+    fn finding(
+        severity: Severity,
+        kind: FindingKind,
+        action: Option<&str>,
+        figures: Vec<Figure>,
+    ) -> Finding {
+        Finding {
+            kind,
+            severity,
+            title: format!("Achado {severity:?}"),
+            detail: "Gasto de R$ 864,95 para uma meta de R$ 800,00.".into(),
+            action: action.map(Into::into),
+            figures,
+            impact_minor: 0,
+        }
+    }
+
+    fn all_kinds() -> Vec<Finding> {
+        vec![
+            finding(
+                Severity::Alert,
+                FindingKind::Budget,
+                Some("Revise a meta de R$ 800,00."),
+                vec![
+                    Figure::money("Meta", 80_000),
+                    Figure::money("Gasto", 86_495),
+                ],
+            ),
+            finding(
+                Severity::Attention,
+                FindingKind::Pace,
+                None,
+                vec![
+                    Figure::money("Real", 120_000),
+                    Figure::money("Normal", 100_000),
+                ],
+            ),
+            finding(Severity::GoodSign, FindingKind::Emergency, None, Vec::new()),
+        ]
+    }
+
+    fn mount(
+        findings: Vec<Finding>,
+        filter: FindingFilter,
+        hide: bool,
+        tab: AnalysisTab,
+        cited: Vec<usize>,
+        dark: bool,
+        width: f32,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx, _tx) = app_with(Snapshot::default(), dir.path().to_path_buf());
+        app.screen = Screen::Analysis;
+        app.window_size = WinSize::new(width, 900.0);
+        app.analysis.findings = findings;
+        app.finding_filter = filter;
+        app.hide_values = hide;
+        app.analysis_tab = tab;
+        let mut cx = TestAppContext::single();
+        let state = cx.new(|_| HubState::new(app));
+        let (_view, window) = cx.add_window_view(|_, _| Probe { state, dark, cited });
+        window.update(|w, cx| w.draw(cx).clear(cx));
+    }
+
+    #[test]
+    fn monta_a_analise_nos_dois_temas_larguras_e_estados() {
+        for dark in [true, false] {
+            // Lado a lado e estreita (abas Achados e Conversa).
+            for width in [1400.0, 1024.0, 760.0] {
+                for tab in [AnalysisTab::Findings, AnalysisTab::Chat] {
+                    mount(
+                        all_kinds(),
+                        FindingFilter::All,
+                        false,
+                        tab,
+                        Vec::new(),
+                        dark,
+                        width,
+                    );
+                }
+            }
+            // Lista vazia: "Nada a apontar".
+            mount(
+                Vec::new(),
+                FindingFilter::All,
+                false,
+                AnalysisTab::Findings,
+                Vec::new(),
+                dark,
+                1400.0,
+            );
+            // Filtro sem nenhum achado: "Nenhum achado neste filtro.".
+            mount(
+                vec![finding(
+                    Severity::Alert,
+                    FindingKind::Emergency,
+                    None,
+                    Vec::new(),
+                )],
+                FindingFilter::Only(Severity::GoodSign),
+                false,
+                AnalysisTab::Findings,
+                Vec::new(),
+                dark,
+                1400.0,
+            );
+            // Ocultar valores: frase, acao e barras mascaradas; cada filtro de gravidade.
+            for filter in FILTERS {
+                mount(
+                    all_kinds(),
+                    filter,
+                    true,
+                    AnalysisTab::Findings,
+                    Vec::new(),
+                    dark,
+                    1400.0,
+                );
+            }
+            // Achado citado na conversa.
+            mount(
+                all_kinds(),
+                FindingFilter::All,
+                false,
+                AnalysisTab::Findings,
+                vec![0, 2],
+                dark,
+                1400.0,
+            );
+        }
+    }
+
+    #[test]
+    fn achados_de_cada_gravidade_trazem_comparacao_quando_o_tipo_pede() {
+        let list = all_kinds();
+        assert!(comparison(&list[0]).is_some());
+        assert!(comparison(&list[1]).is_some());
+        assert!(comparison(&list[2]).is_none());
+    }
 }

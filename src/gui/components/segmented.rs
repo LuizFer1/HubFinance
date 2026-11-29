@@ -5,8 +5,8 @@
 //! ou `surface` com `card_ring` quando o controle fica solto na tela (spec §4.3).
 
 use gpui::{
-    App, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, RenderOnce, Role, SharedString,
-    Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, RenderOnce, Role,
+    SharedString, Window, div, prelude::*, px,
 };
 
 use super::focus;
@@ -71,6 +71,9 @@ pub struct Segmented {
     width: Option<f32>,
     item_height: f32,
     icons: Vec<Icon>,
+    leading: Vec<Option<AnyElement>>,
+    suffixes: Vec<SharedString>,
+    fit: bool,
     focus: Vec<FocusHandle>,
     preview: Option<(usize, Preview)>,
     on_select: Option<Select>,
@@ -93,6 +96,9 @@ impl Segmented {
             width: None,
             item_height: 36.0,
             icons: Vec::new(),
+            leading: Vec::new(),
+            suffixes: Vec::new(),
+            fit: false,
             focus: Vec::new(),
             preview: None,
             on_select: None,
@@ -128,6 +134,26 @@ impl Segmented {
         self
     }
 
+    /// Um elemento por item, na ordem, antes do rotulo (marca colorida da gravidade no filtro da
+    /// Analise); `None` deixa o item so com texto. Existe alem de `icons` porque o icone e
+    /// monocromo (`fg` do estado) e a marca precisa da cor propria.
+    pub fn leading(mut self, leading: Vec<Option<AnyElement>>) -> Segmented {
+        self.leading = leading;
+        self
+    }
+
+    /// Um texto por item, depois do rotulo e em peso 600 (a contagem do filtro, `.n` do design).
+    pub fn suffixes(mut self, suffixes: Vec<SharedString>) -> Segmented {
+        self.suffixes = suffixes;
+        self
+    }
+
+    /// Cada item com a largura do proprio conteudo, em vez de dividir a pilula em partes iguais.
+    pub fn fit(mut self) -> Segmented {
+        self.fit = true;
+        self
+    }
+
     /// Um handle por item, na ordem; sem eles so o mouse seleciona.
     pub fn focus_handles(mut self, handles: Vec<FocusHandle>) -> Segmented {
         self.focus = handles;
@@ -147,7 +173,7 @@ impl Segmented {
 }
 
 impl RenderOnce for Segmented {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let t = self.tokens;
         let gap_color = match self.surface {
             Surface::Inset => t.surface_2,
@@ -169,6 +195,7 @@ impl RenderOnce for Segmented {
             .bg(container_bg)
             .when_some(ring_shadows, |d, s| d.shadow(s))
             .when_some(self.width, |d, w| d.w(px(w)));
+        let mut leading = std::mem::take(&mut self.leading);
         for (i, label) in self.items.into_iter().enumerate() {
             let active = i == self.selected;
             let forced = self.preview.filter(|(n, _)| *n == i).map(|(_, p)| p);
@@ -177,6 +204,9 @@ impl RenderOnce for Segmented {
             let select = self.on_select.clone();
             let handle = self.focus.get(i).cloned();
             let glyph = self.icons.get(i).copied();
+            let mark = leading.get_mut(i).and_then(Option::take);
+            let suffix = self.suffixes.get(i).cloned();
+            let fit = self.fit;
             let item_height = self.item_height;
             let ring = focus::style(t, gap_color);
             row = row.child(
@@ -186,7 +216,7 @@ impl RenderOnce for Segmented {
                     .aria_label(label.clone())
                     .aria_toggled(active.into())
                     .flex()
-                    .flex_1()
+                    .when(!fit, |d| d.flex_1())
                     .items_center()
                     .justify_center()
                     .gap(px(6.0))
@@ -211,7 +241,11 @@ impl RenderOnce for Segmented {
                         d.on_click(move |_: &ClickEvent, window, cx| f(i, window, cx))
                     })
                     .when_some(glyph, |d, g| d.child(icon(g, px(15.0), rest.fg)))
-                    .child(label),
+                    .when_some(mark, |d, m| d.gap(px(8.0)).child(m))
+                    .child(label)
+                    .when_some(suffix, |d, n| {
+                        d.child(div().font_weight(fonts::weight(600)).child(n))
+                    }),
             );
         }
         row

@@ -6327,4 +6327,78 @@ pub(crate) mod tests {
         assert_eq!(app.theme, ThemeMode::System);
         assert!(!app.system_dark);
     }
+
+    // ---- Analise: perguntar sobre um achado e filtro ----
+
+    fn finding_for_test(title: &str) -> crate::advisor::Finding {
+        crate::advisor::Finding {
+            kind: crate::advisor::FindingKind::Pace,
+            severity: crate::advisor::Severity::Alert,
+            title: title.into(),
+            detail: String::new(),
+            action: None,
+            figures: Vec::new(),
+            impact_minor: 0,
+        }
+    }
+
+    #[test]
+    fn perguntar_sobre_achado_com_assistente_local_pede_conversa_e_deixa_a_pergunta_pronta() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut rx) = assistant_app(dir.path(), local_settings(Some("m")));
+        app.analysis.findings = vec![finding_for_test("Primeiro"), finding_for_test("Segundo")];
+        app.analysis_tab = AnalysisTab::Findings;
+        let _ = update(&mut app, Msg::AskAboutFinding(1));
+        let sent = drain(&mut rx);
+        assert!(
+            sent.iter().any(|c| matches!(
+                c,
+                Command::Assistant(AssistantCommand::NewConversation { .. })
+            )),
+            "a conversa nova e pedida: {sent:?}"
+        );
+        assert_eq!(
+            app.chat_input,
+            analysis::ask_question(&app.analysis.findings[1])
+        );
+        assert_eq!(app.analysis_tab, AnalysisTab::Chat);
+        assert!(app.assistant_setup.is_none());
+    }
+
+    #[test]
+    fn perguntar_sobre_achado_com_assistente_desligado_abre_a_configuracao() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut rx) = assistant_app(dir.path(), Settings::default());
+        app.analysis.findings = vec![finding_for_test("Primeiro")];
+        let _ = update(&mut app, Msg::AskAboutFinding(0));
+        assert!(app.assistant_setup.is_some());
+        assert!(app.chat_input.is_empty());
+        assert!(drain(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn perguntar_sobre_indice_fora_da_lista_nao_muda_nada() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut rx) = assistant_app(dir.path(), local_settings(Some("m")));
+        app.analysis.findings = vec![finding_for_test("Primeiro")];
+        app.analysis_tab = AnalysisTab::Findings;
+        let effects = update(&mut app, Msg::AskAboutFinding(5));
+        assert!(effects.is_empty());
+        assert!(drain(&mut rx).is_empty());
+        assert!(app.chat_input.is_empty());
+        assert_eq!(app.analysis_tab, AnalysisTab::Findings);
+        assert!(app.assistant_setup.is_none());
+    }
+
+    #[test]
+    fn filtro_de_achados_sobrevive_ao_rebuild_e_a_hora_do_calculo_fica_marcada() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx, _tx) = app_with_fixtures(dir.path());
+        let only = analysis::FindingFilter::Only(crate::advisor::Severity::Attention);
+        let _ = update(&mut app, Msg::SetFindingFilter(only));
+        app.analysis_at = None;
+        app.rebuild();
+        assert_eq!(app.finding_filter, only);
+        assert!(app.analysis_at.is_some());
+    }
 }

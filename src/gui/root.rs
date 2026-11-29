@@ -184,7 +184,7 @@ impl HubWindow {
             window,
             cx,
             move |on, _, cx| {
-                dispatch_later(&hover_state, Msg::ToastHover(on), cx);
+                dispatch_later(&hover_state, Msg::ToastFocus(on), cx);
             },
         );
         HubWindow {

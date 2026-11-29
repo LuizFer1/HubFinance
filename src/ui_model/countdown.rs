@@ -24,7 +24,7 @@ impl Countdown {
         }
     }
 
-    #[allow(dead_code)] // so os testes leem; o toast pausa por `ToastHover`, nao pergunta
+    /// A raiz pergunta para nao pedir quadros com a barra parada.
     pub fn paused(&self) -> bool {
         self.running_since.is_none()
     }

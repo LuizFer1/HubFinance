@@ -61,10 +61,24 @@ pub struct PendingRemoval {
     pub toast: String,
     /// Prazo do "Desfazer"; pausa enquanto o mouse ou o foco estao no toast (`Msg::ToastHover`).
     pub countdown: Countdown,
+    /// Mouse em cima do toast. Guardado por fonte: com um so interruptor, o mouse que sai
+    /// religaria o prazo com o foco de teclado ainda dentro (e o inverso).
+    pub hovered: bool,
+    /// Foco de teclado dentro do toast; o prazo so volta quando mouse e foco estao fora.
+    pub focused: bool,
     pub action: PendingAction,
 }
 
 impl PendingRemoval {
+    /// Pausa com mouse OU foco; retoma so quando os dois saem.
+    fn sync_pause(&mut self, now: Instant) {
+        if self.hovered || self.focused {
+            self.countdown.pause(now);
+        } else {
+            self.countdown.resume(now);
+        }
+    }
+
     /// O aparelho que esta saindo (some da lista na hora); `None` para conversa. Pelo tipo da
     /// acao, e nao so pelo id: um id de conversa nunca pode esconder um aparelho.
     pub fn device_id(&self) -> Option<&str> {
@@ -442,9 +456,10 @@ pub enum Msg {
     RemoveContinue,
     /// "Voltar" de Revisar e de Dados (aparelho ja removido nao tem passo anterior).
     RemoveBack,
-    /// Mouse ou foco entrou (`true`) ou saiu (`false`) do toast do "Desfazer": pausa e retoma o
-    /// prazo.
+    /// Mouse entrou (`true`) ou saiu (`false`) do toast do "Desfazer".
     ToastHover(bool),
+    /// Foco de teclado entrou ou saiu do toast; pausa junto com o mouse (`ToastHover`).
+    ToastFocus(bool),
     CancelRemove,
     /// X do toast: dispensa o aviso. No "Desfazer" isso encerra o prazo (a remocao sai agora):
     /// fechar o toast e dar o assunto por resolvido.
@@ -1715,12 +1730,15 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
         }
         Msg::ToastHover(hovering) => {
             if let Some(pending) = app.pending_removal.as_mut() {
-                let now = Instant::now();
-                if hovering {
-                    pending.countdown.pause(now);
-                } else {
-                    pending.countdown.resume(now);
-                }
+                pending.hovered = hovering;
+                pending.sync_pause(Instant::now());
+            }
+            vec![]
+        }
+        Msg::ToastFocus(focused) => {
+            if let Some(pending) = app.pending_removal.as_mut() {
+                pending.focused = focused;
+                pending.sync_pause(Instant::now());
             }
             vec![]
         }
@@ -1790,6 +1808,8 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
                 target_id: dialog.device_id,
                 toast,
                 countdown: Countdown::new(UNDO_FOR, Instant::now()),
+                hovered: false,
+                focused: false,
                 action,
             });
             vec![]
@@ -1911,6 +1931,8 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
                 target_id: id,
                 toast: "Conversa apagada".to_string(),
                 countdown: Countdown::new(UNDO_FOR, Instant::now()),
+                hovered: false,
+                focused: false,
                 action: PendingAction::DeleteConversation,
             });
             vec![]
@@ -2859,6 +2881,24 @@ pub(crate) mod tests {
         let _ = update(&mut app, Msg::UndoRemove);
         let _ = update(&mut app, Msg::ToastHover(true));
         assert_eq!(app.pending_removal, None);
+    }
+
+    #[test]
+    fn prazo_so_volta_quando_mouse_e_foco_saem() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx, _tx) = app_with_two_people(dir.path());
+        let _ = update(&mut app, Msg::AskRemove("D1".into()));
+        let _ = update(&mut app, Msg::ConfirmRemove);
+        let paused = |app: &App| app.pending_removal.as_ref().unwrap().countdown.paused();
+        let _ = update(&mut app, Msg::ToastHover(true));
+        let _ = update(&mut app, Msg::ToastFocus(true));
+        let _ = update(&mut app, Msg::ToastHover(false));
+        assert!(paused(&app), "o foco ainda esta dentro");
+        let _ = update(&mut app, Msg::ToastHover(true));
+        let _ = update(&mut app, Msg::ToastFocus(false));
+        assert!(paused(&app), "o mouse ainda esta em cima");
+        let _ = update(&mut app, Msg::ToastHover(false));
+        assert!(!paused(&app));
     }
 
     #[test]

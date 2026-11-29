@@ -143,6 +143,16 @@ fn section(t: &'static Tokens, glyph: Icon, title: &str, rows: Vec<AnyElement>) 
         .child(div().flex().flex_col().mt(px(6.0)).children(rows))
 }
 
+/// Marca um elemento para o teste de medida; fora de teste nao faz nada.
+#[cfg(test)]
+fn mark<E: InteractiveElement>(e: E, name: &'static str) -> E {
+    e.debug_selector(|| name.to_string())
+}
+#[cfg(not(test))]
+fn mark<E>(e: E, _: &'static str) -> E {
+    e
+}
+
 fn muted_text(t: &Tokens, text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(13.0))
@@ -394,15 +404,29 @@ fn assistant(
 ) -> Card {
     let settings = &app.snapshot.assistant.settings;
     let (head, model, tail) = assistant_parts(settings);
+    // `div()` nasce em `Display::Block` no GPUI: sem `flex` cada pedaco iria para uma linha.
+    // Cada pedaco e um item; o que nao cabe quebra inteiro para a linha de baixo.
     let summary = {
-        let mut d = muted_text(t, head);
+        let mut d = div()
+            .flex()
+            .flex_wrap()
+            .items_baseline()
+            .text_size(px(13.0))
+            .line_height(relative(1.5))
+            .text_color(t.muted)
+            .mt(px(3.0))
+            .child(mark(
+                div().child(SharedString::from(head)),
+                "ajustes-prov-nome",
+            ));
         if let Some(m) = model {
-            d = d.child(SharedString::from(" · ")).child(
+            d = d.child(SharedString::from(" · ")).child(mark(
                 div()
                     .text_size(px(12.0))
                     .font_family(TEXT_MONO)
                     .child(SharedString::from(m)),
-            );
+                "ajustes-prov-modelo",
+            ));
         }
         if !tail.is_empty() {
             d = d.child(SharedString::from(tail));
@@ -810,6 +834,31 @@ mod tests {
         let (mut app, _rx, _tx) = app_with(snap, dir.to_path_buf());
         app.screen = Screen::Settings;
         app
+    }
+
+    #[test]
+    fn provedor_e_modelo_ficam_na_mesma_linha() {
+        use crate::assistant::settings::ProviderChoice;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = base(dir.path(), 0);
+        app.snapshot.assistant.settings.provider = ProviderChoice::Cloud;
+        app.snapshot.assistant.settings.cloud.enabled = true;
+        app.snapshot.assistant.settings.cloud.model = "deepseek/deepseek-chat".into();
+        app.window_size = WinSize::new(1440.0, 900.0);
+        let mut cx = TestAppContext::single();
+        let state = cx.new(|_| HubState::new(app));
+        let (_view, window) = cx.add_window_view(|_, cx| Probe {
+            state,
+            focus: SettingsFocus::new(cx),
+            dark: true,
+        });
+        window.update(|w, cx| w.draw(cx).clear(cx));
+        let nome = window.debug_bounds("ajustes-prov-nome").expect("provedor");
+        let modelo = window.debug_bounds("ajustes-prov-modelo").expect("modelo");
+        // Mesma linha: as caixas se sobrepoem na vertical e o modelo vem a direita.
+        assert!(modelo.origin.y < nome.origin.y + nome.size.height);
+        assert!(nome.origin.y < modelo.origin.y + modelo.size.height);
+        assert!(modelo.origin.x > nome.origin.x);
     }
 
     #[test]

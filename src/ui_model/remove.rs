@@ -219,10 +219,22 @@ pub fn erase_lines(d: &DeviceData) -> (Vec<Line>, usize) {
 /// movimentos").
 pub fn erase_summary(d: &DeviceData) -> String {
     let (lines, _) = erase_lines(d);
+    // Movimentos e reajustes entram no total do titulo ("Apagar N itens"); sem eles o detalhe
+    // somaria menos que o numero. Uma reserva mantida (count 0) ainda apaga os movimentos do
+    // aparelho, entao a linha so com nota segue contando.
+    let extra = |label: &str| -> Option<String> {
+        match label {
+            "Reserva" => (d.reserve_movements > 0)
+                .then(|| plural(d.reserve_movements, "movimento", "movimentos")),
+            "Recorrências" => {
+                (d.adjustments > 0).then(|| plural(d.adjustments, "reajuste", "reajustes"))
+            }
+            _ => None,
+        }
+    };
     let mut parts: Vec<String> = lines
         .iter()
-        .filter(|l| l.count > 0)
-        .map(|l| {
+        .filter_map(|l| {
             let (one, many) = match l.label {
                 "Lançamentos" => ("lançamento", "lançamentos"),
                 "Recorrências" => ("recorrência", "recorrências"),
@@ -231,7 +243,12 @@ pub fn erase_summary(d: &DeviceData) -> String {
                 "Transferências" => ("transferência", "transferências"),
                 _ => ("item", "itens"),
             };
-            plural(l.count, one, many)
+            let base = (l.count > 0).then(|| plural(l.count, one, many));
+            match (base, extra(l.label)) {
+                (Some(b), Some(e)) => Some(format!("{b} e {e}")),
+                (Some(b), None) => Some(b),
+                (None, e) => e,
+            }
         })
         .collect();
     match parts.len() {
@@ -430,6 +447,32 @@ mod tests {
             ..DeviceData::default()
         };
         assert_eq!(erase_summary(&so), "1 meta");
+    }
+
+    #[test]
+    fn resumo_fecha_com_o_total_com_movimentos_e_reajustes() {
+        let d = DeviceData {
+            transactions: 4_688,
+            internal_transfers: 3,
+            reserves: 0,
+            reserve_movements: 5,
+            reserves_kept: 1,
+            recurrences: 2,
+            adjustments: 1,
+            ..DeviceData::default()
+        };
+        let s = erase_summary(&d);
+        assert_eq!(
+            s,
+            "4.685 lançamentos, 2 recorrências e 1 reajuste, 5 movimentos e 3 transferências"
+        );
+        assert_eq!(4_685 + 2 + 1 + 5 + 3, d.total_items(AreaSet::all()));
+        let com_reserva = DeviceData {
+            reserves: 1,
+            reserve_movements: 2,
+            ..DeviceData::default()
+        };
+        assert_eq!(erase_summary(&com_reserva), "1 reserva e 2 movimentos");
     }
 
     #[test]

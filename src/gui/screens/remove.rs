@@ -46,6 +46,8 @@ pub struct RemoveFocus {
     pub toast: ToastFocus,
     pub later: FocusHandle,
     pub decide: FocusHandle,
+    /// Último passo para o qual o foco foi levado; `None` com o diálogo fechado.
+    pub last_step: std::cell::Cell<Option<RemoveStep>>,
 }
 
 impl RemoveFocus {
@@ -61,11 +63,62 @@ impl RemoveFocus {
             toast: ToastFocus::new(cx),
             later: cx.focus_handle().tab_stop(true),
             decide: cx.focus_handle().tab_stop(true),
+            last_step: std::cell::Cell::new(None),
         }
     }
 }
 
 // ---- decisões puras ----
+
+/// Para onde o foco vai ao entrar num passo. O botão principal fica no mesmo lugar nos três
+/// passos e usa o mesmo handle: sem mover o foco, Enter repetido em "Continuar" confirmaria a
+/// remoção no passo seguinte sem que o dono visse o resumo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusTarget {
+    Dialog,
+    Keep,
+    Erase,
+}
+
+pub fn focus_on_enter(step: RemoveStep, choice: RemoveChoice) -> FocusTarget {
+    match (step, choice) {
+        (RemoveStep::Data, RemoveChoice::Keep) => FocusTarget::Keep,
+        (RemoveStep::Data, RemoveChoice::EraseAll) => FocusTarget::Erase,
+        _ => FocusTarget::Dialog,
+    }
+}
+
+impl RemoveFocus {
+    /// Leva o foco ao passo recém-aberto (ou ao diálogo recém-aberto) e esquece o passo quando
+    /// o diálogo fecha. Só age na troca de passo: trocar a escolha não rouba o foco.
+    pub fn sync(
+        &self,
+        dialog: Option<(RemoveStep, RemoveChoice)>,
+        window: &mut gpui::Window,
+        cx: &mut App,
+    ) {
+        let Some((step, choice)) = dialog else {
+            self.last_step.set(None);
+            return;
+        };
+        let changed = self.last_step.get() != Some(step);
+        if !changed && self.dialog.contains_focused(window, cx) {
+            return;
+        }
+        if changed {
+            let handle = match focus_on_enter(step, choice) {
+                FocusTarget::Dialog => &self.dialog,
+                FocusTarget::Keep => &self.keep,
+                FocusTarget::Erase => &self.erase,
+            };
+            window.focus(handle, cx);
+            self.last_step.set(Some(step));
+        } else {
+            // Foco fora do diálogo (clique atrás): o teclado volta para ele.
+            window.focus(&self.dialog, cx);
+        }
+    }
+}
 
 /// Índice do passo no `Stepper`.
 pub fn step_index(step: RemoveStep) -> usize {
@@ -621,6 +674,24 @@ pub fn orphan_banner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foco_ao_entrar_no_passo_nunca_cai_no_botao_principal() {
+        use RemoveChoice::{EraseAll, Keep};
+        assert_eq!(
+            focus_on_enter(RemoveStep::Confirm, Keep),
+            FocusTarget::Dialog
+        );
+        assert_eq!(focus_on_enter(RemoveStep::Data, Keep), FocusTarget::Keep);
+        assert_eq!(
+            focus_on_enter(RemoveStep::Data, EraseAll),
+            FocusTarget::Erase
+        );
+        assert_eq!(
+            focus_on_enter(RemoveStep::Review, EraseAll),
+            FocusTarget::Dialog
+        );
+    }
 
     #[test]
     fn indice_do_passo_segue_o_stepper() {

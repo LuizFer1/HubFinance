@@ -4,9 +4,12 @@
 
 // As contagens usam o "4.688" do resto da UI: numero grande sem separador e dificil de ler justo
 // no dialogo em que a pessoa decide o que apagar.
-use super::app::is_feminine;
+use time::UtcOffset;
+
+use super::app::{App, is_feminine};
 use super::shell::{plural, thousands};
 use crate::dashboard::people::Person;
+use crate::hub::snapshot::DeviceView;
 use crate::store::erase::{Area, AreaSet, DeviceData};
 
 pub fn area_title(area: Area) -> &'static str {
@@ -145,9 +148,9 @@ pub fn toast_text(base: &str, d: &DeviceData, selected: AreaSet) -> String {
     }
     let n = d.total_items(selected);
     let verb = if n == 1 {
-        "item será apagado"
+        "item apagado"
     } else {
-        "itens serão apagados"
+        "itens apagados"
     };
     format!("{base} · {} {verb}", thousands(n))
 }
@@ -155,7 +158,6 @@ pub fn toast_text(base: &str, d: &DeviceData, selected: AreaSet) -> String {
 /// Uma linha da lista do passo "Dados" ("Lançamentos 37"). `note` e o apoio que a contagem nao
 /// diz sozinha ("e 14 movimentos").
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // usado na Tarefa 27
 pub struct Line {
     pub label: &'static str,
     pub count: usize,
@@ -165,7 +167,6 @@ pub struct Line {
 /// As linhas do design e o total. O total e a soma de **tudo** o que a escrita apaga (metas,
 /// lancamentos, reservas e seus movimentos, series e seus reajustes): contar so as cinco linhas
 /// mostradas faria o numero do botao divergir do que some de fato.
-#[allow(dead_code)] // usado na Tarefa 27
 pub fn erase_lines(d: &DeviceData) -> (Vec<Line>, usize) {
     let mut reserves_note = Vec::new();
     if d.reserve_movements > 0 {
@@ -215,7 +216,6 @@ pub fn erase_lines(d: &DeviceData) -> (Vec<Line>, usize) {
 /// Passo "Dados", "Manter tudo": sem periodo ("agosto a outubro"), que exigiria campo novo em
 /// `store/erase.rs` (spec 6.8, presuncao 10b). Artigo e pronome concordam com o genero de
 /// `is_feminine` (o mesmo do toast): "Os 44 itens do Lucas ... com o nome dele".
-#[allow(dead_code)] // usado na Tarefa 27
 pub fn keep_text(person: &Person, d: &DeviceData) -> String {
     let n = d.total_items(AreaSet::all());
     let name = &person.display_name;
@@ -235,7 +235,6 @@ pub fn keep_text(person: &Person, d: &DeviceData) -> String {
 }
 
 /// Passo "Dados", "Apagar tudo": cabecalho da lista.
-#[allow(dead_code)] // usado na Tarefa 27
 pub fn erase_heading(person: &Person) -> String {
     let o = if is_feminine(person) { "a" } else { "o" };
     format!(
@@ -245,12 +244,106 @@ pub fn erase_heading(person: &Person) -> String {
 }
 
 /// Aviso do passo "Revisar".
-#[allow(dead_code)] // usado na Tarefa 27
 pub fn review_warning(person: &Person) -> String {
     let ele = if is_feminine(person) { "dela" } else { "dele" };
     format!(
         "Os totais dos meses com dados {ele} vão mudar. Você pode desfazer por 10 segundos depois de confirmar."
     )
+}
+
+/// Quem o dialogo trata: a pessoa da lista (aparelho ativo) ou, para um aparelho ja removido
+/// (que `people` nao lista), o proprio aparelho como se fosse a pessoa, sempre sem perfil.
+pub struct Subject<'a> {
+    pub person: Person,
+    pub device: &'a DeviceView,
+}
+
+pub fn subject<'a>(app: &'a App, device_id: &str) -> Option<Subject<'a>> {
+    let device = app.device(device_id)?;
+    let person = app
+        .people
+        .iter()
+        .find(|p| p.device_id == device_id)
+        .cloned()
+        .unwrap_or_else(|| Person {
+            device_id: device.device_id.clone(),
+            display_name: device.name.clone(),
+            color: None,
+            color_name: None,
+            avatar_uri: None,
+            device_name: device.name.clone(),
+            paired_at: device.paired_at.clone(),
+            last_seen_at: device.last_seen_at.clone(),
+            user_known: false,
+        });
+    Some(Subject { person, device })
+}
+
+/// "do" / "da": o artigo que concorda com o nome, o mesmo criterio do toast.
+fn de(person: &Person) -> &'static str {
+    if is_feminine(person) { "da" } else { "do" }
+}
+
+/// Titulo de cada passo.
+pub fn step_title(step: super::app::RemoveStep, person: &Person) -> String {
+    use super::app::RemoveStep;
+    match step {
+        RemoveStep::Confirm => format!("Remover {} do hub?", person.display_name),
+        RemoveStep::Data => format!(
+            "O que fazer com os dados {} {}?",
+            de(person),
+            person.display_name
+        ),
+        RemoveStep::Review => "Revise antes de confirmar".to_string(),
+    }
+}
+
+/// Paragrafo do passo "Confirmar".
+pub fn confirm_intro(person: &Person) -> String {
+    let ele = if is_feminine(person) { "dela" } else { "dele" };
+    format!(
+        "O celular {} {} deixa de sincronizar com este hub na hora. Para voltar, ele precisa \
+         parear de novo pela tela Conexão. No próximo passo você escolhe o que acontece com os \
+         dados {ele}.",
+        de(person),
+        person.display_name
+    )
+}
+
+/// "14 ago 2026": so a data de quando o aparelho foi pareado, no fuso local.
+pub fn paired_date(rfc3339: &str, offset: UtcOffset) -> Option<String> {
+    let t = super::time::parse(rfc3339)?.to_offset(offset);
+    let month = crate::dashboard::periods::month_short(&format!(
+        "{:04}-{:02}",
+        t.year(),
+        u8::from(t.month())
+    ));
+    Some(format!("{} {month} {}", t.day(), t.year()))
+}
+
+/// Linha do passo "Confirmar" antes do "sync ...": "Galaxy A54 · pareado em 14 ago 2026".
+pub fn paired_line(person: &Person, offset: UtcOffset) -> String {
+    match paired_date(&person.paired_at, offset) {
+        Some(date) => format!("{} · pareado em {date}", person.device_name),
+        None => person.device_name.clone(),
+    }
+}
+
+/// O toast "Lucas foi removido do hub · 44 itens apagados" vira titulo e detalhe.
+pub fn split_toast(text: &str) -> (&str, Option<&str>) {
+    match text.split_once(" · ") {
+        Some((title, detail)) => (title, Some(detail)),
+        None => (text, None),
+    }
+}
+
+/// Aviso de aparelhos removidos que ainda tem dados.
+pub fn orphan_message(n: usize) -> String {
+    if n == 1 {
+        "1 aparelho removido ainda tem dados no hub".to_string()
+    } else {
+        format!("{n} aparelhos removidos ainda têm dados no hub")
+    }
 }
 
 #[cfg(test)]
@@ -270,6 +363,80 @@ mod tests {
             adjustments_other: 1,
             generated: 5,
         }
+    }
+
+    fn pessoa(name: &str, known: bool) -> Person {
+        Person {
+            device_id: "d".into(),
+            display_name: name.into(),
+            color: None,
+            color_name: None,
+            avatar_uri: None,
+            device_name: "Galaxy A54".into(),
+            paired_at: "2026-08-14T12:00:00Z".into(),
+            last_seen_at: None,
+            user_known: known,
+        }
+    }
+
+    #[test]
+    fn titulos_e_textos_do_dialogo_concordam_com_o_genero() {
+        use crate::ui_model::app::RemoveStep;
+        let lucas = pessoa("Lucas", true);
+        let ana = pessoa("Ana", true);
+        assert_eq!(
+            step_title(RemoveStep::Confirm, &lucas),
+            "Remover Lucas do hub?"
+        );
+        assert_eq!(
+            step_title(RemoveStep::Data, &lucas),
+            "O que fazer com os dados do Lucas?"
+        );
+        assert_eq!(
+            step_title(RemoveStep::Data, &ana),
+            "O que fazer com os dados da Ana?"
+        );
+        assert_eq!(
+            step_title(RemoveStep::Review, &ana),
+            "Revise antes de confirmar"
+        );
+        assert!(confirm_intro(&lucas).starts_with("O celular do Lucas deixa de sincronizar"));
+        assert!(confirm_intro(&ana).ends_with("os dados dela."));
+    }
+
+    #[test]
+    fn data_do_pareamento_no_fuso_local() {
+        assert_eq!(
+            paired_line(&pessoa("Lucas", true), UtcOffset::UTC),
+            "Galaxy A54 · pareado em 14 ago 2026"
+        );
+        let mut p = pessoa("Lucas", true);
+        p.paired_at = "lixo".into();
+        assert_eq!(paired_line(&p, UtcOffset::UTC), "Galaxy A54");
+    }
+
+    #[test]
+    fn toast_se_divide_em_titulo_e_detalhe() {
+        assert_eq!(
+            split_toast("Lucas foi removido do hub · 44 itens apagados"),
+            ("Lucas foi removido do hub", Some("44 itens apagados"))
+        );
+        assert_eq!(
+            split_toast("Lucas foi removido do hub"),
+            ("Lucas foi removido do hub", None)
+        );
+    }
+
+    #[test]
+    fn aviso_de_orfaos_no_singular_e_no_plural() {
+        assert_eq!(
+            orphan_message(1),
+            "1 aparelho removido ainda tem dados no hub"
+        );
+        assert_eq!(
+            orphan_message(3),
+            "3 aparelhos removidos ainda têm dados no hub"
+        );
     }
 
     #[test]
@@ -314,7 +481,7 @@ mod tests {
         let mut only = AreaSet::default();
         only.insert(Area::Transactions);
         assert!(confirm_label(&d, only, true).contains("4.688 itens"));
-        assert!(toast_text("Dados de Pixel", &d, only).ends_with("4.688 itens serão apagados"));
+        assert!(toast_text("Dados de Pixel", &d, only).ends_with("4.688 itens apagados"));
     }
 
     #[test]
@@ -364,7 +531,7 @@ mod tests {
         );
         assert_eq!(
             toast_text("Ana foi removida do hub", &d, AreaSet::all()),
-            "Ana foi removida do hub · 150 itens serão apagados"
+            "Ana foi removida do hub · 150 itens apagados"
         );
     }
 

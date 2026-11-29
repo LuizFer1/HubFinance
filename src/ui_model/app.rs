@@ -444,9 +444,11 @@ pub enum Msg {
     RemoveBack,
     /// Mouse ou foco entrou (`true`) ou saiu (`false`) do toast do "Desfazer": pausa e retoma o
     /// prazo.
-    #[allow(dead_code)] // usado na Tarefa 27 (o toast da tela GPUI)
     ToastHover(bool),
     CancelRemove,
+    /// X do toast: dispensa o aviso. No "Desfazer" isso encerra o prazo (a remocao sai agora):
+    /// fechar o toast e dar o assunto por resolvido.
+    DismissToast,
     ConfirmRemove,
     UndoRemove,
     /// "Decidir" do aviso: abre o modal do primeiro aparelho removido com dados.
@@ -1726,6 +1728,14 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             app.confirm_remove = None;
             vec![]
         }
+        Msg::DismissToast => {
+            if app.pending_removal.is_some() {
+                app.commit_pending();
+            } else {
+                app.notice = None;
+            }
+            vec![]
+        }
         Msg::ShowEnvelope => {
             app.envelope_preview = Some(app.current_envelope());
             vec![]
@@ -2796,6 +2806,18 @@ pub(crate) mod tests {
         app.pending_removal.as_mut().unwrap().countdown =
             Countdown::new(Duration::ZERO, Instant::now());
         let _ = update(&mut app, Msg::Tick);
+        assert_eq!(revoked(&mut rx), vec!["D1".to_string()]);
+        assert_eq!(app.pending_removal, None);
+    }
+
+    #[test]
+    fn fechar_o_toast_do_desfazer_envia_a_remocao_agora() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut rx, _tx) = app_with_two_people(dir.path());
+        let _ = update(&mut app, Msg::AskRemove("D1".into()));
+        let _ = update(&mut app, Msg::ConfirmRemove);
+        assert!(drain(&mut rx).is_empty(), "nada sai antes do X");
+        let _ = update(&mut app, Msg::DismissToast);
         assert_eq!(revoked(&mut rx), vec!["D1".to_string()]);
         assert_eq!(app.pending_removal, None);
     }
@@ -5397,7 +5419,7 @@ pub(crate) mod tests {
                 .as_ref()
                 .unwrap()
                 .toast
-                .ends_with("122 itens serão apagados")
+                .ends_with("122 itens apagados")
         );
         assert!(drain(&mut rx).is_empty(), "nada sai antes do prazo");
         app.pending_removal.as_mut().unwrap().countdown =

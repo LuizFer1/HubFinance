@@ -42,7 +42,6 @@ pub fn interactive(entering: Option<bool>) -> bool {
 
 /// Avisa `f(true)` quando o foco entra no toast e `f(false)` quando sai. As `Subscription`
 /// precisam ficar vivas com o toast: soltas, o foco deixaria de pausar o prazo sem erro nenhum.
-#[allow(dead_code)] // usado na Tarefa 27
 pub fn watch_focus(
     handle: &FocusHandle,
     window: &mut Window,
@@ -146,13 +145,11 @@ impl Toast {
     }
 
     /// Mouse entrou (`true`) ou saiu (`false`). A tela (Tarefa 27) liga a `Msg::ToastHover`.
-    #[allow(dead_code)] // usado na Tarefa 27
     pub fn on_pause(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Toast {
         self.on_pause = Some(Rc::new(f));
         self
     }
 
-    #[allow(dead_code)] // usado na Tarefa 27
     pub fn reduce_motion(mut self, reduce: bool) -> Toast {
         self.reduce_motion = reduce;
         self
@@ -164,7 +161,6 @@ impl Toast {
         self
     }
 
-    #[allow(dead_code)] // usado na Tarefa 27
     pub fn entering(mut self, rising: bool) -> Toast {
         self.entering = Some(rising);
         self

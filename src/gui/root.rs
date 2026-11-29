@@ -152,6 +152,9 @@ pub struct HubWindow {
     tx_focus: super::screens::transactions::TransactionsFocus,
     res_focus: super::screens::reserves::ReservesFocus,
     conn_focus: super::screens::connection::ConnectionFocus,
+    rem_focus: super::screens::remove::RemoveFocus,
+    /// Foco do toast pausa o prazo do Desfazer; soltas, a pausa por foco deixaria de existir.
+    _toast_focus_subs: [gpui::Subscription; 2],
     #[cfg(debug_assertions)]
     demo_fields: Option<super::components::showcase::Fields>,
 }
@@ -174,7 +177,19 @@ impl HubWindow {
         let tx_focus = super::screens::transactions::TransactionsFocus::new(cx);
         let res_focus = super::screens::reserves::ReservesFocus::new(cx);
         let conn_focus = super::screens::connection::ConnectionFocus::new(cx);
+        let rem_focus = super::screens::remove::RemoveFocus::new(cx);
+        let hover_state = state.clone();
+        let _toast_focus_subs = super::components::toast::watch_focus(
+            &rem_focus.toast.root,
+            window,
+            cx,
+            move |on, _, cx| {
+                dispatch_later(&hover_state, Msg::ToastHover(on), cx);
+            },
+        );
         HubWindow {
+            rem_focus,
+            _toast_focus_subs,
             state,
             focus,
             shell_focus,
@@ -201,8 +216,15 @@ impl Focusable for HubWindow {
 }
 
 impl Render for HubWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app = &self.state.read(cx).app;
+        // Sem quadros o motor de movimento nao anda: o toast que desce nunca sairia.
+        if app.motion.animating() {
+            let st = self.state.clone();
+            window.on_next_frame(move |_, cx| {
+                dispatch(&st, Msg::Frame(std::time::Instant::now()), cx);
+            });
+        }
         let tokens = Tokens::of(app.theme.is_dark(app.system_dark));
         let maximized = app.maximized;
         let owns_scroll = shell::owns_scroll(app);
@@ -243,6 +265,7 @@ impl Render for HubWindow {
                 let press = key_press(&event.keystroke, event.is_held);
                 dispatch_later(&state, Msg::KeyPressed(press), cx);
             })
+            .relative()
             .size_full()
             .bg(tokens.bg)
             .text_color(tokens.text)
@@ -262,61 +285,84 @@ impl Render for HubWindow {
                         &self.shell_focus,
                     ))
                     .child(
-                        // Lancamentos e Analise rolam por dentro; nas outras telas rola o
-                        // conteudo todo, cabecalho junto.
                         div()
-                            .id("content")
-                            .track_scroll(&scroll)
+                            .relative()
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .when(!owns_scroll, |d| d.overflow_y_scroll())
-                            .when(owns_scroll, |d| d.overflow_hidden())
-                            .px(px(32.0))
-                            .py(px(28.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(20.0))
-                            .child(super::shell::header::render(
+                            .child(
+                                // Lancamentos e Analise rolam por dentro; nas outras telas rola o
+                                // conteudo todo, cabecalho junto.
+                                div()
+                                    .id("content")
+                                    .track_scroll(&scroll)
+                                    .size_full()
+                                    .when(!owns_scroll, |d| d.overflow_y_scroll())
+                                    .when(owns_scroll, |d| d.overflow_hidden())
+                                    .px(px(32.0))
+                                    .py(px(28.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(20.0))
+                                    .children(super::screens::remove::orphan_banner(
+                                        tokens,
+                                        app,
+                                        &state_for_shell,
+                                        &self.rem_focus,
+                                    ))
+                                    .child(super::shell::header::render(
+                                        tokens,
+                                        app,
+                                        &state_for_shell,
+                                        &self.shell_focus,
+                                    ))
+                                    .when(app.screen == Screen::Dashboard, |d| {
+                                        d.child(super::screens::dashboard::render(
+                                            tokens,
+                                            app,
+                                            &state_for_shell,
+                                            &self.dash_focus,
+                                        ))
+                                    })
+                                    .when(app.screen == Screen::Reserves, |d| {
+                                        d.child(super::screens::reserves::render(
+                                            tokens,
+                                            app,
+                                            &state_for_shell,
+                                            &self.res_focus,
+                                        ))
+                                    })
+                                    .when(app.screen == Screen::Connection, |d| {
+                                        d.child(super::screens::connection::render(
+                                            tokens,
+                                            app,
+                                            &state_for_shell,
+                                            &self.conn_focus,
+                                        ))
+                                    })
+                                    .when(app.screen == Screen::Transactions, |d| {
+                                        d.child(super::screens::transactions::render(
+                                            tokens,
+                                            app,
+                                            &state_for_shell,
+                                            &self.tx_focus,
+                                        ))
+                                    }),
+                            )
+                            .children(super::screens::remove::toast(
                                 tokens,
                                 app,
                                 &state_for_shell,
-                                &self.shell_focus,
-                            ))
-                            .when(app.screen == Screen::Dashboard, |d| {
-                                d.child(super::screens::dashboard::render(
-                                    tokens,
-                                    app,
-                                    &state_for_shell,
-                                    &self.dash_focus,
-                                ))
-                            })
-                            .when(app.screen == Screen::Reserves, |d| {
-                                d.child(super::screens::reserves::render(
-                                    tokens,
-                                    app,
-                                    &state_for_shell,
-                                    &self.res_focus,
-                                ))
-                            })
-                            .when(app.screen == Screen::Connection, |d| {
-                                d.child(super::screens::connection::render(
-                                    tokens,
-                                    app,
-                                    &state_for_shell,
-                                    &self.conn_focus,
-                                ))
-                            })
-                            .when(app.screen == Screen::Transactions, |d| {
-                                d.child(super::screens::transactions::render(
-                                    tokens,
-                                    app,
-                                    &state_for_shell,
-                                    &self.tx_focus,
-                                ))
-                            }),
+                                &self.rem_focus,
+                            )),
                     ),
             )
+            .children(super::screens::remove::dialog(
+                tokens,
+                app,
+                &state_for_shell,
+                &self.rem_focus,
+            ))
             .into_any_element()
     }
 }

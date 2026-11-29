@@ -24,7 +24,7 @@ impl Countdown {
         }
     }
 
-    #[allow(dead_code)] // usado na Tarefa 27 (o toast mostra o estado pausado)
+    #[allow(dead_code)] // so os testes leem; o toast pausa por `ToastHover`, nao pergunta
     pub fn paused(&self) -> bool {
         self.running_since.is_none()
     }
@@ -59,7 +59,6 @@ impl Countdown {
     }
 
     /// Fracao que falta (1 = cheio, 0 = acabou): a largura da barra do toast.
-    #[allow(dead_code)] // usado na Tarefa 27 (barra do toast)
     pub fn fraction_left(&self, now: Instant) -> f32 {
         if self.total.is_zero() {
             return 0.0;
@@ -68,7 +67,6 @@ impl Countdown {
     }
 
     /// Segundos inteiros que faltam, arredondando para cima: o "(6)" do botao.
-    #[allow(dead_code)] // usado na Tarefa 27 (o "(6)" do botao)
     pub fn seconds_left(&self, now: Instant) -> u64 {
         let rest = self.remaining(now);
         rest.as_secs() + u64::from(rest.subsec_nanos() > 0)

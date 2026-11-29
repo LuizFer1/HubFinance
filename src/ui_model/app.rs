@@ -2809,12 +2809,30 @@ pub(crate) mod tests {
         let _ = update(&mut app, Msg::ConfirmRemove);
         let _ = update(&mut app, Msg::ToastHover(true));
         assert!(app.pending_removal.as_ref().unwrap().countdown.paused());
-        // Parado, o prazo nao vence: o mesmo `Tick` que enviaria nao envia.
+        // Prazo ja vencido pelo relogio (20 s corridos), mas pausado aos 5 s: so a pausa impede o
+        // envio. Sem ela este mesmo `Tick` enviaria.
+        let start = Instant::now()
+            .checked_sub(Duration::from_secs(20))
+            .expect("relogio com menos de 20 s");
+        let mut countdown = Countdown::new(UNDO_FOR, start);
+        countdown.pause(start + Duration::from_secs(5));
+        app.pending_removal.as_mut().unwrap().countdown = countdown;
         let _ = update(&mut app, Msg::Tick);
         assert!(app.pending_removal.is_some());
         assert!(revoked(&mut rx).is_empty());
+        // Soltando o mouse, volta a correr de onde parou: faltam ~5 s, nao 0 nem 10.
         let _ = update(&mut app, Msg::ToastHover(false));
-        assert!(!app.pending_removal.as_ref().unwrap().countdown.paused());
+        let pending = app.pending_removal.as_ref().unwrap();
+        assert!(!pending.countdown.paused());
+        let left = pending.countdown.remaining(Instant::now());
+        assert!(left > Duration::from_secs(4) && left <= Duration::from_secs(5));
+        let _ = update(&mut app, Msg::Tick);
+        assert!(revoked(&mut rx).is_empty());
+        // Esgotado o restante, o envio sai.
+        app.pending_removal.as_mut().unwrap().countdown =
+            Countdown::new(Duration::ZERO, Instant::now());
+        let _ = update(&mut app, Msg::Tick);
+        assert_eq!(revoked(&mut rx), vec!["D1".to_string()]);
         // Sem remocao pendente, passar o mouse nao faz nada.
         let _ = update(&mut app, Msg::UndoRemove);
         let _ = update(&mut app, Msg::ToastHover(true));
@@ -3046,6 +3064,24 @@ pub(crate) mod tests {
         let _ = update(&mut app, Msg::Tick);
         let _ = update(&mut app, Msg::SelectScreen(Screen::Dashboard));
         assert!(drain(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn aparelho_orfao_abre_em_dados_e_voltar_nao_sai_dele() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx, _tx) = app_with_data(
+            dir.path(),
+            vec![view("ORFAO", "Orfao", true, false, data())],
+        );
+        let _ = update(&mut app, Msg::DecideOrphan);
+        assert_eq!(app.confirm_remove.as_ref().unwrap().step, RemoveStep::Data);
+        let _ = update(&mut app, Msg::RemoveBack);
+        assert_eq!(app.confirm_remove.as_ref().unwrap().step, RemoveStep::Data);
+        app.confirm_remove = None;
+        let _ = update(&mut app, Msg::AskRemove("ORFAO".into()));
+        assert_eq!(app.confirm_remove.as_ref().unwrap().step, RemoveStep::Data);
+        let _ = update(&mut app, Msg::RemoveBack);
+        assert_eq!(app.confirm_remove.as_ref().unwrap().step, RemoveStep::Data);
     }
 
     #[test]

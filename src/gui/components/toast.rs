@@ -3,7 +3,7 @@
 //!
 //! Aqui so se desenha. O prazo e o "pausa com mouse ou foco" vivem em `ui_model::countdown`, e
 //! o componente avisa pelo `on_pause(bool)` quando o mouse entra e sai; o foco entra por
-//! `watch_focus`. Ligar os dois a um `Msg` e a remocao pendente e da Tarefa 26.
+//! `watch_focus`. Ligar os dois a um `Msg` e a remocao pendente e da Tarefa 27.
 
 use std::rc::Rc;
 

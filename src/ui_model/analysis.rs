@@ -922,6 +922,181 @@ pub fn mask<'a>(app: &App, s: &'a str) -> Cow<'a, str> {
     }
 }
 
+// ---- painel de achados (Tarefa 29) ----
+
+/// Filtro do segmentado do painel de achados. Fica no modelo (e nao no toolkit) para trocar de
+/// tela e voltar nao esquecer o que a pessoa estava olhando.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FindingFilter {
+    #[default]
+    All,
+    Only(Severity),
+}
+
+/// A ordem do segmentado do design: Todos, Alertas, Atenção, Bons sinais.
+pub const FILTERS: [FindingFilter; 4] = [
+    FindingFilter::All,
+    FindingFilter::Only(Severity::Alert),
+    FindingFilter::Only(Severity::Attention),
+    FindingFilter::Only(Severity::GoodSign),
+];
+
+impl FindingFilter {
+    /// Rotulo do botao, sem a contagem ("Atenção", e nao "Atenções": e o do design).
+    pub fn label(self) -> &'static str {
+        match self {
+            FindingFilter::All => "Todos",
+            FindingFilter::Only(Severity::Alert) => "Alertas",
+            FindingFilter::Only(Severity::Attention) => "Atenção",
+            FindingFilter::Only(Severity::GoodSign) => "Bons sinais",
+        }
+    }
+
+    pub fn admits(self, s: Severity) -> bool {
+        match self {
+            FindingFilter::All => true,
+            FindingFilter::Only(only) => only == s,
+        }
+    }
+}
+
+/// Quantos achados cada botao do filtro traz: a contagem e sempre do conjunto inteiro, nao do
+/// que o filtro atual deixa a vista, senao trocar de filtro mudaria os numeros dos outros.
+pub fn filter_count(findings: &[Finding], filter: FindingFilter) -> usize {
+    findings
+        .iter()
+        .filter(|f| filter.admits(f.severity))
+        .count()
+}
+
+/// Um grupo da lista: a gravidade e os achados dela com o indice **na lista inteira** (e esse o
+/// indice que `Msg::AskAboutFinding` carrega; o da lista filtrada mudaria a cada filtro).
+pub struct FindingGroup<'a> {
+    pub severity: Severity,
+    pub items: Vec<(usize, &'a Finding)>,
+}
+
+/// Achados agrupados por gravidade, na ordem de `Severity` (alerta primeiro), sem grupo vazio.
+/// Dentro do grupo vale a ordem de `advisor::analyze` (impacto).
+pub fn grouped(findings: &[Finding], filter: FindingFilter) -> Vec<FindingGroup<'_>> {
+    [Severity::Alert, Severity::Attention, Severity::GoodSign]
+        .into_iter()
+        .filter(|s| filter.admits(*s))
+        .map(|severity| FindingGroup {
+            severity,
+            items: findings
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.severity == severity)
+                .collect(),
+        })
+        .filter(|g| !g.items.is_empty())
+        .collect()
+}
+
+/// Para onde o link do achado leva (spec 6.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Destination {
+    pub screen: crate::ui_model::app::Screen,
+    /// "Ver em Lançamentos".
+    pub label: &'static str,
+}
+
+/// Destino por tipo de achado. Sem `match _`: um tipo novo precisa decidir aonde vai, e nao
+/// cair num destino qualquer sem ninguem notar. Metas e categorias vao a Lancamentos; o que fala
+/// do mes inteiro, de faturas e de previsao, ao Dashboard; reserva, a Reservas.
+pub fn destination(kind: FindingKind) -> Destination {
+    use crate::ui_model::app::Screen;
+    let (screen, label) = match kind {
+        FindingKind::Budget | FindingKind::CategoryAboveNormal | FindingKind::FixedWeight => {
+            (Screen::Transactions, "Ver em Lançamentos")
+        }
+        FindingKind::Pace
+        | FindingKind::Forecast
+        | FindingKind::SavingsRate
+        | FindingKind::NextMonthCommitted
+        | FindingKind::Invoices => (Screen::Dashboard, "Ver no Dashboard"),
+        FindingKind::Emergency => (Screen::Reserves, "Ver em Reservas"),
+    };
+    Destination { screen, label }
+}
+
+/// "Achados de novembro": o mes do `analyze` (sempre o de hoje; as setas do seletor ficam
+/// desabilitadas na Analise, presuncao 6 da spec).
+pub fn findings_title(month: &str) -> String {
+    format!(
+        "Achados de {}",
+        crate::dashboard::periods::month_long(month).to_lowercase()
+    )
+}
+
+/// "Calculado neste computador às 15:29": a hora do ultimo recalculo. Sem ela (o modelo ainda
+/// nao calculou) a frase perde a hora em vez de inventar uma.
+pub fn calculated_line(at: Option<time::OffsetDateTime>, offset: time::UtcOffset) -> String {
+    match at {
+        Some(t) => format!(
+            "Calculado neste computador às {}",
+            crate::ui_model::time::format_time(t, offset)
+        ),
+        None => "Calculado neste computador".to_string(),
+    }
+}
+
+/// "Comece por": perguntas fixas, texto de interface. Nao vao ao envelope: so viram mensagem
+/// quando a pessoa clica e a previa (se for a nuvem) as mostra.
+#[allow(dead_code)] // usado na Tarefa 30 (painel parado: "Comece por")
+pub const STARTERS: [&str; 3] = [
+    "Onde posso economizar mais neste mês?",
+    "O que está pesando mais nas minhas contas?",
+    "Resuma o mês em 3 frases",
+];
+
+/// A pergunta pronta de "Perguntar ao assistente". Usa so o titulo do achado, que ja vai no
+/// envelope: nada de valor ou nome que o envelope nao leve.
+pub fn ask_question(f: &Finding) -> String {
+    format!(
+        "Explique este achado e o que posso fazer a respeito: {}",
+        f.title
+    )
+}
+
+/// Intervalos (em bytes) dos valores em dinheiro de uma frase de achado, para o destaque do design
+/// ("R$ 864,95" em peso 600). Le o texto **ja mascarado**: com "Ocultar valores" o destaque cai
+/// na mascara, nunca num numero que a mascara tenha deixado passar.
+pub fn value_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        if rest.starts_with(MASK) {
+            out.push(i..i + MASK.len());
+            i += MASK.len();
+        } else if let Some(after) = rest.strip_prefix("R$") {
+            let spaces = after.len() - after.trim_start_matches([' ', '\u{a0}']).len();
+            let tail = &after[spaces..];
+            let digits = tail
+                .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
+                .unwrap_or(tail.len());
+            // "R$" sem numero depois nao e valor.
+            if digits == 0 {
+                i += 2;
+                continue;
+            }
+            // O ponto ou a virgula de fim de frase nao pertence ao numero.
+            let trimmed = tail[..digits].trim_end_matches(['.', ',']).len();
+            let end = i + 2 + spaces + trimmed;
+            out.push(i..end);
+            i = end.max(i + 2);
+        } else {
+            i += rest.chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    out
+}
+
+/// Mensagem do painel quando o filtro nao deixa nenhum achado a vista.
+pub const EMPTY_FILTER: &str = "Nenhum achado neste filtro.";
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1640,5 +1815,109 @@ pub(crate) mod tests {
             msg(MessageRole::User, None),
         ]);
         assert!(cancel_preview_message(&answered, false).is_none());
+    }
+
+    #[test]
+    fn filtro_conta_e_agrupa_por_gravidade() {
+        let f = |severity, title: &str| Finding {
+            kind: FindingKind::Budget,
+            severity,
+            title: title.into(),
+            detail: String::new(),
+            action: None,
+            figures: Vec::new(),
+            impact_minor: 0,
+        };
+        let all = vec![
+            f(Severity::Alert, "a"),
+            f(Severity::Attention, "b"),
+            f(Severity::Attention, "c"),
+            f(Severity::GoodSign, "d"),
+        ];
+        assert_eq!(filter_count(&all, FindingFilter::All), 4);
+        assert_eq!(
+            filter_count(&all, FindingFilter::Only(Severity::Attention)),
+            2
+        );
+        let g = grouped(&all, FindingFilter::All);
+        assert_eq!(g.len(), 3);
+        assert_eq!(
+            g[1].items.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+            [1, 2]
+        );
+        // Com filtro o indice continua o da lista inteira.
+        let g = grouped(&all, FindingFilter::Only(Severity::GoodSign));
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].items[0].0, 3);
+        assert!(grouped(&[], FindingFilter::All).is_empty());
+    }
+
+    #[test]
+    fn destino_de_cada_tipo_de_achado() {
+        use crate::ui_model::app::Screen::{Dashboard, Reserves, Transactions};
+        let cases = [
+            (FindingKind::Budget, Transactions, "Ver em Lançamentos"),
+            (
+                FindingKind::CategoryAboveNormal,
+                Transactions,
+                "Ver em Lançamentos",
+            ),
+            (FindingKind::FixedWeight, Transactions, "Ver em Lançamentos"),
+            (FindingKind::Pace, Dashboard, "Ver no Dashboard"),
+            (FindingKind::Forecast, Dashboard, "Ver no Dashboard"),
+            (FindingKind::SavingsRate, Dashboard, "Ver no Dashboard"),
+            (
+                FindingKind::NextMonthCommitted,
+                Dashboard,
+                "Ver no Dashboard",
+            ),
+            (FindingKind::Invoices, Dashboard, "Ver no Dashboard"),
+            (FindingKind::Emergency, Reserves, "Ver em Reservas"),
+        ];
+        for (kind, screen, label) in cases {
+            let d = destination(kind);
+            assert_eq!((d.screen, d.label), (screen, label), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn titulo_e_hora_do_painel() {
+        assert_eq!(findings_title("2026-11"), "Achados de novembro");
+        let at = time::macros::datetime!(2026-11-27 18:29 UTC);
+        let off = time::macros::offset!(-3);
+        assert_eq!(
+            calculated_line(Some(at), off),
+            "Calculado neste computador às 15:29"
+        );
+        assert_eq!(calculated_line(None, off), "Calculado neste computador");
+        assert_eq!(STARTERS.len(), 3);
+    }
+
+    #[test]
+    fn destaque_pega_o_valor_sem_a_pontuacao_final() {
+        let text = "Gasto de R$ 864,95 para R$ 800,00: passou R$ 64,95.";
+        let got: Vec<&str> = value_ranges(text).into_iter().map(|r| &text[r]).collect();
+        assert_eq!(got, ["R$ 864,95", "R$ 800,00", "R$ 64,95"]);
+        let nb = "Faltam R$\u{a0}1.000,00.";
+        assert_eq!(value_ranges(nb).len(), 1);
+        let masked = mask_str(text);
+        assert_eq!(value_ranges(&masked).len(), 3);
+        assert!(value_ranges("R$ sem numero").is_empty());
+    }
+
+    #[test]
+    fn pergunta_pronta_usa_so_o_titulo() {
+        let f = Finding {
+            kind: FindingKind::Budget,
+            severity: Severity::Alert,
+            title: "Meta de Lazer estourada".into(),
+            detail: "R$ 864,95".into(),
+            action: None,
+            figures: Vec::new(),
+            impact_minor: 0,
+        };
+        let q = ask_question(&f);
+        assert!(q.contains("Meta de Lazer estourada"));
+        assert!(!q.contains("864"));
     }
 }

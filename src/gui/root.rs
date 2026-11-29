@@ -345,6 +345,13 @@ impl Render for HubWindow {
                                             &self.dash_focus,
                                         ))
                                     })
+                                    .when(app.screen == Screen::Analysis, |d| {
+                                        d.child(super::screens::analysis::render(
+                                            tokens,
+                                            app,
+                                            &state_for_shell,
+                                        ))
+                                    })
                                     .when(app.screen == Screen::Reserves, |d| {
                                         d.child(super::screens::reserves::render(
                                             tokens,

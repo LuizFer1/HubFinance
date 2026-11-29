@@ -75,7 +75,7 @@ impl Pill {
         self
     }
 
-    #[allow(dead_code)] // usado na Tarefa 29 (filtro da Analise; Lancamentos usa a pilula propria de 40 px)
+    #[allow(dead_code)] // usado na Tarefa 39a (a Analise usou o segmentado; a 39a remove se ninguem usar)
     pub fn on_click(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Pill {
         self.on_click = Some(Box::new(f));
         self

@@ -1,6 +1,7 @@
 //! As telas do conteudo (abaixo do cabecalho). Uma por modulo; a view raiz escolhe pela
 //! `Screen` do modelo e so repassa o estado.
 
+pub mod analysis;
 pub mod connection;
 pub mod dashboard;
 pub mod remove;

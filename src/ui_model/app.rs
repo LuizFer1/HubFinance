@@ -324,6 +324,10 @@ pub struct App {
     pub(crate) chat_input: String,
     /// Painel da Analise no segmentado da janela estreita.
     pub(crate) analysis_tab: AnalysisTab,
+    /// Filtro do painel de achados (Todos/Alertas/Atenção/Bons sinais).
+    pub(crate) finding_filter: analysis::FindingFilter,
+    /// Quando os achados foram recalculados pela ultima vez ("Calculado neste computador às").
+    pub(crate) analysis_at: Option<OffsetDateTime>,
     /// A resposta cujo "Copiar" virou "Copiado" (`CopyTarget::Reply`).
     pub(crate) copied_reply: Option<String>,
     /// Dialogo "Configurar assistente" (8.6); `None` = fechado.
@@ -449,6 +453,10 @@ pub enum Msg {
     CopyReply(String),
     /// Segmentado [Achados | Conversa] da Analise na janela estreita.
     AnalysisTab(AnalysisTab),
+    /// Segmentado de filtro do painel de achados.
+    SetFindingFilter(analysis::FindingFilter),
+    /// "Perguntar ao assistente" num achado (indice na lista inteira).
+    AskAboutFinding(usize),
     /// "Versoes no GitHub" de Ajustes > Sobre.
     OpenReleases,
     /// O sistema recusou abrir o navegador (devolvida por `Effect::OpenUrl`).
@@ -610,6 +618,8 @@ impl App {
             hide_on_open: prefs.hide_values,
             chat_input: String::new(),
             analysis_tab: AnalysisTab::Findings,
+            finding_filter: analysis::FindingFilter::All,
+            analysis_at: None,
             copied_reply: None,
             assistant_setup: None,
             consent_preview: None,
@@ -739,6 +749,8 @@ impl App {
         }
         self.scope = self.snapshot.dashboard.for_book(self.book);
         self.analysis = crate::advisor::analyze(&self.scope, &self.today);
+        // So exibicao: a hora nao decide nada.
+        self.analysis_at = Some(OffsetDateTime::now_utc());
         self.envelope_now = self.compute_envelope();
         if self.envelope_preview.is_some() {
             self.envelope_preview = Some(self.current_envelope());
@@ -1665,6 +1677,24 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
         Msg::AnalysisTab(tab) => {
             app.analysis_tab = tab;
             vec![]
+        }
+        Msg::SetFindingFilter(filter) => {
+            app.finding_filter = filter;
+            vec![]
+        }
+        Msg::AskAboutFinding(index) => {
+            let Some(question) = app.analysis.findings.get(index).map(analysis::ask_question)
+            else {
+                return vec![];
+            };
+            let effects = step(app, Msg::StartConversation);
+            // A pergunta fica pronta no campo, nao enviada: na nuvem o envio so pode sair depois
+            // da previa aprovada, e na local a abertura automatica ja esta a caminho. Sem
+            // assistente configurado o dialogo de configuracao abriu e nao ha conversa.
+            if app.assistant_setup.is_none() {
+                app.chat_input = question;
+            }
+            effects
         }
         Msg::CopyExpired => {
             // Um segundo clique adiou o prazo: o timer do primeiro nao apaga o do segundo.

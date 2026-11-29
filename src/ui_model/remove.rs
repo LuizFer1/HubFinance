@@ -213,6 +213,37 @@ pub fn erase_lines(d: &DeviceData) -> (Vec<Line>, usize) {
     (lines, d.total_items(AreaSet::all()))
 }
 
+/// O resumo do passo "Revisar" a partir das mesmas linhas do passo "Dados": "37 lançamentos, 2
+/// recorrências, 1 reserva, 1 meta e 3 transferências". Montar de outra fonte (`selected_list`)
+/// fazia os dois passos se contradizerem (sem transferências, outra ordem, "reserva com 0
+/// movimentos").
+pub fn erase_summary(d: &DeviceData) -> String {
+    let (lines, _) = erase_lines(d);
+    let mut parts: Vec<String> = lines
+        .iter()
+        .filter(|l| l.count > 0)
+        .map(|l| {
+            let (one, many) = match l.label {
+                "Lançamentos" => ("lançamento", "lançamentos"),
+                "Recorrências" => ("recorrência", "recorrências"),
+                "Reserva" => ("reserva", "reservas"),
+                "Meta" => ("meta", "metas"),
+                "Transferências" => ("transferência", "transferências"),
+                _ => ("item", "itens"),
+            };
+            plural(l.count, one, many)
+        })
+        .collect();
+    match parts.len() {
+        0 => String::new(),
+        1 => parts.remove(0),
+        _ => {
+            let last = parts.pop().unwrap_or_default();
+            format!("{} e {last}", parts.join(", "))
+        }
+    }
+}
+
 /// Passo "Dados", "Manter tudo": sem periodo ("agosto a outubro"), que exigiria campo novo em
 /// `store/erase.rs` (spec 6.8, presuncao 10b). Artigo e pronome concordam com o genero de
 /// `is_feminine` (o mesmo do toast): "Os 44 itens do Lucas ... com o nome dele".
@@ -377,6 +408,28 @@ mod tests {
             last_seen_at: None,
             user_known: known,
         }
+    }
+
+    #[test]
+    fn resumo_da_revisao_usa_as_linhas_do_passo_dados() {
+        let d = DeviceData {
+            budgets: 1,
+            transactions: 40,
+            internal_transfers: 3,
+            reserves: 1,
+            reserve_movements: 0,
+            recurrences: 2,
+            ..DeviceData::default()
+        };
+        assert_eq!(
+            erase_summary(&d),
+            "37 lançamentos, 2 recorrências, 1 reserva, 1 meta e 3 transferências"
+        );
+        let so = DeviceData {
+            budgets: 1,
+            ..DeviceData::default()
+        };
+        assert_eq!(erase_summary(&so), "1 meta");
     }
 
     #[test]

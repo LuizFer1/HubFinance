@@ -26,16 +26,17 @@ use crate::gui::theme::Tokens;
 use crate::ui_model::app::{App as Model, Msg, RemoveChoice, RemoveDialog, RemoveStep};
 use crate::ui_model::connect::sync_label;
 use crate::ui_model::remove::{
-    self, Subject, confirm_intro, erase_heading, erase_lines, keep_text, orphan_message,
-    paired_line, review_warning, selected_list, split_toast, step_title, subject,
+    self, Subject, confirm_intro, erase_heading, erase_lines, erase_summary, keep_text,
+    orphan_message, paired_line, review_warning, split_toast, step_title, subject,
 };
-use crate::ui_model::shell::plural;
+use crate::ui_model::shell::{plural, thousands};
 
 pub const STEPS: [&str; 3] = ["Confirmar", "Dados", "Revisar"];
 
 /// Handles de foco do diálogo, do toast e do aviso: criados uma vez com a janela, porque um
 /// handle novo a cada quadro perderia o foco.
 pub struct RemoveFocus {
+    pub dialog: FocusHandle,
     pub close: FocusHandle,
     pub back: FocusHandle,
     pub cancel: FocusHandle,
@@ -50,6 +51,7 @@ pub struct RemoveFocus {
 impl RemoveFocus {
     pub fn new<T: 'static>(cx: &mut gpui::Context<T>) -> RemoveFocus {
         RemoveFocus {
+            dialog: cx.focus_handle(),
             close: cx.focus_handle().tab_stop(true),
             back: cx.focus_handle().tab_stop(true),
             cancel: cx.focus_handle().tab_stop(true),
@@ -175,6 +177,7 @@ pub fn dialog(
     let close = state.clone();
     Some(
         Modal::new("remover-modal", t)
+            .focus(&focus.dialog)
             .header(Stepper::new(STEPS, step_index(dialog.step), t))
             .title(step_title(dialog.step, &who.person))
             .reduce_motion(app.motion.reduce())
@@ -346,7 +349,9 @@ fn data_body(
 
     let on = t.accent_200;
     let (lines, total) = erase_lines(data);
-    let mut list = div().flex().flex_col().mt(px(10.0)).text_color(on);
+    // Linhas divisórias ficam em a200 nos dois estados; o texto só acende com o cartão marcado.
+    let list_color = if erase { on } else { t.muted };
+    let mut list = div().flex().flex_col().mt(px(10.0)).text_color(list_color);
     for line in lines {
         list = list.child(
             div()
@@ -371,7 +376,7 @@ fn data_body(
                 .child(
                     div()
                         .font_weight(fonts::weight(600))
-                        .child(SharedString::from(line.count.to_string())),
+                        .child(SharedString::from(thousands(line.count))),
                 ),
         );
     }
@@ -490,7 +495,7 @@ fn review_body(
                         plural(items, "item", "itens")
                     ))),
             )
-            .child(muted_text(t, 13.0, selected_list(data, dialog.selected)).line_height(px(19.5))),
+            .child(muted_text(t, 13.0, erase_summary(data)).line_height(px(19.5))),
     ));
     div()
         .flex()
@@ -657,5 +662,127 @@ mod tests {
         // Aparelho removido começa em Dados.
         assert!(!has_back(RemoveStep::Data, true));
         assert!(has_back(RemoveStep::Review, true));
+    }
+
+    // ---- montagem ----
+
+    use gpui::{Render, TestAppContext, Window};
+
+    use crate::hub::snapshot::{DeviceView, Snapshot};
+    use crate::store::erase::DeviceData;
+    use crate::ui_model::app::tests::app_with;
+    use crate::ui_model::app::update;
+
+    struct Probe {
+        state: Entity<HubState>,
+        focus: RemoveFocus,
+        dark: bool,
+    }
+
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let app = &self.state.read(cx).app;
+            let t = Tokens::of(self.dark);
+            div()
+                .relative()
+                .w(px(1200.0))
+                .h(px(900.0))
+                .flex()
+                .flex_col()
+                .children(orphan_banner(t, app, &self.state, &self.focus))
+                .children(dialog(t, app, &self.state, &self.focus))
+                .children(toast(t, app, &self.state, &self.focus))
+        }
+    }
+
+    fn mount(app: Model, dark: bool) {
+        let mut cx = TestAppContext::single();
+        let state = cx.new(|_| HubState::new(app));
+        let (_view, window) = cx.add_window_view(|_, cx| Probe {
+            state,
+            focus: RemoveFocus::new(cx),
+            dark,
+        });
+        window.update(|w, cx| w.draw(cx).clear(cx));
+    }
+
+    fn device(id: &str, revoked: bool) -> DeviceView {
+        DeviceView {
+            device_id: id.into(),
+            name: "Galaxy A54".into(),
+            paired_at: "2026-08-14T12:00:00Z".into(),
+            revoked,
+            data: DeviceData {
+                budgets: 1,
+                transactions: 4_688,
+                internal_transfers: 3,
+                reserves: 1,
+                reserve_movements: 2,
+                recurrences: 2,
+                adjustments: 1,
+                ..DeviceData::default()
+            },
+            ..DeviceView::default()
+        }
+    }
+
+    fn model(dir: &std::path::Path, devices: Vec<DeviceView>) -> Model {
+        let snap = Snapshot {
+            devices,
+            ..Snapshot::default()
+        };
+        let (mut app, _rx, _tx) = app_with(snap, dir.to_path_buf());
+        app.refresh_people();
+        app
+    }
+
+    /// Monta um modelo novo, aplica as mensagens e desenha (o `App` não é `Clone`).
+    fn scene(devices: Vec<DeviceView>, msgs: &[Msg], dark: bool, check: impl FnOnce(&Model)) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = model(dir.path(), devices);
+        for m in msgs {
+            let _ = update(&mut app, m.clone());
+        }
+        check(&app);
+        mount(app, dark);
+    }
+
+    #[test]
+    fn monta_os_passos_o_orfao_o_toast_e_o_aviso_nos_dois_temas() {
+        use Msg::{AskRemove, ChooseRemove, ConfirmRemove, RemoveContinue, UndoRemove};
+        let ask = || AskRemove("D1".into());
+        let erase = || ChooseRemove(RemoveChoice::EraseAll);
+        let step = |m: &Model| m.confirm_remove.as_ref().map(|x| x.step);
+        for dark in [true, false] {
+            let d = || vec![device("D1", false)];
+            let o = || vec![device("D1", true)];
+            scene(d(), &[ask()], dark, |m| {
+                assert_eq!(step(m), Some(RemoveStep::Confirm));
+            });
+            scene(d(), &[ask(), RemoveContinue], dark, |_| {});
+            scene(d(), &[ask(), RemoveContinue, erase()], dark, |_| {});
+            scene(
+                d(),
+                &[ask(), RemoveContinue, erase(), RemoveContinue],
+                dark,
+                |m| {
+                    assert_eq!(step(m), Some(RemoveStep::Review));
+                },
+            );
+            scene(d(), &[ask(), RemoveContinue, ConfirmRemove], dark, |m| {
+                assert!(m.pending_removal.is_some() && m.motion.toast().is_some());
+            });
+            scene(
+                d(),
+                &[ask(), RemoveContinue, ConfirmRemove, UndoRemove],
+                dark,
+                |_| {},
+            );
+            scene(o(), &[], dark, |m| assert_eq!(m.orphans().len(), 1));
+            scene(o(), &[ask()], dark, |m| {
+                assert_eq!(step(m), Some(RemoveStep::Data));
+            });
+            scene(o(), &[ask(), erase()], dark, |_| {});
+        }
     }
 }

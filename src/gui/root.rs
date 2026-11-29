@@ -217,9 +217,24 @@ impl Focusable for HubWindow {
 
 impl Render for HubWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Ao abrir o diálogo destrutivo o teclado entra nele; sem isso Tab/Enter agiriam na tela
+        // de trás (o `occlude` só barra o mouse). Só quando o foco está fora, para não roubá-lo
+        // dos botões do próprio diálogo.
+        if self.state.read(cx).app.confirm_remove.is_some()
+            && !self.rem_focus.dialog.contains_focused(window, cx)
+        {
+            window.focus(&self.rem_focus.dialog, cx);
+        }
         let app = &self.state.read(cx).app;
         // Sem quadros o motor de movimento nao anda: o toast que desce nunca sairia.
-        if app.motion.animating() {
+        // A barra de tempo do "Desfazer" cai de forma contínua: sem quadros só o `Tick` de 1 s a
+        // redesenharia, aos saltos. Com reduzir movimento os degraus de 1 s bastam.
+        let bar_running = !app.motion.reduce()
+            && app
+                .pending_removal
+                .as_ref()
+                .is_some_and(|p| !p.countdown.paused());
+        if app.motion.animating() || bar_running {
             let st = self.state.clone();
             window.on_next_frame(move |_, cx| {
                 dispatch(&st, Msg::Frame(std::time::Instant::now()), cx);

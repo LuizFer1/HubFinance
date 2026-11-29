@@ -314,7 +314,8 @@ pub struct App {
     pub(crate) autostart_pref: Option<bool>,
     /// A ultima troca da opcao falhou no sistema: a linha em Ajustes avisa.
     pub(crate) autostart_failed: bool,
-    /// "Ocultar valores" (todas as telas de dados), lembrado no `ui.json` como o tema.
+    /// "Ocultar valores" (todas as telas de dados), so o estado da sessao: quem grava no
+    /// `ui.json` e `hide_on_open`.
     pub(crate) hide_values: bool,
     /// Preferencia "Ocultar valores ao abrir" (o `hide_values` do `ui.json`). Separada do estado
     /// da sessao: o olho do cabecalho muda so `hide_values`, e so o interruptor de Ajustes grava.

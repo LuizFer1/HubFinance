@@ -18,6 +18,7 @@ use crate::gui::components::card::Card;
 use crate::gui::components::focus;
 use crate::gui::components::segmented::Segmented;
 use crate::gui::components::switch::Switch;
+use crate::gui::components::text_field::MONO as TEXT_MONO;
 use crate::gui::fonts;
 use crate::gui::icons::{Icon, icon};
 use crate::gui::root::{HubState, dispatch_later};
@@ -25,7 +26,7 @@ use crate::gui::theme::Tokens;
 use crate::ui_model::analysis::delete_all_label;
 use crate::ui_model::app::{App as Model, CopyTarget, Msg, Screen};
 use crate::ui_model::settings::{
-    FolderTarget, about_lines, assistant_summary, conversations_line, installed_on, leave_lines,
+    FolderTarget, about_lines, assistant_parts, conversations_line, installed_on, leave_lines,
     path_segments, saved_conversations, sent_line, version_label,
 };
 
@@ -392,7 +393,22 @@ fn assistant(
     focus: &SettingsFocus,
 ) -> Card {
     let settings = &app.snapshot.assistant.settings;
-    let summary = assistant_summary(settings);
+    let (head, model, tail) = assistant_parts(settings);
+    let summary = {
+        let mut d = muted_text(t, head);
+        if let Some(m) = model {
+            d = d.child(SharedString::from(" · ")).child(
+                div()
+                    .text_size(px(12.0))
+                    .font_family(TEXT_MONO)
+                    .child(SharedString::from(m)),
+            );
+        }
+        if !tail.is_empty() {
+            d = d.child(SharedString::from(tail));
+        }
+        d
+    };
     let n = saved_conversations(app);
     let armed = app.confirm_delete_all.is_some();
     let delete_state = state.clone();
@@ -422,7 +438,7 @@ fn assistant(
                 t,
                 true,
                 "Provedor e modelo",
-                Some(muted_text(t, summary).into_any_element()),
+                Some(summary.into_any_element()),
                 outline(
                     t,
                     "ajustes-configurar",
@@ -465,6 +481,8 @@ fn link(
     t: &'static Tokens,
     id: &'static str,
     label: &str,
+    glyph: Icon,
+    glyph_px: f32,
     handle: &FocusHandle,
     on_click: impl Fn(&mut App) + 'static,
 ) -> AnyElement {
@@ -482,7 +500,7 @@ fn link(
         .focus_visible(focus::style(t, t.surface))
         .on_click(move |_: &ClickEvent, _, cx| on_click(cx))
         .child(SharedString::from(label.to_string()))
-        .child(icon(Icon::ExternalLink, px(14.0), t.accent))
+        .child(icon(glyph, px(glyph_px), t.accent))
         .into_any_element()
 }
 
@@ -529,6 +547,8 @@ fn about(t: &'static Tokens, app: &Model, state: &Entity<HubState>, focus: &Sett
             t,
             "ajustes-versoes",
             "Versões no GitHub",
+            Icon::ExternalLink,
+            13.0,
             &focus.h[H_RELEASES],
             move |cx| dispatch_later(&s, Msg::OpenReleases, cx),
         )
@@ -633,7 +653,7 @@ fn about(t: &'static Tokens, app: &Model, state: &Entity<HubState>, focus: &Sett
     Card::new(t)
         .gap(px(6.0))
         .min_w_0()
-        .child(card_header(t, Icon::Hub, "Sobre o HubFinance", None))
+        .child(card_header(t, Icon::Info, "Sobre o HubFinance", None))
         .child(header)
         .child(dir(
             "Dados em",
@@ -701,7 +721,7 @@ fn leaves(
         .min_w_0()
         .child(card_header(
             t,
-            Icon::Shield,
+            Icon::Lock,
             "O que sai deste computador",
             None,
         ))
@@ -710,6 +730,8 @@ fn leaves(
             t,
             "ajustes-ver-assistente",
             "Ver o que o assistente vê",
+            Icon::ChevronRight,
+            14.0,
             &focus.h[H_ENVELOPE],
             move |cx| dispatch_later(&s, Msg::ShowEnvelope, cx),
         )))
@@ -731,5 +753,86 @@ mod tests {
         assert_eq!(cell(2, false), (1, 2, 1));
         assert_eq!(cell(2, true), (1, 2, 2));
         assert_eq!(cell(1, true), (1, 2, 2));
+    }
+
+    // ---- montagem ----
+
+    use std::time::{Duration, Instant};
+
+    use gpui::{Render, TestAppContext, Window};
+
+    use crate::assistant::view::ConversationSummary;
+    use crate::dashboard::contract::Book;
+    use crate::hub::snapshot::Snapshot;
+    use crate::ui_model::app::tests::app_with;
+    use crate::ui_model::window::Size as WinSize;
+
+    struct Probe {
+        state: Entity<HubState>,
+        focus: SettingsFocus,
+        dark: bool,
+    }
+
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let app = &self.state.read(cx).app;
+            div()
+                .w(px(1200.0))
+                .h(px(1600.0))
+                .flex()
+                .flex_col()
+                .child(render(Tokens::of(self.dark), app, &self.state, &self.focus))
+        }
+    }
+
+    fn mount(mut app: Model, dark: bool, width: f32) {
+        app.window_size = WinSize::new(width, 900.0);
+        let mut cx = TestAppContext::single();
+        let state = cx.new(|_| HubState::new(app));
+        let (_view, window) = cx.add_window_view(|_, cx| Probe {
+            state,
+            focus: SettingsFocus::new(cx),
+            dark,
+        });
+        window.update(|w, cx| w.draw(cx).clear(cx));
+    }
+
+    fn base(dir: &std::path::Path, conversations: usize) -> Model {
+        let mut snap = Snapshot::default();
+        snap.assistant.conversations = (0..conversations)
+            .map(|i| ConversationSummary {
+                id: format!("c{i}"),
+                book: Book::Personal,
+                title: format!("Conversa {i}"),
+                created_at: "2026-11-01".into(),
+            })
+            .collect();
+        let (mut app, _rx, _tx) = app_with(snap, dir.to_path_buf());
+        app.screen = Screen::Settings;
+        app
+    }
+
+    #[test]
+    fn monta_ajustes_nos_dois_temas_larguras_e_estados() {
+        for dark in [true, false] {
+            for width in [1440.0, 900.0, 700.0] {
+                let dir = tempfile::tempdir().unwrap();
+                // Padrao: sem a opcao de iniciar com o sistema, zero conversas.
+                let mut app = base(dir.path(), 0);
+                app.autostart = None;
+                mount(app, dark, width);
+                // Com a opcao, ligada, e com conversas.
+                let mut app = base(dir.path(), 2);
+                app.autostart = Some(true);
+                mount(app, dark, width);
+                // Falhas, uma conversa e "Apagar todas" armado.
+                let mut app = base(dir.path(), 1);
+                app.autostart = Some(false);
+                app.autostart_failed = true;
+                app.releases_open_failed = true;
+                app.confirm_delete_all = Some(Instant::now() + Duration::from_secs(5));
+                mount(app, dark, width);
+            }
+        }
     }
 }

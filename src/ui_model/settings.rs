@@ -84,8 +84,9 @@ pub fn conversations_line(n: usize) -> String {
     if n == 0 {
         "Nenhuma conversa guardada.".to_string()
     } else {
+        let kept = if n == 1 { "guardada" } else { "guardadas" };
         format!(
-            "{}, guardadas só neste computador.",
+            "{}, {kept} só neste computador.",
             plural(n, "conversa", "conversas")
         )
     }
@@ -143,16 +144,29 @@ pub fn sent_line(settings: &Settings) -> &'static str {
 /// Resumo de uma linha da configuracao do assistente, o mesmo criterio de `Settings`: o que
 /// esta escolhido, e se a nuvem esta com o envio desligado.
 pub fn assistant_summary(settings: &Settings) -> String {
+    match assistant_parts(settings) {
+        (head, Some(model), tail) => format!("{head} · {model}{tail}"),
+        (head, None, tail) => format!("{head}{tail}"),
+    }
+}
+
+/// O mesmo resumo em pedacos: `(provedor, modelo, sufixo)`. O modelo vem separado porque o
+/// design o desenha em mono de 12 px; o separador entre provedor e modelo e o " · " do design.
+pub fn assistant_parts(settings: &Settings) -> (String, Option<String>, &'static str) {
     match settings.provider {
-        ProviderChoice::None => "Desligado · só os achados, sem conversa".into(),
+        ProviderChoice::None => ("Desligado · só os achados, sem conversa".into(), None, ""),
         ProviderChoice::Local => match &settings.local.model {
-            Some(model) => format!("Ollama local, {model}"),
-            None => "Ollama local, nenhum modelo escolhido".into(),
+            Some(model) => ("Ollama local".into(), Some(model.clone()), ""),
+            None => ("Ollama local · nenhum modelo escolhido".into(), None, ""),
         },
         ProviderChoice::Cloud if settings.cloud.enabled => {
-            format!("OpenRouter, {}", settings.cloud.model)
+            ("OpenRouter".into(), Some(settings.cloud.model.clone()), "")
         }
-        ProviderChoice::Cloud => format!("OpenRouter, {} · envio desligado", settings.cloud.model),
+        ProviderChoice::Cloud => (
+            "OpenRouter".into(),
+            Some(settings.cloud.model.clone()),
+            " · envio desligado",
+        ),
     }
 }
 
@@ -235,7 +249,7 @@ mod tests {
         assert_eq!(conversations_line(0), "Nenhuma conversa guardada.");
         assert_eq!(
             conversations_line(1),
-            "1 conversa, guardadas só neste computador."
+            "1 conversa, guardada só neste computador."
         );
         assert_eq!(
             conversations_line(2),
@@ -274,15 +288,15 @@ mod tests {
         s.provider = ProviderChoice::Local;
         assert_eq!(
             assistant_summary(&s),
-            "Ollama local, nenhum modelo escolhido"
+            "Ollama local · nenhum modelo escolhido"
         );
         s.local.model = Some("llama3.1:8b".into());
-        assert_eq!(assistant_summary(&s), "Ollama local, llama3.1:8b");
+        assert_eq!(assistant_summary(&s), "Ollama local · llama3.1:8b");
         s.provider = ProviderChoice::Cloud;
         s.cloud.model = "x/y".into();
-        assert_eq!(assistant_summary(&s), "OpenRouter, x/y · envio desligado");
+        assert_eq!(assistant_summary(&s), "OpenRouter · x/y · envio desligado");
         s.cloud.enabled = true;
-        assert_eq!(assistant_summary(&s), "OpenRouter, x/y");
+        assert_eq!(assistant_summary(&s), "OpenRouter · x/y");
     }
 
     #[test]

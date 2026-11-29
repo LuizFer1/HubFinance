@@ -4,27 +4,37 @@
 //! Os textos dos achados trazem o dinheiro já formatado e vão ao envelope do assistente; por isso
 //! a tela os mascara ao desenhar (`analysis::mask`), em vez de formatar de novo.
 
+use std::cell::{Cell, RefCell};
+
 use gpui::{
     AnyElement, App, Div, Entity, FocusHandle, HighlightStyle, Hsla, IntoElement,
-    ParentElement as _, Role, SharedString, Styled as _, StyledText, Window, div, prelude::*, px,
+    ParentElement as _, Role, ScrollHandle, SharedString, Styled as _, StyledText, Window, div,
+    prelude::*, px,
 };
+use gpui_component::input::TextareaState;
 
 use crate::advisor::{Finding, Severity};
+use crate::assistant::view::{ConversationSummary, MessageRole, MessageView, OpenConversation};
 use crate::dashboard::money::{MASK, format_brl};
+use crate::gui::components::button::{Button, IconButton, Size as ButtonSize, Variant};
 use crate::gui::components::card::Card;
 use crate::gui::components::empty::EmptyState;
 use crate::gui::components::focus;
+use crate::gui::components::modal::Modal;
 use crate::gui::components::progress::Progress;
 use crate::gui::components::segmented::Segmented;
+use crate::gui::components::text_field::{MONO, TextArea, new_area, sync_area};
 use crate::gui::fonts;
 use crate::gui::icons::{Icon, icon};
-use crate::gui::root::{HubState, dispatch_later};
+use crate::gui::markdown;
+use crate::gui::root::{HubState, dispatch, dispatch_later};
 use crate::gui::theme::Tokens;
+use crate::ui_model::analysis::Tail;
 use crate::ui_model::analysis::{
-    self, Comparison, FILTERS, FindingFilter, assistant_status, comparison, destination,
-    filter_count, findings_title, grouped, two_panels, value_ranges,
+    self, Comparison, FILTERS, FindingFilter, comparison, destination, filter_count,
+    findings_title, grouped, two_panels, value_ranges,
 };
-use crate::ui_model::app::{AnalysisTab, App as Model, Msg};
+use crate::ui_model::app::{AnalysisTab, App as Model, CopyTarget, Msg, Screen};
 use crate::ui_model::shell::is_rail;
 
 /// Largura da lateral (completa e em trilho) e do respiro lateral do conteúdo, para saber se os
@@ -103,22 +113,111 @@ fn rich(t: &Tokens, text: String) -> StyledText {
     StyledText::new(SharedString::from(text)).with_highlights(marks)
 }
 
-/// Os `FocusHandle`s dos segmentados da tela. Guardados pela view raiz: um handle novo por
-/// quadro perderia o foco a cada redesenho (mesmo motivo do `ShellFocus`).
+/// Os `FocusHandle`s e o estado de tela do que o GPUI exige estavel entre quadros. Guardados pela
+/// view raiz: um handle novo por quadro perderia o foco a cada redesenho (mesmo motivo do
+/// `ShellFocus`).
 pub struct AnalysisFocus {
     pub filter: Vec<FocusHandle>,
     pub tab: Vec<FocusHandle>,
+    /// Campo de pergunta do chat. O modelo e o dono do texto (`App::chat_input`); o campo so o
+    /// espelha (`sync_chat`).
+    pub chat: Entity<TextareaState>,
+    back: FocusHandle,
+    new_chat: FocusHandle,
+    gear: FocusHandle,
+    send: FocusHandle,
+    stop: FocusHandle,
+    retry: FocusHandle,
+    preview: FocusHandle,
+    /// Um por resposta: crescem sob demanda (a conversa nao tem limite de mensagens).
+    copy: RefCell<Vec<FocusHandle>>,
+    /// Dialogo da previa da nuvem e seus botoes.
+    pub consent: FocusHandle,
+    consent_close: FocusHandle,
+    consent_cancel: FocusHandle,
+    consent_send: FocusHandle,
+    scroll: ScrollHandle,
+    /// (mensagens, tamanho do texto chegando) do ultimo quadro: so quando muda a rolagem vai ao
+    /// fim, senao a pessoa nao conseguiria subir para reler enquanto a resposta chega.
+    seen: Cell<(usize, usize)>,
+    consent_open: Cell<bool>,
 }
 
 impl AnalysisFocus {
-    pub fn new<T: 'static>(cx: &mut gpui::Context<T>) -> AnalysisFocus {
+    pub fn new<T: 'static>(
+        state: &Entity<HubState>,
+        window: &mut Window,
+        cx: &mut gpui::Context<T>,
+    ) -> AnalysisFocus {
+        let change = state.clone();
+        let submit = state.clone();
+        let chat = new_area(
+            window,
+            cx,
+            analysis::COMPOSER_PLACEHOLDER,
+            // Imediato (nao `dispatch_later`): o modelo precisa ter o texto antes do proximo
+            // desenho, senao o espelho `sync_chat` devolveria ao campo o valor antigo.
+            move |text, cx| dispatch(&change, Msg::ChatInput(text), cx),
+            move |cx| dispatch(&submit, Msg::ChatSubmit, cx),
+        );
+        let stop = || cx.focus_handle().tab_stop(true);
         AnalysisFocus {
             filter: (0..FILTERS.len())
                 .map(|_| cx.focus_handle().tab_stop(true))
                 .collect(),
             tab: (0..2).map(|_| cx.focus_handle().tab_stop(true)).collect(),
+            chat,
+            back: stop(),
+            new_chat: stop(),
+            gear: stop(),
+            send: stop(),
+            stop: stop(),
+            retry: stop(),
+            preview: stop(),
+            copy: RefCell::new(Vec::new()),
+            consent: cx.focus_handle(),
+            consent_close: stop(),
+            consent_cancel: stop(),
+            consent_send: stop(),
+            scroll: ScrollHandle::new(),
+            seen: Cell::new((0, 0)),
+            consent_open: Cell::new(false),
         }
     }
+
+    /// Devolve ao campo o texto do modelo (limpar depois de enviar, pergunta pronta de "Perguntar
+    /// ao assistente"). So escreve se diferir: `set_value` recoloca o cursor.
+    pub fn sync_chat(&self, text: &str, window: &mut Window, cx: &mut App) {
+        sync_area(&self.chat, text, window, cx);
+    }
+
+    /// Ao abrir a previa o teclado entra nela: sem isso Tab/Enter agiriam na tela de tras (o
+    /// `occlude` so barra o mouse).
+    pub fn sync_consent(&self, open: bool, window: &mut Window, cx: &mut App) {
+        if open && !self.consent_open.get() {
+            window.focus(&self.consent, cx);
+        }
+        self.consent_open.set(open);
+    }
+
+    fn copy_handle(&self, i: usize, cx: &App) -> FocusHandle {
+        let mut pool = self.copy.borrow_mut();
+        while pool.len() <= i {
+            pool.push(cx.focus_handle().tab_stop(true));
+        }
+        pool[i].clone()
+    }
+}
+
+/// A previa da nuvem esta aberta? (a raiz leva o foco do teclado para ela)
+pub fn consent_open(app: &Model) -> bool {
+    analysis::shown_consent(app).is_some()
+}
+
+/// Fecha o `Msg` num clique, adiado para depois do callback (regra de `dispatch_later`).
+fn act(state: &Entity<HubState>, msg: Msg) -> impl Fn(&mut Window, &mut App) + 'static {
+    let state = state.clone();
+    move |_, cx| dispatch_later(&state, msg.clone(), cx)
 }
 
 pub fn render(
@@ -126,7 +225,9 @@ pub fn render(
     app: &Model,
     state: &Entity<HubState>,
     focus: &AnalysisFocus,
+    cx: &App,
 ) -> AnyElement {
+    let cited = analysis::cited_findings(app);
     let root = div()
         .id("analise-tela")
         .flex()
@@ -143,6 +244,7 @@ pub fn render(
             usize::from(app.analysis_tab == AnalysisTab::Chat),
             t,
         )
+        .label("Painel da análise")
         .focus_handles(focus.tab.clone())
         .on_select(move |i, _, cx| {
             let tab = if i == 0 {
@@ -153,9 +255,13 @@ pub fn render(
             dispatch_later(&tab_state, Msg::AnalysisTab(tab), cx);
         });
         let body = if app.analysis_tab == AnalysisTab::Chat {
-            assistant_panel(t, app)
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(assistant_panel(t, app, state, focus, cx))
+                .into_any_element()
         } else {
-            findings_panel(t, app, state, focus, &[])
+            findings_panel(t, app, state, focus, &cited)
         };
         return root
             .flex_col()
@@ -163,41 +269,1056 @@ pub fn render(
             .child(body)
             .into_any_element();
     }
-    root.child(findings_panel(t, app, state, focus, &[]))
+    root.child(findings_panel(t, app, state, focus, &cited))
         .child(
             div()
                 .flex_none()
                 .w(px(ASSISTANT_WIDTH))
                 .h_full()
-                .child(assistant_panel(t, app)),
+                .child(assistant_panel(t, app, state, focus, cx)),
         )
         .into_any_element()
 }
 
-/// Painel do assistente: a Tarefa 30 o desenha inteiro; aqui só o lugar dele, com o modelo e onde
-/// roda, para a janela não ficar com um buraco.
-fn assistant_panel(t: &'static Tokens, app: &Model) -> AnyElement {
+// ---- painel do assistente ----
+
+/// O cartao do painel: sem o respiro de 24 do `Card` (cada parte pinta o seu) e com os cantos
+/// cortando o que rola por dentro.
+fn panel_card(t: &'static Tokens) -> Card {
     Card::new(t)
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
+        .p(px(0.0))
         .h_full()
         .w_full()
+        .min_h_0()
+        .overflow_hidden()
+}
+
+fn assistant_panel(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &AnalysisFocus,
+    cx: &App,
+) -> AnyElement {
+    if let Some(open) = analysis::open_conversation(app) {
+        return conversation_panel(t, app, state, focus, open, cx);
+    }
+    if analysis::assistant_off(&app.snapshot.assistant.settings) {
+        return off_panel(t, state);
+    }
+    idle_panel(t, app, state)
+}
+
+fn small_caps(t: &Tokens, text: &'static str) -> Div {
+    div()
+        .text_size(px(12.0))
+        .font_weight(fonts::weight(600))
+        .text_color(t.muted)
+        .child(text.to_uppercase())
+}
+
+fn divider(t: &Tokens) -> Div {
+    div().flex_none().h(px(1.0)).w_full().bg(t.divider)
+}
+
+fn panel_title(t: &'static Tokens, state: &Entity<HubState>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .min_h(px(32.0))
         .child(
             div()
-                .text_size(px(15.0))
-                .font_weight(fonts::weight(600))
-                .child("Assistente"),
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(32.0))
+                        .rounded_full()
+                        .bg(t.surface_2)
+                        .child(icon(Icon::Sparkle, px(16.0), t.text)),
+                )
+                .child(
+                    div()
+                        .id("assistente-titulo-1")
+                        .role(Role::Heading)
+                        .text_size(px(15.0))
+                        .font_weight(fonts::weight(600))
+                        .child("Assistente"),
+                ),
+        )
+        .child(
+            IconButton::new("assistente-configurar", Icon::Settings, t)
+                .glyph_color(t.muted)
+                .aria_label("Configurar assistente")
+                .ring_gap(t.surface)
+                .on_click(act(state, Msg::ConfigureAssistant)),
+        )
+}
+
+/// "Assistente desligado" (artboard Estados): nada sai deste computador.
+fn off_panel(t: &'static Tokens, state: &Entity<HubState>) -> AnyElement {
+    panel_card(t)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(12.0))
+                .p(px(24.0))
+                .child(panel_title(t, state))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(44.0))
+                        .rounded_full()
+                        .bg(t.surface_2)
+                        .child(icon(Icon::Sparkle, px(20.0), t.muted)),
+                )
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(fonts::weight(600))
+                        .child(analysis::OFF_TITLE),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .line_height(px(20.15))
+                        .text_color(t.muted)
+                        .child(analysis::OFF_TEXT),
+                )
+                .child(
+                    Button::new(
+                        "assistente-ir-ajustes",
+                        "Ir para Ajustes",
+                        Variant::Outline,
+                        t,
+                    )
+                    .ring_gap(t.surface)
+                    .on_click(act(state, Msg::SelectScreen(Screen::Settings))),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Sem conversa aberta (artboard Analise, coluna direita): onde roda, o convite, "Comece por" e
+/// as conversas anteriores.
+fn idle_panel(t: &'static Tokens, app: &Model, state: &Entity<HubState>) -> AnyElement {
+    let settings = &app.snapshot.assistant.settings;
+    let mut col = div()
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .p(px(24.0))
+        .child(panel_title(t, state));
+    if let Some((model, place)) = analysis::assistant_parts(settings) {
+        col = col.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .font_family(MONO)
+                        .text_size(px(12.0))
+                        .child(SharedString::from(model)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(px(22.0))
+                        .px(px(8.0))
+                        .rounded_full()
+                        .bg(t.surface_2)
+                        .text_color(t.muted)
+                        .text_size(px(12.0))
+                        .child(SharedString::from(place)),
+                ),
+        );
+    }
+    col = col
+        .child(
+            div()
+                .text_size(px(13.0))
+                .line_height(px(20.15))
+                .text_color(t.muted)
+                .child(analysis::IDLE_TEXT),
+        )
+        .child(
+            Button::new(
+                "assistente-conversar",
+                "Conversar sobre estes achados",
+                Variant::Primary,
+                t,
+            )
+            .icon(Icon::Sparkle)
+            .ring_gap(t.surface)
+            .on_click(act(state, Msg::StartConversation)),
+        )
+        .child(div().flex().justify_center().child(link(
+            t,
+            "assistente-ver".into(),
+            "Ver o que o assistente vê",
+            Box::new(act(state, Msg::ShowEnvelope)),
+        )))
+        .child(divider(t))
+        .child(small_caps(t, "Comece por"))
+        .child(div().flex().flex_col().items_start().gap(px(8.0)).children(
+            analysis::STARTERS.iter().enumerate().map(|(i, q)| {
+                let st = state.clone();
+                let question = (*q).to_string();
+                div()
+                    .id(SharedString::from(format!("comece-{i}")))
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .min_h(px(36.0))
+                    .px(px(14.0))
+                    .py(px(6.0))
+                    .rounded(px(18.0))
+                    .border_1()
+                    .border_color(t.divider)
+                    .text_size(px(13.0))
+                    .line_height(px(17.5))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(t.surface_2))
+                    .focus_visible(focus::style(t, t.surface))
+                    .on_click(move |_, _, cx| {
+                        // A pergunta fica pronta no campo, sem enviar: na nuvem o envio so
+                        // pode sair depois da previa aprovada.
+                        dispatch_later(&st, Msg::StartConversation, cx);
+                        dispatch_later(&st, Msg::ChatInput(question.clone()), cx);
+                    })
+                    .child(*q)
+            }),
+        ));
+    let items = analysis::conversations_of_book(app);
+    if !items.is_empty() {
+        let armed = app.confirm_delete_all.is_some();
+        col = col
+            .child(divider(t))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(small_caps(t, "Conversas anteriores"))
+                    .child(
+                        Button::new(
+                            "conversas-apagar-todas",
+                            analysis::delete_all_label(armed),
+                            if armed {
+                                Variant::DangerFilled
+                            } else {
+                                Variant::Danger
+                            },
+                            t,
+                        )
+                        .size(ButtonSize::Small)
+                        .ring_gap(t.surface)
+                        .on_click(act(state, Msg::DeleteAllConversations)),
+                    ),
+            )
+            .child(
+                div().flex().flex_col().mt(px(-6.0)).children(
+                    items
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, c)| conversation_row(t, app, state, i, c)),
+                ),
+            );
+    }
+    col = col.child(
+        div()
+            .flex()
+            .gap(px(8.0))
+            .text_size(px(12.0))
+            .line_height(px(18.0))
+            .text_color(t.muted)
+            .child(div().pt(px(1.0)).child(icon(Icon::Info, px(14.0), t.muted)))
+            .child(analysis::SAVED_NOTE),
+    );
+    panel_card(t)
+        .child(
+            div()
+                .id("assistente-parado")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(col),
+        )
+        .into_any_element()
+}
+
+fn conversation_row(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    i: usize,
+    c: &ConversationSummary,
+) -> Div {
+    let open = state.clone();
+    let id = c.id.clone();
+    let when = crate::ui_model::time::date_time(&c.created_at, app.offset);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .py(px(10.0))
+        .border_t_1()
+        .border_color(t.divider)
+        .child(
+            div()
+                .id(SharedString::from(format!("conversa-{i}")))
+                .role(Role::Link)
+                .tab_index(0)
+                .flex_1()
+                .min_w_0()
+                .cursor_pointer()
+                .rounded(px(8.0))
+                .focus_visible(focus::style(t, t.surface))
+                .on_click({
+                    let id = id.clone();
+                    move |_, _, cx| dispatch_later(&open, Msg::OpenConversation(id.clone()), cx)
+                })
+                .child(
+                    div()
+                        .font_weight(fonts::weight(500))
+                        .child(SharedString::from(c.title.clone())),
+                )
+                .when_some(when, |d, w| {
+                    d.child(
+                        div()
+                            .mt(px(2.0))
+                            .text_size(px(12.0))
+                            .text_color(t.muted)
+                            .child(SharedString::from(w)),
+                    )
+                }),
+        )
+        .child(
+            IconButton::new(
+                SharedString::from(format!("conversa-apagar-{i}")),
+                Icon::Trash,
+                t,
+            )
+            .glyph_color(t.muted)
+            .glyph_size(16.0)
+            .aria_label("Apagar conversa")
+            .ring_gap(t.surface)
+            .on_click(act(state, Msg::AskDeleteConversation(id))),
+        )
+}
+
+/// A conversa (artboard AnaliseConversa): cabecalho, contexto, mensagens que rolam e o campo de
+/// pergunta fixo no pe.
+fn conversation_panel(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &AnalysisFocus,
+    open: &OpenConversation,
+    cx: &App,
+) -> AnyElement {
+    let view = &app.snapshot.assistant;
+    let settings = &view.settings;
+    let busy = view.busy;
+    let awaiting = analysis::awaiting_cloud_consent(app).is_some();
+    let title = open_title(app, open);
+
+    let header = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(12.0))
+        .py(px(14.0))
+        .border_b_1()
+        .border_color(t.divider)
+        .child(
+            IconButton::new("conversa-voltar", Icon::ChevronLeft, t)
+                .aria_label("Voltar às conversas")
+                .ring_gap(t.surface)
+                .focus(&focus.back)
+                .on_click(act(state, Msg::CloseConversation)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .id("assistente-titulo-2")
+                        .role(Role::Heading)
+                        .text_size(px(15.0))
+                        .font_weight(fonts::weight(600))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(SharedString::from(title)),
+                )
+                .child(
+                    div()
+                        .mt(px(2.0))
+                        .text_size(px(12.0))
+                        .text_color(t.muted)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(SharedString::from(analysis::chat_subtitle(settings))),
+                ),
+        )
+        .child(
+            IconButton::new("conversa-nova", Icon::Plus, t)
+                .glyph_color(t.muted)
+                .aria_label("Nova conversa")
+                .ring_gap(t.surface)
+                .focus(&focus.new_chat)
+                .on_click(act(state, Msg::StartConversation)),
+        )
+        .child(
+            IconButton::new("conversa-configurar", Icon::Settings, t)
+                .glyph_color(t.muted)
+                .aria_label("Configurar assistente")
+                .ring_gap(t.surface)
+                .focus(&focus.gear)
+                .on_click(act(state, Msg::ConfigureAssistant)),
+        );
+
+    let context = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(16.0))
+        .py(px(10.0))
+        .bg(t.surface_2)
+        .text_size(px(12.0))
+        .text_color(t.muted)
+        .child(icon(Icon::Info, px(14.0), t.muted))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(SharedString::from(analysis::context_line(app))),
+        )
+        .child(link_small(
+            t,
+            "conversa-ver".into(),
+            "Ver",
+            Box::new(act(state, Msg::ShowEnvelope)),
+        ));
+
+    // Mensagens.
+    let last = open.messages.len().saturating_sub(1);
+    let tail = analysis::tail(open, busy, awaiting);
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .gap(px(18.0))
+        .px(px(16.0))
+        .py(px(18.0));
+    if analysis::data_changed(app) {
+        list = list.child(changed_banner(t, state));
+    }
+    for (i, m) in open.messages.iter().enumerate() {
+        list = list.child(message(t, app, state, focus, m, i == last, tail, cx));
+    }
+    let streaming_len = match (busy, view.streaming.as_deref()) {
+        (true, Some(partial)) => {
+            list = list.child(streaming(t, app, partial));
+            partial.len()
+        }
+        (true, None) => {
+            list = list.child(streaming(t, app, ""));
+            0
+        }
+        _ => 0,
+    };
+    let seen = (open.messages.len(), streaming_len);
+    if focus.seen.get() != seen {
+        focus.seen.set(seen);
+        focus.scroll.scroll_to_bottom();
+    }
+    let messages = div()
+        .id("conversa-mensagens")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(&focus.scroll)
+        .child(list);
+
+    let foot = if awaiting {
+        awaiting_foot(t, state, focus)
+    } else {
+        composer(t, app, state, focus)
+    };
+    panel_card(t)
+        .child(header)
+        .child(context)
+        .child(messages)
+        .child(foot)
+        .into_any_element()
+}
+
+/// O titulo da conversa. As conversas todas se chamam "Análise de <mês>"; o do design e o da
+/// pessoa, mas o nucleo so guarda esse, entao e ele que aparece.
+fn open_title(app: &Model, open: &OpenConversation) -> String {
+    app.snapshot
+        .assistant
+        .conversations
+        .iter()
+        .find(|c| c.id == open.id)
+        .map(|c| c.title.clone())
+        .unwrap_or_else(|| "Conversa".to_string())
+}
+
+fn changed_banner(t: &'static Tokens, state: &Entity<HubState>) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(10.0))
+        .p(px(12.0))
+        .rounded(px(14.0))
+        .bg(t.surface_2)
+        .text_size(px(13.0))
+        .child(icon(Icon::Warning, px(16.0), t.warning))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child("Os dados mudaram desde o início desta conversa"),
+        )
+        .child(
+            Button::new("conversa-dados-nova", "Nova conversa", Variant::Outline, t)
+                .size(ButtonSize::Small)
+                .ring_gap(t.surface_2)
+                .on_click(act(state, Msg::StartConversation)),
+        )
+}
+
+fn avatar(t: &Tokens) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(28.0))
+        .rounded_full()
+        .bg(t.highlight)
+        .child(icon(Icon::Sparkle, px(14.0), t.on_highlight))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn message(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &AnalysisFocus,
+    m: &MessageView,
+    is_last: bool,
+    tail: Tail,
+    cx: &App,
+) -> AnyElement {
+    let label = analysis::message_label(m.role, &m.id, app.offset);
+    match m.role {
+        MessageRole::User => {
+            let mut col = div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .max_w(px(320.0))
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .rounded(px(18.0))
+                        .rounded_br(px(6.0))
+                        .bg(t.surface_2)
+                        .text_size(px(14.0))
+                        .line_height(px(21.0))
+                        .child(SharedString::from(
+                            analysis::mask(app, &m.content).into_owned(),
+                        )),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(t.muted)
+                        .child(SharedString::from(label)),
+                );
+            if is_last && tail == Tail::Unanswered {
+                col = col.child(retry_button(t, state, focus, "Tentar de novo"));
+            }
+            col.into_any_element()
+        }
+        MessageRole::Error => error_card(
+            t,
+            app,
+            state,
+            focus,
+            &analysis::mask(app, &m.content),
+            is_last && tail == Tail::Failed,
+        ),
+        MessageRole::Assistant => {
+            assistant_message(t, app, state, focus, m, &label, is_last, tail, cx)
+        }
+    }
+}
+
+fn retry_button(
+    t: &'static Tokens,
+    state: &Entity<HubState>,
+    focus: &AnalysisFocus,
+    label: &'static str,
+) -> Button {
+    Button::new("conversa-tentar", label, Variant::Outline, t)
+        .size(ButtonSize::Small)
+        .ring_gap(t.surface)
+        .focus(&focus.retry)
+        .on_click(act(state, Msg::ChatRetry))
+}
+
+/// "Não consegui falar com o OpenRouter": o texto e o erro que o nucleo guardou (rede, chave,
+/// modelo), e nao uma frase fixa sobre internet, que seria falsa para uma chave recusada.
+fn error_card(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &AnalysisFocus,
+    text: &str,
+    with_retry: bool,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(10.0))
+        .p(px(16.0))
+        .rounded(px(18.0))
+        .bg(t.surface_2)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(icon(Icon::StatusDiamond, px(20.0), t.warning))
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(fonts::weight(600))
+                        .child(SharedString::from(analysis::error_title(
+                            &app.snapshot.assistant.settings,
+                        ))),
+                ),
         )
         .child(
             div()
                 .text_size(px(13.0))
+                .line_height(px(20.15))
                 .text_color(t.muted)
-                .child(SharedString::from(assistant_status(
+                .child(SharedString::from(text.to_string())),
+        )
+        .when(with_retry, |d| {
+            d.child(retry_button(t, state, focus, "Tentar de novo"))
+        })
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assistant_message(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &AnalysisFocus,
+    m: &MessageView,
+    label: &str,
+    is_last: bool,
+    tail: Tail,
+    cx: &App,
+) -> AnyElement {
+    let reply = analysis::masked_reply(&m.content, app.hide_values);
+    let sources = analysis::reply_sources(&app.analysis.findings, &m.content);
+    let mut body = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(markdown::view(t, &reply));
+    if !sources.is_empty() {
+        body = body.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.0))
+                .mt(px(10.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(t.muted)
+                        .child("Com base em"),
+                )
+                .children(sources.iter().filter_map(|i| {
+                    let f = app.analysis.findings.get(*i)?;
+                    Some(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .h(px(26.0))
+                            .px(px(10.0))
+                            .rounded_full()
+                            .bg(t.surface_2)
+                            .text_size(px(12.0))
+                            .font_weight(fonts::weight(500))
+                            .child(severity_mark(t, f.severity, 12.0))
+                            .child(SharedString::from(
+                                analysis::mask(app, &analysis::source_label(&f.title)).into_owned(),
+                            )),
+                    )
+                })),
+        );
+        // Um link por destino distinto: dois achados de Lancamentos nao viram dois links iguais.
+        let mut seen: Vec<&'static str> = Vec::new();
+        let mut links = div()
+            .flex()
+            .flex_wrap()
+            .gap_x(px(16.0))
+            .gap_y(px(2.0))
+            .mt(px(6.0));
+        for i in &sources {
+            let Some(f) = app.analysis.findings.get(*i) else {
+                continue;
+            };
+            let dest = destination(f.kind);
+            if seen.contains(&dest.label) {
+                continue;
+            }
+            seen.push(dest.label);
+            links = links.child(link(
+                t,
+                format!("citado-{i}-ver"),
+                dest.label,
+                Box::new(act(state, Msg::SelectScreen(dest.screen))),
+            ));
+        }
+        body = body.child(links);
+    }
+    let copied =
+        app.is_copied(CopyTarget::Reply) && app.copied_reply.as_deref() == Some(m.id.as_str());
+    let index = app
+        .snapshot
+        .assistant
+        .open
+        .as_ref()
+        .and_then(|o| o.messages.iter().position(|x| x.id == m.id))
+        .unwrap_or(0);
+    body = body.child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .mt(px(6.0))
+            .text_size(px(12.0))
+            .text_color(t.muted)
+            .child(SharedString::from(label.to_string()))
+            .child(
+                IconButton::new(
+                    SharedString::from(format!("resposta-copiar-{index}")),
+                    if copied { Icon::Check } else { Icon::Copy },
+                    t,
+                )
+                .glyph_size(15.0)
+                .glyph_color(t.muted)
+                .box_size(28.0)
+                .aria_label(if copied { "Copiado" } else { "Copiar resposta" })
+                .ring_gap(t.surface)
+                .focus(&focus.copy_handle(index, cx))
+                .on_click(act(state, Msg::CopyReply(m.id.clone()))),
+            ),
+    );
+    body = body.child(
+        div()
+            .text_size(px(11.0))
+            .text_color(t.muted)
+            .child(SharedString::from(analysis::reply_notes(m).join(" · "))),
+    );
+    if is_last && tail == Tail::Interrupted {
+        body = body.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(14.0))
+                .gap_y(px(8.0))
+                .mt(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(px(24.0))
+                        .px(px(10.0))
+                        .rounded_full()
+                        .bg(t.surface_2)
+                        .text_color(t.muted)
+                        .text_size(px(12.0))
+                        .font_weight(fonts::weight(600))
+                        .child(analysis::INTERRUPTED_LABEL),
+                )
+                // Sem "Continuar" (default 6c da spec): o nucleo nao retoma de onde parou.
+                .child(link_text(
+                    t,
+                    "conversa-gerar".into(),
+                    "Gerar de novo",
+                    Box::new(act(state, Msg::ChatRetry)),
+                )),
+        );
+    }
+    div()
+        .flex()
+        .gap(px(10.0))
+        .child(avatar(t))
+        .child(body)
+        .into_any_element()
+}
+
+/// Resposta chegando: texto puro mascarado (o Markdown so entra quando ela termina: um numero
+/// cortado entre dois pedacos nao seria reconhecido pela mascara num parse incremental) e o
+/// "Escrevendo…" com o ponto piscando. O ponto nunca some: sem ele a linha pularia de altura.
+fn streaming(t: &'static Tokens, app: &Model, partial: &str) -> AnyElement {
+    let shown = if app.hide_values {
+        analysis::mask_streaming(&analysis::plain_text(partial))
+    } else {
+        partial.to_string()
+    };
+    let dot = if app.motion.cursor_on() {
+        t.accent
+    } else {
+        t.accent.opacity(0.0)
+    };
+    div()
+        .flex()
+        .gap(px(10.0))
+        .child(avatar(t))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .when(!shown.is_empty(), |d| d.child(markdown::plain(t, &shown)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_size(px(12.0))
+                        .font_weight(fonts::weight(600))
+                        .text_color(t.accent)
+                        .child(div().size(px(6.0)).rounded_full().bg(dot))
+                        .child(analysis::WRITING_LABEL),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Pe da conversa de nuvem que espera aprovacao: nada saiu, e o campo de pergunta da lugar ao
+/// caminho para a previa (que tambem abre sozinha ao comecar a conversa).
+fn awaiting_foot(t: &'static Tokens, state: &Entity<HubState>, focus: &AnalysisFocus) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .flex_col()
+        .gap(px(12.0))
+        .p(px(12.0))
+        .border_t_1()
+        .border_color(t.divider)
+        .child(
+            div()
+                .text_size(px(13.0))
+                .line_height(px(19.5))
+                .text_color(t.muted)
+                .child(analysis::AWAITING_TEXT),
+        )
+        .child(
+            div().flex().justify_end().child(
+                Button::new(
+                    "conversa-previa",
+                    "Ver prévia e enviar",
+                    Variant::Primary,
+                    t,
+                )
+                .ring_gap(t.surface)
+                .focus(&focus.preview)
+                .on_click(act(state, Msg::ShowCloudPreview)),
+            ),
+        )
+}
+
+fn composer(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &AnalysisFocus,
+) -> Div {
+    let busy = app.snapshot.assistant.busy;
+    let can_send = !busy && !app.chat_input.trim().is_empty();
+    let action: AnyElement = if busy {
+        Button::new("conversa-parar", "Parar", Variant::Outline, t)
+            .size(ButtonSize::Small)
+            .ring_gap(t.surface_2)
+            .focus(&focus.stop)
+            .on_click(act(state, Msg::ChatStop))
+            .into_any_element()
+    } else {
+        Button::new("conversa-enviar", "Enviar", Variant::Primary, t)
+            .size(ButtonSize::Small)
+            .disabled(!can_send)
+            .ring_gap(t.surface_2)
+            .focus(&focus.send)
+            .on_click(act(state, Msg::ChatSubmit))
+            .into_any_element()
+    };
+    div()
+        .flex()
+        .flex_none()
+        .flex_col()
+        .gap(px(8.0))
+        .p(px(12.0))
+        .border_t_1()
+        .border_color(t.divider)
+        .child(
+            div()
+                .flex()
+                .items_end()
+                .gap(px(8.0))
+                .py(px(6.0))
+                .pl(px(14.0))
+                .pr(px(6.0))
+                .rounded(px(20.0))
+                .bg(t.surface_2)
+                .child(TextArea::new(&focus.chat, t).aria_label("Mensagem para o assistente"))
+                .child(action),
+        )
+        .child(
+            div()
+                .px(px(4.0))
+                .text_size(px(12.0))
+                .line_height(px(17.4))
+                .text_color(t.muted)
+                .child(SharedString::from(analysis::destination_note(
                     &app.snapshot.assistant.settings,
                 ))),
         )
-        .into_any_element()
+}
+
+/// Dialogo "Enviar para a nuvem?": o envelope **desta conversa** e as mensagens que vao no
+/// pedido (o que de fato sai), modelo, retencao e o aviso de valores ocultos. Na tela o texto
+/// segue o "Ocultar valores"; o que sai nunca e mascarado. Esc e o scrim so fecham; so o
+/// "Cancelar" pode apagar a abertura recem-criada.
+pub fn consent_dialog(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &AnalysisFocus,
+) -> Option<AnyElement> {
+    let open = analysis::shown_consent(app)?;
+    let cloud = &app.snapshot.assistant.settings.cloud;
+    let fact = |label: &'static str, value: String| {
+        div()
+            .flex()
+            .gap(px(8.0))
+            .text_size(px(13.0))
+            .child(div().text_color(t.muted).child(label))
+            .child(SharedString::from(value))
+    };
+    let close = state.clone();
+    Some(
+        Modal::new("previa-nuvem-modal", t)
+            .focus(&focus.consent)
+            .title(analysis::PREVIEW_TITLE)
+            .reduce_motion(app.motion.reduce())
+            .close_focus(&focus.consent_close)
+            .on_close(move |_, cx| dispatch_later(&close, Msg::ClosePreview, cx))
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .line_height(px(19.5))
+                    .text_color(t.muted)
+                    .child(analysis::preview_intro(open)),
+            )
+            .child(
+                div()
+                    .id("previa-texto")
+                    .h(px(220.0))
+                    .overflow_y_scroll()
+                    .p(px(12.0))
+                    .rounded(px(12.0))
+                    .bg(t.surface_2)
+                    .text_size(px(12.0))
+                    .line_height(px(18.0))
+                    .child(SharedString::from(analysis::preview_shown(app, open))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(px(24.0))
+                    .gap_y(px(4.0))
+                    .child(fact("Modelo", cloud.model.trim().to_string()))
+                    .child(fact(
+                        "Retenção",
+                        analysis::retention_value(cloud.deny_data_collection).to_string(),
+                    )),
+            )
+            .children(analysis::hidden_values_note(app).map(|note| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_size(px(12.0))
+                    .text_color(t.muted)
+                    .child(icon(Icon::Info, px(14.0), t.muted))
+                    .child(note)
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(
+                        Button::new("previa-cancelar", "Cancelar", Variant::Ghost, t)
+                            .ring_gap(t.surface)
+                            .focus(&focus.consent_cancel)
+                            .on_click(act(state, Msg::CancelPreview)),
+                    )
+                    .child(
+                        Button::new("previa-enviar", analysis::PREVIEW_SEND, Variant::Primary, t)
+                            .ring_gap(t.surface)
+                            .focus(&focus.consent_send)
+                            .on_click(act(state, Msg::ApproveCloudSend)),
+                    ),
+            )
+            .into_any_element(),
+    )
 }
 
 /// `cited`: indices (na lista inteira) dos achados que a conversa citou; a Tarefa 30 passa o
@@ -389,6 +1510,37 @@ fn link(t: &'static Tokens, id: String, label: &str, on: LinkAction) -> impl Int
         .child(icon(Icon::ChevronRight, px(14.0), t.accent))
 }
 
+/// Link de texto sem seta (o "Ver" do contexto e o "Gerar de novo"): so o que e acao.
+fn link_text(t: &'static Tokens, id: String, label: &str, on: LinkAction) -> impl IntoElement {
+    link_sized(t, id, label, 13.0, on)
+}
+
+fn link_small(t: &'static Tokens, id: String, label: &str, on: LinkAction) -> impl IntoElement {
+    link_sized(t, id, label, 12.0, on)
+}
+
+fn link_sized(
+    t: &'static Tokens,
+    id: String,
+    label: &str,
+    size: f32,
+    on: LinkAction,
+) -> impl IntoElement {
+    div()
+        .id(SharedString::from(id))
+        .role(Role::Link)
+        .tab_index(0)
+        .flex_none()
+        .rounded_full()
+        .text_size(px(size))
+        .font_weight(fonts::weight(600))
+        .text_color(t.accent)
+        .cursor_pointer()
+        .focus_visible(focus::style(t, t.surface))
+        .on_click(move |_, window, cx| on(window, cx))
+        .child(SharedString::from(label.to_string()))
+}
+
 fn finding_row(
     t: &'static Tokens,
     app: &Model,
@@ -572,6 +1724,7 @@ fn comparison_bars(t: &'static Tokens, app: &Model, severity: Severity, c: &Comp
 mod tests {
     use super::*;
     use crate::advisor::{Figure, FindingKind};
+    use crate::assistant::view::MessageRole;
     use crate::hub::snapshot::Snapshot;
     use crate::ui_model::app::Screen;
     use crate::ui_model::app::tests::app_with;
@@ -587,19 +1740,22 @@ mod tests {
 
     impl Render for Probe {
         fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let app_cx: &App = cx;
             let app = &self.state.read(cx).app;
             let t = Tokens::of(self.dark);
             let body = if self.cited.is_empty() {
-                render(t, app, &self.state, &self.focus)
+                render(t, app, &self.state, &self.focus, app_cx)
             } else {
                 findings_panel(t, app, &self.state, &self.focus, &self.cited)
             };
             div()
+                .relative()
                 .w(px(1400.0))
                 .h(px(900.0))
                 .flex()
                 .flex_col()
                 .child(body)
+                .children(consent_dialog(t, app, &self.state, &self.focus))
         }
     }
 
@@ -663,11 +1819,11 @@ mod tests {
         app.analysis_tab = tab;
         let mut cx = TestAppContext::single();
         let state = cx.new(|_| HubState::new(app));
-        let (_view, window) = cx.add_window_view(|_, cx| Probe {
+        let (_view, window) = cx.add_window_view(|window, cx| Probe {
+            focus: AnalysisFocus::new(&state, window, cx),
             state,
             dark,
             cited,
-            focus: AnalysisFocus::new(cx),
         });
         window.update(|w, cx| w.draw(cx).clear(cx));
     }
@@ -733,6 +1889,192 @@ mod tests {
                 false,
                 AnalysisTab::Findings,
                 vec![0, 2],
+                dark,
+                1400.0,
+            );
+        }
+    }
+
+    fn chat_message(role: MessageRole, content: &str, interrupted: bool) -> MessageView {
+        MessageView {
+            id: ulid::Ulid::generate().to_string(),
+            role,
+            content: content.into(),
+            sent_to_cloud: role == MessageRole::Assistant,
+            deny_data_collection: Some(true),
+            provider: None,
+            model: Some("deepseek/deepseek-v4.1-flash".into()),
+            tokens_in: Some(1200),
+            tokens_out: Some(300),
+            interrupted,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mount_chat(
+        messages: Vec<MessageView>,
+        busy: bool,
+        streaming: Option<&str>,
+        provider: crate::assistant::settings::ProviderChoice,
+        consent: bool,
+        hide: bool,
+        dark: bool,
+        width: f32,
+    ) {
+        use crate::assistant::view::AssistantView;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx, _tx) = app_with(Snapshot::default(), dir.path().to_path_buf());
+        app.screen = Screen::Analysis;
+        app.window_size = WinSize::new(width, 900.0);
+        app.analysis_tab = AnalysisTab::Chat;
+        app.hide_values = hide;
+        app.analysis.findings = all_kinds();
+        let mut view = AssistantView::default();
+        view.settings.provider = provider;
+        view.settings.cloud.enabled = true;
+        view.settings.cloud.model = "deepseek/deepseek-v4.1-flash".into();
+        view.settings.local.model = Some("llama3.1:8b".into());
+        view.busy = busy;
+        view.streaming = streaming.map(Into::into);
+        view.conversations = vec![ConversationSummary {
+            id: "C1".into(),
+            book: app.book,
+            title: "Análise de novembro 2026".into(),
+            created_at: "2026-11-27T15:31:00Z".into(),
+        }];
+        if !messages.is_empty() {
+            view.open = Some(OpenConversation {
+                id: "C1".into(),
+                book: app.book,
+                envelope: "resumo".into(),
+                messages,
+                needs_cloud_consent: consent,
+            });
+        }
+        app.snapshot.assistant = view;
+        app.envelope_now = "outro resumo".into();
+        if consent {
+            app.consent_preview = Some("C1".into());
+        }
+        let mut cx = TestAppContext::single();
+        let state = cx.new(|_| HubState::new(app));
+        let (_view, window) = cx.add_window_view(|window, cx| Probe {
+            focus: AnalysisFocus::new(&state, window, cx),
+            state,
+            dark,
+            cited: vec![0],
+        });
+        window.update(|w, cx| w.draw(cx).clear(cx));
+    }
+
+    #[test]
+    fn monta_o_painel_do_assistente_em_todos_os_estados() {
+        use crate::assistant::settings::ProviderChoice::{Cloud, Local, None as Off};
+        let reply = "# Resumo
+
+- **Lazer:** R$ 864,95 para R$ 800,00
+- [x] ok
+
+`x` e *y*
+
+                     | a | b |
+|---|---|
+| 1 | 2 |";
+        let talk = |extra: Vec<MessageView>| {
+            let mut m = vec![
+                chat_message(MessageRole::User, "Por que Lazer estourou?", false),
+                chat_message(MessageRole::Assistant, reply, false),
+            ];
+            m.extend(extra);
+            m
+        };
+        for dark in [true, false] {
+            for width in [1400.0, 760.0] {
+                // Parado, com conversas anteriores; e desligado.
+                mount_chat(Vec::new(), false, None, Cloud, false, false, dark, width);
+                mount_chat(Vec::new(), false, None, Local, false, true, dark, width);
+                mount_chat(Vec::new(), false, None, Off, false, false, dark, width);
+                // Conversa pronta, com e sem "Ocultar valores".
+                for hide in [false, true] {
+                    mount_chat(
+                        talk(Vec::new()),
+                        false,
+                        None,
+                        Cloud,
+                        false,
+                        hide,
+                        dark,
+                        width,
+                    );
+                }
+                // Resposta chegando, vazia e com texto.
+                mount_chat(
+                    talk(Vec::new()),
+                    true,
+                    None,
+                    Cloud,
+                    false,
+                    false,
+                    dark,
+                    width,
+                );
+                mount_chat(
+                    talk(Vec::new()),
+                    true,
+                    Some("R$ 1.234"),
+                    Cloud,
+                    false,
+                    true,
+                    dark,
+                    width,
+                );
+                // Falha, pergunta sem resposta e resposta interrompida.
+                mount_chat(
+                    talk(vec![chat_message(MessageRole::Error, "sem rede", false)]),
+                    false,
+                    None,
+                    Cloud,
+                    false,
+                    false,
+                    dark,
+                    width,
+                );
+                mount_chat(
+                    vec![chat_message(MessageRole::User, "oi", false)],
+                    false,
+                    None,
+                    Local,
+                    false,
+                    false,
+                    dark,
+                    width,
+                );
+                mount_chat(
+                    vec![
+                        chat_message(MessageRole::User, "oi", false),
+                        chat_message(MessageRole::Assistant, "Em 24 meses", true),
+                    ],
+                    false,
+                    None,
+                    Cloud,
+                    false,
+                    false,
+                    dark,
+                    width,
+                );
+            }
+            // Nuvem esperando a previa: rodape com o botao e o dialogo aberto.
+            mount_chat(
+                vec![chat_message(
+                    MessageRole::User,
+                    "Onde dá para melhorar?",
+                    false,
+                )],
+                false,
+                None,
+                Cloud,
+                true,
+                true,
                 dark,
                 1400.0,
             );

@@ -1050,7 +1050,6 @@ pub fn calculated_line(at: Option<time::OffsetDateTime>, offset: time::UtcOffset
 /// categorias e metas fixas (Lazer, Transporte, trocar o carro), que seriam falsas para outros
 /// dados. Nao vao ao envelope: so viram mensagem
 /// quando a pessoa clica e a previa (se for a nuvem) as mostra.
-#[allow(dead_code)] // usado na Tarefa 30 (painel parado: "Comece por")
 pub const STARTERS: [&str; 3] = [
     "Onde posso economizar mais neste mês?",
     "O que está pesando mais nas minhas contas?",
@@ -1102,6 +1101,195 @@ pub fn value_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
 
 /// Mensagem do painel quando o filtro nao deixa nenhum achado a vista.
 pub const EMPTY_FILTER: &str = "Nenhum achado neste filtro.";
+
+// ---- painel do assistente (Tarefa 30) ----
+
+/// Assistente desligado (ou nuvem desligada): nao ha para onde enviar. O painel mostra o estado
+/// "Assistente desligado" em vez de um "Conversar" que so abriria a configuracao.
+pub fn assistant_off(settings: &Settings) -> bool {
+    settings.destination().is_none()
+}
+
+pub const OFF_TITLE: &str = "Assistente desligado";
+pub const OFF_TEXT: &str = "Para conversar sobre os achados, configure um provedor em Ajustes. Enquanto isso, nada sai deste computador.";
+pub const IDLE_TEXT: &str = "Converse sobre os achados deste mês. O assistente recebe só resumos e totais, e só quando você envia uma mensagem.";
+pub const SAVED_NOTE: &str = "As conversas ficam salvas só neste computador.";
+pub const AWAITING_TEXT: &str =
+    "Nada saiu ainda. Veja o que vai para o OpenRouter antes de enviar.";
+pub const INTERRUPTED_LABEL: &str = "Resposta interrompida";
+pub const WRITING_LABEL: &str = "Escrevendo…";
+pub const COMPOSER_PLACEHOLDER: &str = "Pergunte sobre os achados…";
+
+/// Nome do provedor que responde, para os textos de erro e de aviso.
+pub fn provider_name(settings: &Settings) -> &'static str {
+    match settings.provider {
+        ProviderChoice::Cloud => "OpenRouter",
+        _ => "Ollama",
+    }
+}
+
+/// Modelo e onde roda, separados para o painel parado (modelo em mono, "onde" num chip):
+/// ("deepseek/deepseek-v4.1-flash", "nuvem · OpenRouter"). `None` com o assistente desligado ou
+/// sem modelo escolhido.
+pub fn assistant_parts(settings: &Settings) -> Option<(String, String)> {
+    let model = settings.model().filter(|m| !m.is_empty())?;
+    let place = match settings.provider {
+        ProviderChoice::None => return None,
+        ProviderChoice::Local => "local · Ollama".to_string(),
+        ProviderChoice::Cloud if !settings.cloud.enabled => return None,
+        ProviderChoice::Cloud => "nuvem · OpenRouter".to_string(),
+    };
+    Some((model, place))
+}
+
+/// Segunda linha do cabecalho da conversa: "deepseek-v4.1-flash · nuvem". O modelo sai sem o
+/// prefixo do fornecedor ("deepseek/"), que so ocuparia a linha estreita.
+pub fn chat_subtitle(settings: &Settings) -> String {
+    match assistant_parts(settings) {
+        Some((model, place)) => {
+            let short = model.rsplit('/').next().unwrap_or(&model);
+            let kind = place.split(' ').next().unwrap_or("");
+            format!("{short} · {kind}")
+        }
+        None => assistant_status(settings),
+    }
+}
+
+/// "Contexto: 10 achados · Pessoal · só totais", sob o cabecalho da conversa.
+pub fn context_line(app: &App) -> String {
+    let n = app.analysis.findings.len();
+    format!(
+        "Contexto: {n} {} · {} · só totais",
+        if n == 1 { "achado" } else { "achados" },
+        app.book.label()
+    )
+}
+
+/// Aviso sob o campo de pergunta: o que sai deste computador e para onde.
+pub fn destination_note(settings: &Settings) -> String {
+    match settings.provider {
+        ProviderChoice::Cloud => format!(
+            "Envia só resumos e totais ao {}. Lançamentos um a um não saem deste computador.",
+            provider_name(settings)
+        ),
+        _ => "Roda neste computador: nada sai dele. O assistente vê só resumos e totais.".into(),
+    }
+}
+
+/// Titulo do cartao de falha: "Não consegui falar com o OpenRouter".
+pub fn error_title(settings: &Settings) -> String {
+    format!("Não consegui falar com o {}", provider_name(settings))
+}
+
+/// Hora ("15:31") de uma mensagem. A mensagem nao guarda hora propria: o id e um ULID, cujos 48
+/// bits iniciais sao o instante da criacao. Id que nao e ULID (registro de teste, versao
+/// futura) fica sem hora, e o rotulo mostra so o papel.
+pub fn message_time(id: &str, offset: time::UtcOffset) -> Option<String> {
+    let at = ulid::Ulid::from_string(id).ok()?.datetime();
+    Some(crate::ui_model::time::format_time(
+        time::OffsetDateTime::from(at),
+        offset,
+    ))
+}
+
+/// "Você · 15:31" / "Assistente · 15:31".
+pub fn message_label(role: MessageRole, id: &str, offset: time::UtcOffset) -> String {
+    let who = match role {
+        MessageRole::User => "Você",
+        MessageRole::Assistant | MessageRole::Error => "Assistente",
+    };
+    match message_time(id, offset) {
+        Some(at) => format!("{who} · {at}"),
+        None => who.to_string(),
+    }
+}
+
+/// Sufixos de estado que o titulo do achado carrega e o chip "Com base em" nao precisa
+/// ("Meta de Lazer estourada" vira "Meta de Lazer").
+const STATUS_SUFFIXES: [&str; 3] = [" estourada", " perto do limite", " no caminho"];
+
+/// Quantos achados "Com base em" mostra: mais que isso vira uma lista, nao um selo.
+pub const MAX_SOURCES: usize = 4;
+
+/// Rotulo curto do achado para o chip "Com base em".
+pub fn source_label(title: &str) -> String {
+    let mut label = title.trim();
+    for suffix in STATUS_SUFFIXES {
+        if let Some(rest) = label.strip_suffix(suffix) {
+            label = rest;
+            break;
+        }
+    }
+    label.to_string()
+}
+
+/// "Com base em": os achados que a resposta cita. **Heuristica de titulo** (presuncao 6 da spec):
+/// o modelo nao devolve a lista do que usou, entao um achado conta como citado quando o
+/// assunto do titulo ("Lazer" em "Meta de Lazer estourada") aparece no texto da resposta, sem
+/// diferenca de caixa. Assunto curto demais (menos de 4 letras) nao conta: "Gás" casaria com
+/// qualquer palavra. Devolve indices da lista inteira, na ordem dela, no maximo `MAX_SOURCES`.
+pub fn reply_sources(findings: &[Finding], reply: &str) -> Vec<usize> {
+    let reply = reply.to_lowercase();
+    findings
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| {
+            let label = source_label(&f.title);
+            let subject = label
+                .strip_prefix("Meta de ")
+                .unwrap_or(&label)
+                .to_lowercase();
+            subject.chars().count() >= 4 && reply.contains(&subject)
+        })
+        .map(|(i, _)| i)
+        .take(MAX_SOURCES)
+        .collect()
+}
+
+/// A ultima resposta do assistente na conversa aberta.
+pub fn last_reply(app: &App) -> Option<&MessageView> {
+    open_conversation(app)?
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == MessageRole::Assistant)
+}
+
+/// Achados "citados na conversa": os de `reply_sources` da ultima resposta. A lista do painel de
+/// achados destaca estes.
+pub fn cited_findings(app: &App) -> Vec<usize> {
+    last_reply(app)
+        .map(|m| reply_sources(&app.analysis.findings, &m.content))
+        .unwrap_or_default()
+}
+
+/// O que o fim da conversa pede da tela: o que aparece logo abaixo da ultima mensagem.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tail {
+    /// Nada: a ultima mensagem e uma resposta inteira.
+    Settled,
+    /// Pergunta sem resposta e nada em andamento: sem "Tentar de novo" a conversa ficaria parada.
+    Unanswered,
+    /// A ultima mensagem e uma falha.
+    Failed,
+    /// A ultima resposta foi interrompida em "Parar": "Gerar de novo". **Nao** ha "Continuar"
+    /// (default 6c da spec): o nucleo nao sabe continuar de onde parou.
+    Interrupted,
+}
+
+/// `busy`: resposta chegando; `awaiting`: nuvem esperando a previa. Nos dois nao ha o que
+/// oferecer (nada foi enviado, ou ja ha envio em curso).
+pub fn tail(open: &OpenConversation, busy: bool, awaiting: bool) -> Tail {
+    if busy || awaiting {
+        return Tail::Settled;
+    }
+    match open.messages.last() {
+        Some(m) if m.role == MessageRole::User => Tail::Unanswered,
+        Some(m) if m.role == MessageRole::Error => Tail::Failed,
+        Some(m) if m.role == MessageRole::Assistant && m.interrupted => Tail::Interrupted,
+        _ => Tail::Settled,
+    }
+}
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -1925,5 +2113,166 @@ pub(crate) mod tests {
         let q = ask_question(&f);
         assert!(q.contains("Meta de Lazer estourada"));
         assert!(!q.contains("864"));
+    }
+
+    fn titled(title: &str) -> Finding {
+        Finding {
+            kind: FindingKind::Budget,
+            severity: Severity::Alert,
+            title: title.into(),
+            detail: String::new(),
+            action: None,
+            figures: Vec::new(),
+            impact_minor: 0,
+        }
+    }
+
+    #[test]
+    fn rotulo_do_achado_perde_o_sufixo_de_estado() {
+        assert_eq!(source_label("Meta de Lazer estourada"), "Meta de Lazer");
+        assert_eq!(
+            source_label("Meta de Mercado perto do limite"),
+            "Meta de Mercado"
+        );
+        assert_eq!(source_label("IPVA 2027 no caminho"), "IPVA 2027");
+        assert_eq!(
+            source_label("Sobrou mais que em outubro"),
+            "Sobrou mais que em outubro"
+        );
+    }
+
+    #[test]
+    fn com_base_em_cita_o_achado_pelo_assunto_do_titulo() {
+        let list = [
+            titled("Meta de Lazer estourada"),
+            titled("Meta de Transporte estourada"),
+            titled("Meta de Gás estourada"),
+            titled("Emergência coberta: 6,2 meses"),
+        ];
+        let reply = "Lazer: R$ 864,95 para uma meta de R$ 800,00. Em transporte passou R$ 86,30.                      Um gás qualquer.";
+        // Caixa nao importa; "Gás" tem 3 letras e fica de fora.
+        assert_eq!(reply_sources(&list, reply), [0, 1]);
+        assert!(reply_sources(&list, "Nada a ver.").is_empty());
+    }
+
+    #[test]
+    fn com_base_em_mostra_no_maximo_quatro() {
+        let list: Vec<Finding> = ["Alfa", "Beta1", "Gama2", "Delta", "Omega"]
+            .iter()
+            .map(|n| titled(n))
+            .collect();
+        let reply = "alfa beta1 gama2 delta omega";
+        assert_eq!(reply_sources(&list, reply).len(), MAX_SOURCES);
+    }
+
+    #[test]
+    fn hora_da_mensagem_sai_do_ulid() {
+        // 2026-11-27 15:31 UTC.
+        let at = time::macros::datetime!(2026-11-27 15:31 UTC);
+        let ms = (at.unix_timestamp() as u64) * 1000;
+        let id = ulid::Ulid::from_parts(ms, 7).to_string();
+        assert_eq!(
+            message_time(&id, time::UtcOffset::UTC).as_deref(),
+            Some("15:31")
+        );
+        let west = time::UtcOffset::from_hms(-3, 0, 0).unwrap();
+        assert_eq!(message_time(&id, west).as_deref(), Some("12:31"));
+        assert_eq!(
+            message_label(MessageRole::User, &id, time::UtcOffset::UTC),
+            "Você · 15:31"
+        );
+        assert_eq!(
+            message_label(MessageRole::Assistant, &id, time::UtcOffset::UTC),
+            "Assistente · 15:31"
+        );
+        // Sem ULID, so o papel.
+        assert_eq!(message_time("m", time::UtcOffset::UTC), None);
+        assert_eq!(
+            message_label(MessageRole::Assistant, "m", time::UtcOffset::UTC),
+            "Assistente"
+        );
+    }
+
+    #[test]
+    fn fim_da_conversa_decide_o_que_oferecer() {
+        let mut user = msg(MessageRole::User, None);
+        let mut err = msg(MessageRole::Error, None);
+        err.content = "sem rede".into();
+        let mut cut = msg(MessageRole::Assistant, None);
+        cut.interrupted = true;
+        let done = msg(MessageRole::Assistant, None);
+        user.content = "oi".into();
+        let t = |m: &MessageView, busy, awaiting| {
+            tail(&conversation_with(vec![m.clone()]), busy, awaiting)
+        };
+        assert_eq!(t(&user, false, false), Tail::Unanswered);
+        assert_eq!(t(&err, false, false), Tail::Failed);
+        assert_eq!(t(&cut, false, false), Tail::Interrupted);
+        assert_eq!(t(&done, false, false), Tail::Settled);
+        // Resposta chegando ou previa pendente: nada a oferecer.
+        assert_eq!(t(&user, true, false), Tail::Settled);
+        assert_eq!(t(&err, false, true), Tail::Settled);
+        assert_eq!(
+            tail(&conversation_with(Vec::new()), false, false),
+            Tail::Settled
+        );
+    }
+
+    #[test]
+    fn modelo_e_destino_do_painel() {
+        use crate::assistant::settings::Settings;
+        let mut cloud = Settings {
+            provider: ProviderChoice::Cloud,
+            ..Settings::default()
+        };
+        cloud.cloud.enabled = true;
+        cloud.cloud.model = "deepseek/deepseek-v4.1-flash".into();
+        assert!(!assistant_off(&cloud));
+        assert_eq!(
+            assistant_parts(&cloud),
+            Some((
+                "deepseek/deepseek-v4.1-flash".to_string(),
+                "nuvem · OpenRouter".to_string()
+            ))
+        );
+        assert_eq!(chat_subtitle(&cloud), "deepseek-v4.1-flash · nuvem");
+        assert_eq!(error_title(&cloud), "Não consegui falar com o OpenRouter");
+        assert!(destination_note(&cloud).starts_with("Envia só resumos e totais ao OpenRouter."));
+        let mut local = Settings {
+            provider: ProviderChoice::Local,
+            ..Settings::default()
+        };
+        local.local.model = Some("llama3.1:8b".into());
+        assert_eq!(
+            assistant_parts(&local),
+            Some(("llama3.1:8b".to_string(), "local · Ollama".to_string()))
+        );
+        assert_eq!(chat_subtitle(&local), "llama3.1:8b · local");
+        assert_eq!(error_title(&local), "Não consegui falar com o Ollama");
+        assert!(!destination_note(&local).contains("OpenRouter"));
+        let off = Settings::default();
+        assert!(assistant_off(&off));
+        assert_eq!(assistant_parts(&off), None);
+        cloud.cloud.enabled = false;
+        assert!(assistant_off(&cloud));
+        assert_eq!(assistant_parts(&cloud), None);
+    }
+
+    #[test]
+    fn contexto_conta_os_achados_da_conta() {
+        use crate::hub::snapshot::Snapshot;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx, _tx) =
+            crate::ui_model::app::tests::app_with(Snapshot::default(), dir.path().to_path_buf());
+        app.analysis.findings = vec![titled("A"), titled("B")];
+        assert_eq!(
+            context_line(&app),
+            "Contexto: 2 achados · Pessoal · só totais"
+        );
+        app.analysis.findings.truncate(1);
+        assert_eq!(
+            context_line(&app),
+            "Contexto: 1 achado · Pessoal · só totais"
+        );
     }
 }

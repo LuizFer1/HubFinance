@@ -155,6 +155,8 @@ pub struct HubWindow {
     rem_focus: super::screens::remove::RemoveFocus,
     set_focus: super::screens::settings::SettingsFocus,
     ana_focus: super::screens::analysis::AnalysisFocus,
+    /// Ja ha um relogio de piscada do cursor armado: sem isto cada quadro armaria outro.
+    blink_armed: bool,
     /// Foco do toast pausa o prazo do Desfazer; soltas, a pausa por foco deixaria de existir.
     _toast_focus_subs: [gpui::Subscription; 2],
     #[cfg(debug_assertions)]
@@ -181,7 +183,7 @@ impl HubWindow {
         let conn_focus = super::screens::connection::ConnectionFocus::new(cx);
         let rem_focus = super::screens::remove::RemoveFocus::new(cx);
         let set_focus = super::screens::settings::SettingsFocus::new(cx);
-        let ana_focus = super::screens::analysis::AnalysisFocus::new(cx);
+        let ana_focus = super::screens::analysis::AnalysisFocus::new(&state, window, cx);
         let hover_state = state.clone();
         let _toast_focus_subs = super::components::toast::watch_focus(
             &rem_focus.toast.root,
@@ -195,6 +197,7 @@ impl HubWindow {
             rem_focus,
             set_focus,
             ana_focus,
+            blink_armed: false,
             _toast_focus_subs,
             state,
             focus,
@@ -234,6 +237,32 @@ impl Render for HubWindow {
             .as_ref()
             .map(|d| (d.step, d.choice));
         self.rem_focus.sync(dialog, window, cx);
+        // O modelo e o dono do texto do chat e da previa da nuvem; o campo e o foco so os seguem.
+        let (chat_text, consent_open, blinking) = {
+            let app = &self.state.read(cx).app;
+            (
+                app.chat_input.clone(),
+                super::screens::analysis::consent_open(app),
+                app.motion.blinking(),
+            )
+        };
+        self.ana_focus.sync_chat(&chat_text, window, cx);
+        self.ana_focus.sync_consent(consent_open, window, cx);
+        // O cursor de "Escrevendo..." pisca num relogio proprio (um `Frame` a cada `BLINK`): o
+        // motor de quadros so anda para animacao de verdade e gastaria CPU a 60 Hz aqui.
+        if blinking && !self.blink_armed {
+            self.blink_armed = true;
+            let st = self.state.clone();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(crate::ui_model::motion::BLINK)
+                    .await;
+                let _ = this.update(cx, |w, _| w.blink_armed = false);
+                cx.update(|cx| dispatch(&st, Msg::Frame(std::time::Instant::now()), cx));
+            })
+            .detach();
+        }
+        let app_cx: &App = cx;
         let app = &self.state.read(cx).app;
         // Sem quadros o motor de movimento nao anda: o toast que desce nunca sairia.
         // A barra de tempo do "Desfazer" cai de forma contínua: sem quadros só o `Tick` de 1 s a
@@ -354,6 +383,7 @@ impl Render for HubWindow {
                                             app,
                                             &state_for_shell,
                                             &self.ana_focus,
+                                            app_cx,
                                         ))
                                     })
                                     .when(app.screen == Screen::Reserves, |d| {
@@ -402,6 +432,12 @@ impl Render for HubWindow {
                 app,
                 &state_for_shell,
                 &self.rem_focus,
+            ))
+            .children(super::screens::analysis::consent_dialog(
+                tokens,
+                app,
+                &state_for_shell,
+                &self.ana_focus,
             ))
             .into_any_element()
     }

@@ -10,6 +10,7 @@ mod components;
 mod effects;
 mod fonts;
 mod icons;
+mod markdown;
 mod motion;
 mod qr;
 mod root;

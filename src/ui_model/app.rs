@@ -2146,12 +2146,21 @@ fn send_assistant(app: &App, command: AssistantCommand) {
 /// terminado em "a" e feminino; nome de aparelho (sem perfil conhecido) e sempre masculino
 /// ("o Pixel 7").
 pub(crate) fn removal_toast(person: &Person) -> String {
-    let feminine = person.user_known && person.display_name.trim_end().ends_with(['a', 'A']);
     format!(
         "{} foi {} do hub",
         person.display_name,
-        if feminine { "removida" } else { "removido" }
+        if is_feminine(person) {
+            "removida"
+        } else {
+            "removido"
+        }
     )
+}
+
+/// A heuristica de genero de `removal_toast`, compartilhada com os textos do modal Remover para
+/// o toast e o dialogo nunca discordarem sobre a mesma pessoa.
+pub(crate) fn is_feminine(person: &Person) -> bool {
+    person.user_known && person.display_name.trim_end().ends_with(['a', 'A'])
 }
 
 /// "Hoje" no fuso local, `YYYY-MM-DD`. Relogio so para exibicao e recorte, nunca para merge.

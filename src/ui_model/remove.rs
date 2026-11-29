@@ -4,7 +4,9 @@
 
 // As contagens usam o "4.688" do resto da UI: numero grande sem separador e dificil de ler justo
 // no dialogo em que a pessoa decide o que apagar.
+use super::app::is_feminine;
 use super::shell::{plural, thousands};
+use crate::dashboard::people::Person;
 use crate::store::erase::{Area, AreaSet, DeviceData};
 
 pub fn area_title(area: Area) -> &'static str {
@@ -211,16 +213,22 @@ pub fn erase_lines(d: &DeviceData) -> (Vec<Line>, usize) {
 }
 
 /// Passo "Dados", "Manter tudo": sem periodo ("agosto a outubro"), que exigiria campo novo em
-/// `store/erase.rs` (spec 6.8, presuncao 10b).
+/// `store/erase.rs` (spec 6.8, presuncao 10b). Artigo e pronome concordam com o genero de
+/// `is_feminine` (o mesmo do toast): "Os 44 itens do Lucas ... com o nome dele".
 #[allow(dead_code)] // usado na Tarefa 27
-pub fn keep_text(name: &str, d: &DeviceData) -> String {
+pub fn keep_text(person: &Person, d: &DeviceData) -> String {
     let n = d.total_items(AreaSet::all());
-    // "de", e nao o "do" do design: o artigo concordaria com o nome (Lucas/Ana), que aqui e livre.
+    let name = &person.display_name;
+    let (de, ele) = if is_feminine(person) {
+        ("da", "dela")
+    } else {
+        ("do", "dele")
+    };
     if n == 1 {
-        format!("O 1 item de {name} continua no hub e nos totais, com o nome dele.")
+        format!("O 1 item {de} {name} continua no hub e nos totais, com o nome {ele}.")
     } else {
         format!(
-            "Os {} de {name} continuam no hub e nos totais, com o nome dele.",
+            "Os {} {de} {name} continuam no hub e nos totais, com o nome {ele}.",
             plural(n, "item", "itens")
         )
     }
@@ -228,13 +236,22 @@ pub fn keep_text(name: &str, d: &DeviceData) -> String {
 
 /// Passo "Dados", "Apagar tudo": cabecalho da lista.
 #[allow(dead_code)] // usado na Tarefa 27
-pub fn erase_heading(name: &str) -> String {
-    format!("Remove do hub tudo que {name} registrou:")
+pub fn erase_heading(person: &Person) -> String {
+    let o = if is_feminine(person) { "a" } else { "o" };
+    format!(
+        "Remove do hub tudo que {o} {} registrou:",
+        person.display_name
+    )
 }
 
 /// Aviso do passo "Revisar".
 #[allow(dead_code)] // usado na Tarefa 27
-pub const REVIEW_WARNING: &str = "Os totais dos meses com dados dele vão mudar. Você pode desfazer por 10 segundos depois de confirmar.";
+pub fn review_warning(person: &Person) -> String {
+    let ele = if is_feminine(person) { "dela" } else { "dele" };
+    format!(
+        "Os totais dos meses com dados {ele} vão mudar. Você pode desfazer por 10 segundos depois de confirmar."
+    )
+}
 
 #[cfg(test)]
 mod tests {
@@ -524,29 +541,67 @@ mod tests {
         assert_eq!(total, 9);
     }
 
+    fn person(name: &str, known: bool) -> Person {
+        Person {
+            device_id: "D".into(),
+            display_name: name.into(),
+            color: None,
+            color_name: None,
+            avatar_uri: None,
+            device_name: "Pixel".into(),
+            paired_at: String::new(),
+            last_seen_at: None,
+            user_known: known,
+        }
+    }
+
     #[test]
-    fn textos_do_passo_dados_e_revisar_sem_periodo() {
+    fn textos_do_passo_dados_e_revisar_concordam_com_o_genero() {
         let d = DeviceData {
             transactions: 40,
             budgets: 4,
             ..DeviceData::default()
         };
-        assert_eq!(
-            keep_text("Lucas", &d),
-            "Os 44 itens de Lucas continuam no hub e nos totais, com o nome dele."
-        );
         let one = DeviceData {
             budgets: 1,
             ..DeviceData::default()
         };
+        let lucas = person("Lucas", true);
+        let ana = person("Ana", true);
+        let pixel = person("Pixel da Ana", false);
         assert_eq!(
-            keep_text("Ana", &one),
-            "O 1 item de Ana continua no hub e nos totais, com o nome dele."
+            keep_text(&lucas, &d),
+            "Os 44 itens do Lucas continuam no hub e nos totais, com o nome dele."
         );
         assert_eq!(
-            erase_heading("Lucas"),
-            "Remove do hub tudo que Lucas registrou:"
+            keep_text(&ana, &d),
+            "Os 44 itens da Ana continuam no hub e nos totais, com o nome dela."
         );
-        assert!(REVIEW_WARNING.ends_with("desfazer por 10 segundos depois de confirmar."));
+        assert_eq!(
+            keep_text(&ana, &one),
+            "O 1 item da Ana continua no hub e nos totais, com o nome dela."
+        );
+        assert_eq!(
+            keep_text(&pixel, &one),
+            "O 1 item do Pixel da Ana continua no hub e nos totais, com o nome dele."
+        );
+        assert_eq!(
+            erase_heading(&lucas),
+            "Remove do hub tudo que o Lucas registrou:"
+        );
+        assert_eq!(
+            erase_heading(&ana),
+            "Remove do hub tudo que a Ana registrou:"
+        );
+        assert_eq!(
+            erase_heading(&pixel),
+            "Remove do hub tudo que o Pixel da Ana registrou:"
+        );
+        assert_eq!(
+            review_warning(&lucas),
+            "Os totais dos meses com dados dele vão mudar. Você pode desfazer por 10 segundos depois de confirmar."
+        );
+        assert!(review_warning(&ana).starts_with("Os totais dos meses com dados dela vão"));
+        assert!(review_warning(&pixel).contains("dados dele"));
     }
 }

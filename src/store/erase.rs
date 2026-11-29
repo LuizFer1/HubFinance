@@ -71,10 +71,6 @@ impl AreaSet {
         self.0 |= area.bit();
     }
 
-    pub fn toggle(&mut self, area: Area) {
-        self.0 ^= area.bit();
-    }
-
     pub fn is_empty(self) -> bool {
         self.0 == 0
     }

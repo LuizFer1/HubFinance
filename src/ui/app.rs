@@ -1088,7 +1088,11 @@ pub(super) mod tests {
             vec![device_view("D1", "Pixel 7", false, false, data())],
         );
         let _ = update(&mut app, Msg::AskRemove("D1".into()));
-        let _ = update(&mut app, Msg::SelectAllAreas);
+        let _ = update(&mut app, Msg::RemoveContinue);
+        let _ = update(
+            &mut app,
+            Msg::ChooseRemove(crate::ui_model::app::RemoveChoice::EraseAll),
+        );
         let _ = update(&mut app, Msg::RemoveContinue);
         let _ = remove_view::dialog(&app).expect("modal aberto");
     }

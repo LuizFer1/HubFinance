@@ -14,6 +14,7 @@ use super::theme::{self, ButtonKind, ButtonSize, Tokens, Tone, space};
 use super::{fonts, icons, widgets};
 use crate::hub::snapshot::DeviceView;
 use crate::store::erase::{Area, AreaSet, DeviceData};
+use crate::ui_model::app::RemoveChoice;
 use crate::ui_model::remove::{
     area_count_text, area_notes, area_title, confirm_label, confirm_text,
 };
@@ -74,8 +75,8 @@ pub(super) fn dialog(app: &State) -> Option<Element<'_, Msg>> {
     .align_y(Alignment::Center);
 
     let body: Element<'_, Msg> = match state.step {
-        RemoveStep::Choose => choose_body(app, &who, state.selected),
-        RemoveStep::Confirm => text(confirm_text(data, state.selected))
+        RemoveStep::Confirm | RemoveStep::Data => choose_body(app, &who, state.selected),
+        RemoveStep::Review => text(confirm_text(data, state.selected))
             .size(14)
             .line_height(1.55)
             .color(t.expense_fg)
@@ -84,17 +85,19 @@ pub(super) fn dialog(app: &State) -> Option<Element<'_, Msg>> {
 
     let size = ButtonSize::Regular;
     let buttons = match state.step {
-        RemoveStep::Choose => {
+        RemoveStep::Confirm | RemoveStep::Data => {
             let first = if orphan { "Depois" } else { "Cancelar" };
             let cancel = widgets::action_button(t, ButtonKind::Secondary, size, first)
                 .on_press(Msg::CancelRemove);
             let nothing = state.selected.is_empty();
-            let (primary_label, kind) = match (nothing, orphan) {
+            // Aparelho ativo comeca em "Confirmar": so segue para "Dados".
+            let confirm_step = state.step == RemoveStep::Confirm;
+            let (primary_label, kind) = match (nothing && !confirm_step, orphan) {
                 (true, true) => ("Manter tudo", ButtonKind::Primary),
                 (true, false) => ("Remover", ButtonKind::DangerFilled),
                 (false, _) => ("Continuar", ButtonKind::Danger),
             };
-            let primary = if nothing && !orphan {
+            let primary = if nothing && !orphan && !confirm_step {
                 widgets::action_button_icon(t, kind, size, icons::USER_MINUS, primary_label)
             } else {
                 widgets::action_button(t, kind, size, primary_label)
@@ -102,7 +105,7 @@ pub(super) fn dialog(app: &State) -> Option<Element<'_, Msg>> {
             .on_press(Msg::RemoveContinue);
             row![Space::new().width(Length::Fill), cancel, primary].spacing(space::M)
         }
-        RemoveStep::Confirm => {
+        RemoveStep::Review => {
             let back = widgets::action_button(t, ButtonKind::Secondary, size, "Voltar")
                 .on_press(Msg::RemoveBack);
             let confirm = widgets::action_button(
@@ -167,8 +170,12 @@ fn choose_body<'a>(app: &'a State, who: &Subject<'a>, selected: AreaSet) -> Elem
     };
     col.push(
         row![
-            shortcut("Manter tudo", Msg::SelectNoAreas, false),
-            shortcut("Apagar tudo", Msg::SelectAllAreas, true),
+            shortcut("Manter tudo", Msg::ChooseRemove(RemoveChoice::Keep), false),
+            shortcut(
+                "Apagar tudo",
+                Msg::ChooseRemove(RemoveChoice::EraseAll),
+                true
+            ),
         ]
         .spacing(8),
     )
@@ -233,15 +240,12 @@ fn area_row<'a>(
     } else {
         ButtonKind::Secondary
     };
+    // iced congelada: as areas so informam; quem decide sao "Manter tudo" e "Apagar tudo".
     let b = button(line)
         .width(Length::Fill)
         .padding([10, 12])
         .style(theme::button(t, kind, ButtonSize::Regular));
-    if enabled {
-        b.on_press(Msg::ToggleArea(area)).into()
-    } else {
-        b.into()
-    }
+    b.into()
 }
 
 /// Aviso ambar no topo do conteudo: aparelhos removidos que ainda tem dados. Derivado do

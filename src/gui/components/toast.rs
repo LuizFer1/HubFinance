@@ -145,8 +145,8 @@ impl Toast {
         self
     }
 
-    /// Mouse entrou (`true`) ou saiu (`false`). Sem ligacao a nada ate a Tarefa 26.
-    #[allow(dead_code)] // usado na Tarefa 26
+    /// Mouse entrou (`true`) ou saiu (`false`). A tela (Tarefa 27) liga a `Msg::ToastHover`.
+    #[allow(dead_code)] // usado na Tarefa 27
     pub fn on_pause(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Toast {
         self.on_pause = Some(Rc::new(f));
         self

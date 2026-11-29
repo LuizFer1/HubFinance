@@ -150,6 +150,92 @@ pub fn toast_text(base: &str, d: &DeviceData, selected: AreaSet) -> String {
     format!("{base} · {} {verb}", thousands(n))
 }
 
+/// Uma linha da lista do passo "Dados" ("Lançamentos 37"). `note` e o apoio que a contagem nao
+/// diz sozinha ("e 14 movimentos").
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // usado na Tarefa 27
+pub struct Line {
+    pub label: &'static str,
+    pub count: usize,
+    pub note: Option<String>,
+}
+
+/// As linhas do design e o total. O total e a soma de **tudo** o que a escrita apaga (metas,
+/// lancamentos, reservas e seus movimentos, series e seus reajustes): contar so as cinco linhas
+/// mostradas faria o numero do botao divergir do que some de fato.
+#[allow(dead_code)] // usado na Tarefa 27
+pub fn erase_lines(d: &DeviceData) -> (Vec<Line>, usize) {
+    let mut reserves_note = Vec::new();
+    if d.reserve_movements > 0 {
+        reserves_note.push(format!(
+            "e {}",
+            plural(d.reserve_movements, "movimento", "movimentos")
+        ));
+    }
+    reserves_note.extend(area_notes(Area::Reserves, d));
+    let adjustments_note = (d.adjustments > 0)
+        .then(|| format!("e {}", plural(d.adjustments, "reajuste", "reajustes")));
+    let join = |notes: Vec<String>| (!notes.is_empty()).then(|| notes.join(". "));
+    let all = [
+        Line {
+            label: "Lançamentos",
+            count: d.transactions.saturating_sub(d.internal_transfers),
+            note: None,
+        },
+        Line {
+            label: "Recorrências",
+            count: d.recurrences,
+            note: adjustments_note,
+        },
+        Line {
+            label: "Reserva",
+            count: d.reserves,
+            note: join(reserves_note),
+        },
+        Line {
+            label: "Meta",
+            count: d.budgets,
+            note: None,
+        },
+        Line {
+            label: "Transferências",
+            count: d.internal_transfers,
+            note: None,
+        },
+    ];
+    let lines = all
+        .into_iter()
+        .filter(|l| l.count > 0 || l.note.is_some())
+        .collect();
+    (lines, d.total_items(AreaSet::all()))
+}
+
+/// Passo "Dados", "Manter tudo": sem periodo ("agosto a outubro"), que exigiria campo novo em
+/// `store/erase.rs` (spec 6.8, presuncao 10b).
+#[allow(dead_code)] // usado na Tarefa 27
+pub fn keep_text(name: &str, d: &DeviceData) -> String {
+    let n = d.total_items(AreaSet::all());
+    // "de", e nao o "do" do design: o artigo concordaria com o nome (Lucas/Ana), que aqui e livre.
+    if n == 1 {
+        format!("O 1 item de {name} continua no hub e nos totais, com o nome dele.")
+    } else {
+        format!(
+            "Os {} de {name} continuam no hub e nos totais, com o nome dele.",
+            plural(n, "item", "itens")
+        )
+    }
+}
+
+/// Passo "Dados", "Apagar tudo": cabecalho da lista.
+#[allow(dead_code)] // usado na Tarefa 27
+pub fn erase_heading(name: &str) -> String {
+    format!("Remove do hub tudo que {name} registrou:")
+}
+
+/// Aviso do passo "Revisar".
+#[allow(dead_code)] // usado na Tarefa 27
+pub const REVIEW_WARNING: &str = "Os totais dos meses com dados dele vão mudar. Você pode desfazer por 10 segundos depois de confirmar.";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,5 +349,204 @@ mod tests {
             toast_text("Ana foi removida do hub", &d, AreaSet::all()),
             "Ana foi removida do hub · 150 itens serão apagados"
         );
+    }
+
+    fn put_row(
+        store: &crate::store::Store,
+        origin: &str,
+        table: &str,
+        id: &str,
+        extra: serde_json::Value,
+    ) {
+        let mut row = serde_json::json!({
+            "id": id,
+            "createdAt": "2026-10-01T18:00:00.000Z",
+            "updatedAt": format!("{:013}-0000-{origin}", 1_000),
+            "deletedAt": null,
+            "dirty": 1,
+        });
+        if let (Some(row), Some(extra)) = (row.as_object_mut(), extra.as_object()) {
+            row.extend(extra.clone());
+        }
+        let out = store
+            .apply_batch(
+                origin,
+                &[crate::protocol::messages::PushEntry {
+                    table: table.to_string(),
+                    row,
+                }],
+            )
+            .unwrap();
+        assert_eq!(out.accepted.len(), 1, "{:?}", out.rejected);
+    }
+
+    #[test]
+    fn linhas_do_design_e_total_somam_o_que_a_contagem_diz() {
+        let (lines, total) = erase_lines(&data());
+        let shown: Vec<(&str, usize)> = lines.iter().map(|l| (l.label, l.count)).collect();
+        assert_eq!(
+            shown,
+            vec![
+                ("Lançamentos", 124),
+                ("Recorrências", 1),
+                ("Reserva", 2),
+                ("Meta", 3),
+                ("Transferências", 4)
+            ]
+        );
+        assert_eq!(lines[1].note.as_deref(), Some("e 2 reajustes"));
+        let reserve = lines[2].note.as_deref().unwrap();
+        assert!(
+            reserve.starts_with("e 14 movimentos. 1 reserva mantida: tem"),
+            "{reserve}"
+        );
+        // 124 + 4 + 1 + 2 + 3 + 14 movimentos + 2 reajustes.
+        assert_eq!(total, 150);
+        assert_eq!(total, data().total_items(AreaSet::all()));
+    }
+
+    #[test]
+    fn linha_sem_nada_some_e_singular_vale() {
+        let d = DeviceData {
+            budgets: 1,
+            ..DeviceData::default()
+        };
+        let (lines, total) = erase_lines(&d);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].label, "Meta");
+        assert_eq!(total, 1);
+        assert_eq!(erase_lines(&DeviceData::default()), (vec![], 0));
+    }
+
+    #[test]
+    fn total_bate_com_as_linhas_que_a_escrita_apaga() {
+        const A: &str = "01HZZZZZZZZZZZZZZZZZZZZZZA";
+        const B: &str = "01HZZZZZZZZZZZZZZZZZZZZZZB";
+        let id = |prefix: &str, n: u32| format!("{:Z<21}{prefix}{n:03}", "01H");
+        let store = crate::store::Store::open_in_memory().unwrap();
+        store
+            .upsert_device(
+                A,
+                "Pixel da Ana",
+                &"a".repeat(64),
+                None,
+                "2026-10-01T18:00:00Z",
+            )
+            .unwrap();
+        store
+            .upsert_device(
+                B,
+                "iPhone da Bia",
+                &"b".repeat(64),
+                None,
+                "2026-10-01T18:00:00Z",
+            )
+            .unwrap();
+        use serde_json::json;
+        put_row(
+            &store,
+            A,
+            "budgets",
+            &id("BG", 1),
+            json!({ "categoryId": id("CA", 1) }),
+        );
+        put_row(
+            &store,
+            A,
+            "transactions",
+            &id("TX", 1),
+            json!({ "reportState": null }),
+        );
+        put_row(
+            &store,
+            A,
+            "transactions",
+            &id("TX", 2),
+            json!({ "reportState": "transfer" }),
+        );
+        put_row(
+            &store,
+            A,
+            "reserves",
+            &id("RE", 1),
+            json!({ "name": "Emergencia" }),
+        );
+        put_row(
+            &store,
+            A,
+            "reserveMovements",
+            &id("MV", 1),
+            json!({ "reserveId": id("RE", 1) }),
+        );
+        put_row(
+            &store,
+            A,
+            "reserveMovements",
+            &id("MV", 2),
+            json!({ "reserveId": id("RE", 1) }),
+        );
+        put_row(&store, A, "recurrences", &id("RC", 1), json!({}));
+        put_row(
+            &store,
+            A,
+            "recurrenceAdjustments",
+            &id("AD", 1),
+            json!({ "recurrenceId": id("RC", 1) }),
+        );
+        // Reajuste de outro aparelho numa serie que cai: cai junto (cascata).
+        put_row(
+            &store,
+            B,
+            "recurrenceAdjustments",
+            &id("AD", 2),
+            json!({ "recurrenceId": id("RC", 1) }),
+        );
+        let d = store.devices_data().unwrap().remove(A).unwrap();
+        let (_, total) = erase_lines(&d);
+        let before: i64 = store
+            .lock()
+            .query_row(
+                "SELECT COUNT(*) FROM rows WHERE deleted_at IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        store.erase_device_rows(A, AreaSet::all()).unwrap();
+        let after: i64 = store
+            .lock()
+            .query_row(
+                "SELECT COUNT(*) FROM rows WHERE deleted_at IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(usize::try_from(after - before).unwrap(), total);
+        assert_eq!(total, 9);
+    }
+
+    #[test]
+    fn textos_do_passo_dados_e_revisar_sem_periodo() {
+        let d = DeviceData {
+            transactions: 40,
+            budgets: 4,
+            ..DeviceData::default()
+        };
+        assert_eq!(
+            keep_text("Lucas", &d),
+            "Os 44 itens de Lucas continuam no hub e nos totais, com o nome dele."
+        );
+        let one = DeviceData {
+            budgets: 1,
+            ..DeviceData::default()
+        };
+        assert_eq!(
+            keep_text("Ana", &one),
+            "O 1 item de Ana continua no hub e nos totais, com o nome dele."
+        );
+        assert_eq!(
+            erase_heading("Lucas"),
+            "Remove do hub tudo que Lucas registrou:"
+        );
+        assert!(REVIEW_WARNING.ends_with("desfazer por 10 segundos depois de confirmar."));
     }
 }

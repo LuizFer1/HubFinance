@@ -30,6 +30,7 @@ use crate::store::erase::{Area, AreaSet};
 use crate::ui_model::analysis::{self, awaiting_cloud_consent};
 use crate::ui_model::assistant_setup::SetupStep;
 use crate::ui_model::connect::{self, ConnectFlow, ConnectStep, PhoneOs, is_up};
+use crate::ui_model::countdown::Countdown;
 use crate::ui_model::effect::Effect;
 use crate::ui_model::motion::{Motion, Scene, ShownToast};
 use crate::ui_model::window::{ResizeEdge, Size, WindowId};
@@ -38,17 +39,18 @@ use crate::ui_model::{assistant_setup, keys, shell};
 /// Quanto tempo "Copiado" fica no botao, como no prototipo.
 pub const COPIED_FOR: Duration = Duration::from_millis(1600);
 
-/// Quanto tempo o toast de "Desfazer" fica na tela antes de a revogacao ser enviada.
-pub const UNDO_FOR: Duration = Duration::from_secs(5);
+/// Quanto tempo o toast de "Desfazer" fica na tela antes de a revogacao ser enviada. Corre num
+/// `Countdown`: mouse ou foco no toast param o relogio (spec 6.8).
+pub const UNDO_FOR: Duration = Duration::from_secs(10);
 
 /// Quanto tempo um aviso sem acao ("Pixel da Ana conectado") fica na tela.
 pub const NOTICE_FOR: Duration = Duration::from_secs(4);
 
 /// Remocao confirmada mas ainda nao enviada ao nucleo.
 ///
-/// Revogacao adiada, e nao "revogar e des-revogar": durante os 5 s o celular nunca recebe
+/// Revogacao adiada, e nao "revogar e des-revogar": durante os 10 s o celular nunca recebe
 /// `401` (que a fatia 3 do app poderia tratar descartando a chave, e ai "Desfazer" mentiria).
-/// Custo aceito: se o hub cair nesses 5 s, a remocao nao aconteceu e a pessoa reaparece.
+/// Custo aceito: se o hub cair nesse prazo, a remocao nao aconteceu e a pessoa reaparece.
 ///
 /// Apagar uma conversa da Analise usa o mesmo adiamento: um "Desfazer" so na tela, e o mesmo
 /// caminho de envio (prazo, troca de tela, fechar, desligar).
@@ -57,7 +59,8 @@ pub struct PendingRemoval {
     /// Id do aparelho, ou da conversa em `DeleteConversation`.
     pub target_id: String,
     pub toast: String,
-    pub deadline: Instant,
+    /// Prazo do "Desfazer"; pausa enquanto o mouse ou o foco estao no toast (`Msg::ToastHover`).
+    pub countdown: Countdown,
     pub action: PendingAction,
 }
 
@@ -97,18 +100,32 @@ pub enum PendingAction {
     DeleteConversation,
 }
 
+/// Os tres passos do fluxo "Confirmar, Dados, Revisar". Aparelho ja removido com dados
+/// (`orphans`) abre direto em `Data`: nao ha o que confirmar da remocao.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemoveStep {
-    Choose,
     Confirm,
+    Data,
+    Review,
 }
 
-/// Modal aberto para este aparelho. `selected` vazio e "Manter tudo" (o padrao): marcar
-/// qualquer area leva ao passo `Confirm`, em vermelho, antes de qualquer envio.
+/// O que fazer com os dados do aparelho: tudo-ou-nada, como no design (o comando ao nucleo
+/// continua recebendo um `AreaSet`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RemoveChoice {
+    #[default]
+    Keep,
+    EraseAll,
+}
+
+/// Modal aberto para este aparelho. `Keep` (o padrao) deixa `selected` vazio e confirma direto;
+/// `EraseAll` preenche `selected` com as areas que tem dados e exige passar por `Review`, em
+/// vermelho, antes de qualquer envio.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoveDialog {
     pub device_id: String,
     pub step: RemoveStep,
+    pub choice: RemoveChoice,
     pub selected: AreaSet,
 }
 
@@ -417,15 +434,18 @@ pub enum Msg {
     HoverRow(String),
     UnhoverRow(String),
     AskRemove(String),
-    /// Marca ou desmarca uma area no passo 1 (area sem dados nao faz nada).
-    ToggleArea(Area),
-    /// "Apagar tudo": marca as areas que tem dados.
-    SelectAllAreas,
-    /// "Manter tudo": desmarca tudo (o padrao).
-    SelectNoAreas,
-    /// Botao primario do passo 1: sem area marcada confirma direto; com area vai ao passo 2.
+    /// Radio do passo "Dados": "Apagar tudo" marca as areas que tem dados, "Manter tudo" (o
+    /// padrao) desmarca.
+    ChooseRemove(RemoveChoice),
+    /// "Continuar": Confirmar -> Dados; em Dados, "Manter tudo" confirma direto e "Apagar tudo"
+    /// vai a Revisar; em Revisar confirma.
     RemoveContinue,
+    /// "Voltar" de Revisar e de Dados (aparelho ja removido nao tem passo anterior).
     RemoveBack,
+    /// Mouse ou foco entrou (`true`) ou saiu (`false`) do toast do "Desfazer": pausa e retoma o
+    /// prazo.
+    #[allow(dead_code)] // usado na Tarefa 27 (o toast da tela GPUI)
+    ToastHover(bool),
     CancelRemove,
     ConfirmRemove,
     UndoRemove,
@@ -1172,7 +1192,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             if app
                 .pending_removal
                 .as_ref()
-                .is_some_and(|p| Instant::now() >= p.deadline)
+                .is_some_and(|p| p.countdown.expired(Instant::now()))
             {
                 app.commit_pending();
             }
@@ -1625,25 +1645,21 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             vec![]
         }
         Msg::AskRemove(device_id) => {
+            // Aparelho ja removido (com dados a decidir) nao tem remocao a confirmar.
+            let step = if app.device(&device_id).is_some_and(|d| d.revoked) {
+                RemoveStep::Data
+            } else {
+                RemoveStep::Confirm
+            };
             app.confirm_remove = Some(RemoveDialog {
                 device_id,
-                step: RemoveStep::Choose,
+                step,
+                choice: RemoveChoice::Keep,
                 selected: AreaSet::default(),
             });
             vec![]
         }
-        Msg::ToggleArea(area) => {
-            let enabled = app
-                .confirm_remove
-                .as_ref()
-                .and_then(|d| app.device(&d.device_id))
-                .is_some_and(|d| d.data.items(area) > 0);
-            if let Some(dialog) = app.confirm_remove.as_mut().filter(|_| enabled) {
-                dialog.selected.toggle(area);
-            }
-            vec![]
-        }
-        Msg::SelectAllAreas => {
+        Msg::ChooseRemove(choice) => {
             let with_data: AreaSet = app
                 .confirm_remove
                 .as_ref()
@@ -1656,13 +1672,11 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
                 })
                 .unwrap_or_default();
             if let Some(dialog) = app.confirm_remove.as_mut() {
-                dialog.selected = with_data;
-            }
-            vec![]
-        }
-        Msg::SelectNoAreas => {
-            if let Some(dialog) = app.confirm_remove.as_mut() {
-                dialog.selected = AreaSet::default();
+                dialog.choice = choice;
+                dialog.selected = match choice {
+                    RemoveChoice::Keep => AreaSet::default(),
+                    RemoveChoice::EraseAll => with_data,
+                };
             }
             vec![]
         }
@@ -1670,15 +1684,41 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             let Some(dialog) = app.confirm_remove.as_mut() else {
                 return vec![];
             };
-            if dialog.selected.is_empty() {
-                return step(app, Msg::ConfirmRemove);
+            match dialog.step {
+                RemoveStep::Confirm => dialog.step = RemoveStep::Data,
+                // "Manter tudo" nao tem o que revisar: confirma direto, como sempre.
+                RemoveStep::Data if dialog.selected.is_empty() => {
+                    return step(app, Msg::ConfirmRemove);
+                }
+                RemoveStep::Data => dialog.step = RemoveStep::Review,
+                RemoveStep::Review => return step(app, Msg::ConfirmRemove),
             }
-            dialog.step = RemoveStep::Confirm;
             vec![]
         }
         Msg::RemoveBack => {
+            let orphan = app
+                .confirm_remove
+                .as_ref()
+                .and_then(|d| app.device(&d.device_id))
+                .is_some_and(|d| d.revoked);
             if let Some(dialog) = app.confirm_remove.as_mut() {
-                dialog.step = RemoveStep::Choose;
+                dialog.step = match dialog.step {
+                    RemoveStep::Review => RemoveStep::Data,
+                    // Aparelho removido comecou em Dados: nao ha passo antes.
+                    RemoveStep::Data if !orphan => RemoveStep::Confirm,
+                    other => other,
+                };
+            }
+            vec![]
+        }
+        Msg::ToastHover(hovering) => {
+            if let Some(pending) = app.pending_removal.as_mut() {
+                let now = Instant::now();
+                if hovering {
+                    pending.countdown.pause(now);
+                } else {
+                    pending.countdown.resume(now);
+                }
             }
             vec![]
         }
@@ -1698,11 +1738,11 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             let Some(dialog) = app.confirm_remove.take() else {
                 return vec![];
             };
-            // Marcar algo exige ter passado pelo passo 2 (vermelho, com as contagens): sem
-            // isso, uma mensagem fora de ordem apagaria sem a confirmacao explicita.
-            if !dialog.selected.is_empty() && dialog.step != RemoveStep::Confirm {
+            // Apagar algo exige ter passado por Revisar (vermelho, com as contagens): sem isso,
+            // uma mensagem fora de ordem apagaria sem a confirmacao explicita.
+            if !dialog.selected.is_empty() && dialog.step != RemoveStep::Review {
                 app.confirm_remove = Some(RemoveDialog {
-                    step: RemoveStep::Confirm,
+                    step: RemoveStep::Review,
                     ..dialog
                 });
                 return vec![];
@@ -1739,7 +1779,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             app.pending_removal = Some(PendingRemoval {
                 target_id: dialog.device_id,
                 toast,
-                deadline: Instant::now() + UNDO_FOR,
+                countdown: Countdown::new(UNDO_FOR, Instant::now()),
                 action,
             });
             vec![]
@@ -1860,7 +1900,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             app.pending_removal = Some(PendingRemoval {
                 target_id: id,
                 toast: "Conversa apagada".to_string(),
-                deadline: Instant::now() + UNDO_FOR,
+                countdown: Countdown::new(UNDO_FOR, Instant::now()),
                 action: PendingAction::DeleteConversation,
             });
             vec![]
@@ -2744,9 +2784,31 @@ pub(crate) mod tests {
         let (mut app, mut rx, _tx) = app_with_two_people(dir.path());
         let _ = update(&mut app, Msg::AskRemove("D1".into()));
         let _ = update(&mut app, Msg::ConfirmRemove);
-        app.pending_removal.as_mut().unwrap().deadline = Instant::now();
+        app.pending_removal.as_mut().unwrap().countdown =
+            Countdown::new(Duration::ZERO, Instant::now());
         let _ = update(&mut app, Msg::Tick);
         assert_eq!(revoked(&mut rx), vec!["D1".to_string()]);
+        assert_eq!(app.pending_removal, None);
+    }
+
+    #[test]
+    fn prazo_do_desfazer_e_10_s_e_pausa_com_o_mouse_no_toast() {
+        assert_eq!(UNDO_FOR, Duration::from_secs(10));
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut rx, _tx) = app_with_two_people(dir.path());
+        let _ = update(&mut app, Msg::AskRemove("D1".into()));
+        let _ = update(&mut app, Msg::ConfirmRemove);
+        let _ = update(&mut app, Msg::ToastHover(true));
+        assert!(app.pending_removal.as_ref().unwrap().countdown.paused());
+        // Parado, o prazo nao vence: o mesmo `Tick` que enviaria nao envia.
+        let _ = update(&mut app, Msg::Tick);
+        assert!(app.pending_removal.is_some());
+        assert!(revoked(&mut rx).is_empty());
+        let _ = update(&mut app, Msg::ToastHover(false));
+        assert!(!app.pending_removal.as_ref().unwrap().countdown.paused());
+        // Sem remocao pendente, passar o mouse nao faz nada.
+        let _ = update(&mut app, Msg::UndoRemove);
+        let _ = update(&mut app, Msg::ToastHover(true));
         assert_eq!(app.pending_removal, None);
     }
 
@@ -2874,9 +2936,12 @@ pub(crate) mod tests {
         );
         let _ = update(&mut app, Msg::AskRemove("D1".into()));
         let _ = update(&mut app, Msg::RemoveContinue);
-        // Manter tudo e o padrao: nao ha passo 2.
+        assert_eq!(app.confirm_remove.as_ref().unwrap().step, RemoveStep::Data);
+        let _ = update(&mut app, Msg::RemoveContinue);
+        // Manter tudo e o padrao: nao ha passo de revisao.
         assert_eq!(app.confirm_remove, None);
-        app.pending_removal.as_mut().unwrap().deadline = Instant::now();
+        app.pending_removal.as_mut().unwrap().countdown =
+            Countdown::new(Duration::ZERO, Instant::now());
         let _ = update(&mut app, Msg::Tick);
         assert_eq!(
             drain(&mut rx),
@@ -2895,26 +2960,28 @@ pub(crate) mod tests {
             vec![view("D1", "Pixel 7", false, false, data())],
         );
         let _ = update(&mut app, Msg::AskRemove("D1".into()));
-        let _ = update(&mut app, Msg::ToggleArea(Area::Budgets));
+        assert_eq!(
+            app.confirm_remove.as_ref().unwrap().step,
+            RemoveStep::Confirm
+        );
+        let _ = update(&mut app, Msg::RemoveContinue);
+        let _ = update(&mut app, Msg::ChooseRemove(RemoveChoice::EraseAll));
         let dialog = app.confirm_remove.clone().unwrap();
-        assert_eq!(dialog.selected, only(Area::Budgets));
-        assert_eq!(dialog.step, RemoveStep::Choose);
-        // Mensagem fora de ordem: confirmar no passo 1 com area marcada nao apaga nada.
+        assert_eq!(dialog.selected, AreaSet::all());
+        assert_eq!(dialog.step, RemoveStep::Data);
+        // Mensagem fora de ordem: confirmar em Dados com area marcada nao apaga nada.
         let _ = update(&mut app, Msg::ConfirmRemove);
         assert_eq!(app.pending_removal, None);
         assert_eq!(
             app.confirm_remove.as_ref().unwrap().step,
-            RemoveStep::Confirm
+            RemoveStep::Review
         );
         let _ = update(&mut app, Msg::RemoveBack);
-        assert_eq!(
-            app.confirm_remove.as_ref().unwrap().step,
-            RemoveStep::Choose
-        );
+        assert_eq!(app.confirm_remove.as_ref().unwrap().step, RemoveStep::Data);
         let _ = update(&mut app, Msg::RemoveContinue);
         assert_eq!(
             app.confirm_remove.as_ref().unwrap().step,
-            RemoveStep::Confirm
+            RemoveStep::Review
         );
         let _ = update(&mut app, Msg::RemoveBack);
         let _ = update(&mut app, Msg::CancelRemove);
@@ -2935,16 +3002,16 @@ pub(crate) mod tests {
             vec![view("D1", "Pixel 7", false, false, only_budgets)],
         );
         let _ = update(&mut app, Msg::AskRemove("D1".into()));
-        let _ = update(&mut app, Msg::ToggleArea(Area::Transactions));
         assert!(app.confirm_remove.as_ref().unwrap().selected.is_empty());
-        let _ = update(&mut app, Msg::ToggleArea(Area::Budgets));
+        // "Apagar tudo" marca so as areas que tem dados; "Manter tudo" desmarca.
+        let _ = update(&mut app, Msg::ChooseRemove(RemoveChoice::EraseAll));
         assert_eq!(
             app.confirm_remove.as_ref().unwrap().selected,
             only(Area::Budgets)
         );
-        // "Apagar tudo" marca so as que tem dados.
-        let _ = update(&mut app, Msg::SelectNoAreas);
-        let _ = update(&mut app, Msg::SelectAllAreas);
+        let _ = update(&mut app, Msg::ChooseRemove(RemoveChoice::Keep));
+        assert!(app.confirm_remove.as_ref().unwrap().selected.is_empty());
+        let _ = update(&mut app, Msg::ChooseRemove(RemoveChoice::EraseAll));
         assert_eq!(
             app.confirm_remove.as_ref().unwrap().selected,
             only(Area::Budgets)
@@ -2959,7 +3026,8 @@ pub(crate) mod tests {
             vec![view("D1", "Pixel 7", false, false, data())],
         );
         let _ = update(&mut app, Msg::AskRemove("D1".into()));
-        let _ = update(&mut app, Msg::SelectAllAreas);
+        let _ = update(&mut app, Msg::RemoveContinue);
+        let _ = update(&mut app, Msg::ChooseRemove(RemoveChoice::EraseAll));
         let _ = update(&mut app, Msg::RemoveContinue);
         let _ = update(&mut app, Msg::ConfirmRemove);
         assert_eq!(app.visible_people().count(), 0);
@@ -2979,11 +3047,11 @@ pub(crate) mod tests {
             vec![view("ORFAO", "Orfao", true, false, data())],
         );
         let _ = update(&mut app, Msg::DecideOrphan);
-        let _ = update(&mut app, Msg::ToggleArea(Area::Reserves));
+        let _ = update(&mut app, Msg::ChooseRemove(RemoveChoice::EraseAll));
         let _ = update(&mut app, Msg::RemoveContinue);
         assert_eq!(
-            crate::ui_model::remove::confirm_label(&data(), only(Area::Reserves), true),
-            "Apagar 16 itens"
+            crate::ui_model::remove::confirm_label(&data(), AreaSet::all(), true),
+            "Apagar 122 itens"
         );
         let _ = update(&mut app, Msg::ConfirmRemove);
         // O aparelho some do aviso na hora (apagar pendente), mas nada saiu.
@@ -2992,16 +3060,17 @@ pub(crate) mod tests {
         let _ = update(&mut app, Msg::UndoRemove);
         assert_eq!(app.orphans().len(), 1);
         let _ = update(&mut app, Msg::DecideOrphan);
-        let _ = update(&mut app, Msg::ToggleArea(Area::Reserves));
+        let _ = update(&mut app, Msg::ChooseRemove(RemoveChoice::EraseAll));
         let _ = update(&mut app, Msg::RemoveContinue);
         let _ = update(&mut app, Msg::ConfirmRemove);
-        app.pending_removal.as_mut().unwrap().deadline = Instant::now();
+        app.pending_removal.as_mut().unwrap().countdown =
+            Countdown::new(Duration::ZERO, Instant::now());
         let _ = update(&mut app, Msg::Tick);
         assert_eq!(
             drain(&mut rx),
             vec![Command::EraseDeviceData {
                 device_id: "ORFAO".into(),
-                areas: only(Area::Reserves)
+                areas: AreaSet::all()
             }]
         );
     }
@@ -4521,7 +4590,8 @@ pub(crate) mod tests {
         let _ = update(&mut app, Msg::AskDeleteConversation("C1".into()));
         let _ = update(&mut app, Msg::Tick);
         assert!(drain(&mut rx).is_empty());
-        app.pending_removal.as_mut().unwrap().deadline = Instant::now();
+        app.pending_removal.as_mut().unwrap().countdown =
+            Countdown::new(Duration::ZERO, Instant::now());
         let _ = update(&mut app, Msg::Tick);
         assert_eq!(drain(&mut rx), [delete("C1")]);
         // Troca de tela.
@@ -4549,7 +4619,8 @@ pub(crate) mod tests {
         let (mut app, _rx) = assistant_app(dir.path(), local_settings(Some("m")));
         app.snapshot.assistant.conversations = vec![summary("P1", Book::Personal)];
         let _ = update(&mut app, Msg::AskDeleteConversation("P1".into()));
-        app.pending_removal.as_mut().unwrap().deadline = Instant::now();
+        app.pending_removal.as_mut().unwrap().countdown =
+            Countdown::new(Duration::ZERO, Instant::now());
         let _ = update(&mut app, Msg::Tick);
         assert!(conversation_ids(&app).is_empty());
         deliver(&mut app, |s| {
@@ -4564,9 +4635,9 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, mut rx) = assistant_app(dir.path(), local_settings(Some("m")));
         let _ = update(&mut app, Msg::AskDeleteConversation("C1".into()));
-        let deadline = app.pending_removal.as_ref().unwrap().deadline;
+        let countdown = app.pending_removal.as_ref().unwrap().countdown;
         let _ = update(&mut app, Msg::AskDeleteConversation("C1".into()));
-        assert_eq!(app.pending_removal.as_ref().unwrap().deadline, deadline);
+        assert_eq!(app.pending_removal.as_ref().unwrap().countdown, countdown);
         assert!(drain(&mut rx).is_empty());
     }
 
@@ -4585,7 +4656,8 @@ pub(crate) mod tests {
                 .iter()
                 .any(|c| matches!(c, Command::Assistant(AssistantCommand::Delete(_))))
         );
-        app.pending_removal.as_mut().unwrap().deadline = Instant::now();
+        app.pending_removal.as_mut().unwrap().countdown =
+            Countdown::new(Duration::ZERO, Instant::now());
         let _ = update(&mut app, Msg::Tick);
         assert!(
             drain(&mut rx).contains(&Command::Assistant(AssistantCommand::Delete("P1".into())))
@@ -4764,7 +4836,8 @@ pub(crate) mod tests {
         app.snapshot.assistant.conversations =
             vec![summary(&id, Book::Personal), summary("P2", Book::Personal)];
         let _ = update(&mut app, Msg::AskDeleteConversation(id.clone()));
-        app.pending_removal.as_mut().unwrap().deadline = Instant::now();
+        app.pending_removal.as_mut().unwrap().countdown =
+            Countdown::new(Duration::ZERO, Instant::now());
         let _ = update(&mut app, Msg::Tick);
         assert_eq!(
             drain(&mut rx),
@@ -5255,13 +5328,14 @@ pub(crate) mod tests {
             vec![view("D1", "Pixel 7", false, false, data())],
         );
         let _ = update(&mut app, Msg::AskRemove("D1".into()));
-        let _ = update(&mut app, Msg::SelectAllAreas);
+        let _ = update(&mut app, Msg::RemoveContinue);
+        let _ = update(&mut app, Msg::ChooseRemove(RemoveChoice::EraseAll));
         assert_eq!(
             app.confirm_remove.as_ref().unwrap().selected,
             AreaSet::all()
         );
         let _ = update(&mut app, Msg::RemoveContinue);
-        // O passo 2 traz as contagens nos textos.
+        // O passo 3 traz as contagens nos textos.
         let selected = app.confirm_remove.as_ref().unwrap().selected;
         let text = crate::ui_model::remove::confirm_text(&data(), selected);
         assert!(text.contains("3 metas"), "{text}");
@@ -5281,7 +5355,8 @@ pub(crate) mod tests {
                 .ends_with("122 itens serão apagados")
         );
         assert!(drain(&mut rx).is_empty(), "nada sai antes do prazo");
-        app.pending_removal.as_mut().unwrap().deadline = Instant::now();
+        app.pending_removal.as_mut().unwrap().countdown =
+            Countdown::new(Duration::ZERO, Instant::now());
         let _ = update(&mut app, Msg::Tick);
         assert_eq!(
             drain(&mut rx),

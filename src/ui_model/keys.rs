@@ -190,7 +190,8 @@ mod tests {
         assert!(is(shortcut(&app, &esc()), "Some(CloseEnvelope)"));
         app.confirm_remove = Some(RemoveDialog {
             device_id: "D1".into(),
-            step: RemoveStep::Choose,
+            step: RemoveStep::Confirm,
+            choice: Default::default(),
             selected: AreaSet::default(),
         });
         assert!(is(shortcut(&app, &esc()), "Some(CancelRemove)"));

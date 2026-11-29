@@ -154,6 +154,7 @@ pub struct HubWindow {
     conn_focus: super::screens::connection::ConnectionFocus,
     rem_focus: super::screens::remove::RemoveFocus,
     set_focus: super::screens::settings::SettingsFocus,
+    ana_focus: super::screens::analysis::AnalysisFocus,
     /// Foco do toast pausa o prazo do Desfazer; soltas, a pausa por foco deixaria de existir.
     _toast_focus_subs: [gpui::Subscription; 2],
     #[cfg(debug_assertions)]
@@ -180,6 +181,7 @@ impl HubWindow {
         let conn_focus = super::screens::connection::ConnectionFocus::new(cx);
         let rem_focus = super::screens::remove::RemoveFocus::new(cx);
         let set_focus = super::screens::settings::SettingsFocus::new(cx);
+        let ana_focus = super::screens::analysis::AnalysisFocus::new(cx);
         let hover_state = state.clone();
         let _toast_focus_subs = super::components::toast::watch_focus(
             &rem_focus.toast.root,
@@ -192,6 +194,7 @@ impl HubWindow {
         HubWindow {
             rem_focus,
             set_focus,
+            ana_focus,
             _toast_focus_subs,
             state,
             focus,
@@ -350,6 +353,7 @@ impl Render for HubWindow {
                                             tokens,
                                             app,
                                             &state_for_shell,
+                                            &self.ana_focus,
                                         ))
                                     })
                                     .when(app.screen == Screen::Reserves, |d| {

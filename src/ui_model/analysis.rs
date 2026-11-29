@@ -1005,6 +1005,10 @@ pub struct Destination {
 /// Destino por tipo de achado. Sem `match _`: um tipo novo precisa decidir aonde vai, e nao
 /// cair num destino qualquer sem ninguem notar. Metas e categorias vao a Lancamentos; o que fala
 /// do mes inteiro, de faturas e de previsao, ao Dashboard; reserva, a Reservas.
+///
+/// Adiado (spec 6.4): Budget e CategoryAboveNormal deveriam chegar com o filtro da categoria
+/// aplicado (`Msg::PickCategory`), mas `Finding` so leva o titulo em texto, sem a chave da
+/// categoria; extrair do titulo seria fragil. Precisa de um campo novo em `advisor::Finding`.
 pub fn destination(kind: FindingKind) -> Destination {
     use crate::ui_model::app::Screen;
     let (screen, label) = match kind {
@@ -1042,7 +1046,9 @@ pub fn calculated_line(at: Option<time::OffsetDateTime>, offset: time::UtcOffset
     }
 }
 
-/// "Comece por": perguntas fixas, texto de interface. Nao vao ao envelope: so viram mensagem
+/// "Comece por": perguntas fixas, texto de interface. Genericas de proposito: o design cita
+/// categorias e metas fixas (Lazer, Transporte, trocar o carro), que seriam falsas para outros
+/// dados. Nao vao ao envelope: so viram mensagem
 /// quando a pessoa clica e a previa (se for a nuvem) as mostra.
 #[allow(dead_code)] // usado na Tarefa 30 (painel parado: "Comece por")
 pub const STARTERS: [&str; 3] = [

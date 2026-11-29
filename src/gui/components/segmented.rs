@@ -189,6 +189,9 @@ impl RenderOnce for Segmented {
             .role(Role::Group)
             .aria_label(self.label.clone())
             .flex()
+            // Itens de largura propria quebram linha quando o card e estreito (o `flex-wrap` do
+            // design): sem isso o ultimo ficava fora do card e inclicavel.
+            .when(self.fit, |d| d.flex_wrap().max_w_full())
             .gap(px(4.0))
             .p(px(4.0))
             .rounded_full()

@@ -5,8 +5,8 @@
 //! a tela os mascara ao desenhar (`analysis::mask`), em vez de formatar de novo.
 
 use gpui::{
-    AnyElement, App, Div, Entity, HighlightStyle, Hsla, IntoElement, ParentElement as _, Role,
-    SharedString, Styled as _, StyledText, Window, div, prelude::*, px,
+    AnyElement, App, Div, Entity, FocusHandle, HighlightStyle, Hsla, IntoElement,
+    ParentElement as _, Role, SharedString, Styled as _, StyledText, Window, div, prelude::*, px,
 };
 
 use crate::advisor::{Finding, Severity};
@@ -84,7 +84,8 @@ fn severity_mark(t: &Tokens, s: Severity, size: f32) -> AnyElement {
     }
 }
 
-/// Frase com os valores em destaque (peso 600, cor do texto), como os `.v` do design.
+/// Frase com os valores em destaque (peso 600, cor do texto), como a spec pede para os valores
+/// de achado (os `R$` e percentuais que `value_ranges` acha).
 fn rich(t: &Tokens, text: String) -> StyledText {
     let marks: Vec<_> = value_ranges(&text)
         .into_iter()
@@ -102,7 +103,30 @@ fn rich(t: &Tokens, text: String) -> StyledText {
     StyledText::new(SharedString::from(text)).with_highlights(marks)
 }
 
-pub fn render(t: &'static Tokens, app: &Model, state: &Entity<HubState>) -> AnyElement {
+/// Os `FocusHandle`s dos segmentados da tela. Guardados pela view raiz: um handle novo por
+/// quadro perderia o foco a cada redesenho (mesmo motivo do `ShellFocus`).
+pub struct AnalysisFocus {
+    pub filter: Vec<FocusHandle>,
+    pub tab: Vec<FocusHandle>,
+}
+
+impl AnalysisFocus {
+    pub fn new<T: 'static>(cx: &mut gpui::Context<T>) -> AnalysisFocus {
+        AnalysisFocus {
+            filter: (0..FILTERS.len())
+                .map(|_| cx.focus_handle().tab_stop(true))
+                .collect(),
+            tab: (0..2).map(|_| cx.focus_handle().tab_stop(true)).collect(),
+        }
+    }
+}
+
+pub fn render(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &AnalysisFocus,
+) -> AnyElement {
     let root = div()
         .id("analise-tela")
         .flex()
@@ -119,6 +143,7 @@ pub fn render(t: &'static Tokens, app: &Model, state: &Entity<HubState>) -> AnyE
             usize::from(app.analysis_tab == AnalysisTab::Chat),
             t,
         )
+        .focus_handles(focus.tab.clone())
         .on_select(move |i, _, cx| {
             let tab = if i == 0 {
                 AnalysisTab::Findings
@@ -130,7 +155,7 @@ pub fn render(t: &'static Tokens, app: &Model, state: &Entity<HubState>) -> AnyE
         let body = if app.analysis_tab == AnalysisTab::Chat {
             assistant_panel(t, app)
         } else {
-            findings_panel(t, app, state, &[])
+            findings_panel(t, app, state, focus, &[])
         };
         return root
             .flex_col()
@@ -138,7 +163,7 @@ pub fn render(t: &'static Tokens, app: &Model, state: &Entity<HubState>) -> AnyE
             .child(body)
             .into_any_element();
     }
-    root.child(findings_panel(t, app, state, &[]))
+    root.child(findings_panel(t, app, state, focus, &[]))
         .child(
             div()
                 .flex_none()
@@ -181,6 +206,7 @@ fn findings_panel(
     t: &'static Tokens,
     app: &Model,
     state: &Entity<HubState>,
+    focus: &AnalysisFocus,
     cited: &[usize],
 ) -> AnyElement {
     let findings = &app.analysis.findings;
@@ -190,7 +216,7 @@ fn findings_panel(
         .gap(px(6.0))
         .w_full()
         .child(header(t, app))
-        .child(filter_bar(t, app, state));
+        .child(filter_bar(t, app, state, focus));
     if findings.is_empty() {
         card = card.child(EmptyState::new(
             Icon::Check,
@@ -271,7 +297,12 @@ fn header(t: &'static Tokens, app: &Model) -> Div {
         )
 }
 
-fn filter_bar(t: &'static Tokens, app: &Model, state: &Entity<HubState>) -> Div {
+fn filter_bar(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &AnalysisFocus,
+) -> Div {
     let labels: Vec<SharedString> = FILTERS
         .iter()
         .map(|f| SharedString::from(f.label()))
@@ -293,12 +324,13 @@ fn filter_bar(t: &'static Tokens, app: &Model, state: &Entity<HubState>) -> Div 
         .position(|f| *f == app.finding_filter)
         .unwrap_or(0);
     let state = state.clone();
-    div().mt(px(10.0)).flex().child(
+    div().mt(px(10.0)).flex().w_full().min_w_0().child(
         Segmented::new("achados-filtro", labels, selected, t)
             .label("Filtrar achados")
             .leading(marks)
             .suffixes(counts)
             .fit()
+            .focus_handles(focus.filter.clone())
             .on_select(move |i, _, cx| {
                 let filter = FILTERS.get(i).copied().unwrap_or(FindingFilter::All);
                 dispatch_later(&state, Msg::SetFindingFilter(filter), cx);
@@ -315,6 +347,8 @@ fn group_title(t: &'static Tokens, s: Severity, count: usize) -> Div {
         .mb(px(4.0))
         .text_size(px(12.0))
         .font_weight(fonts::weight(600))
+        // O design usa letter-spacing de .06em aqui; o GPUI 0.3.14 nao tem espacamento entre
+        // letras em `TextStyle`, entao o titulo sai so em caixa alta, sem o tracking.
         .text_color(t.muted)
         .child(SharedString::from(analysis::group_title(s).to_uppercase()))
         .child(
@@ -461,7 +495,7 @@ fn finding_row(
         // e o chip da cor de destaque a direita do titulo.
         return div()
             .flex()
-            .gap(px(13.0))
+            .gap(px(14.0))
             .mx(px(-14.0))
             .my(px(6.0))
             .p(px(13.0))
@@ -548,6 +582,7 @@ mod tests {
         state: Entity<HubState>,
         dark: bool,
         cited: Vec<usize>,
+        focus: AnalysisFocus,
     }
 
     impl Render for Probe {
@@ -555,9 +590,9 @@ mod tests {
             let app = &self.state.read(cx).app;
             let t = Tokens::of(self.dark);
             let body = if self.cited.is_empty() {
-                render(t, app, &self.state)
+                render(t, app, &self.state, &self.focus)
             } else {
-                findings_panel(t, app, &self.state, &self.cited)
+                findings_panel(t, app, &self.state, &self.focus, &self.cited)
             };
             div()
                 .w(px(1400.0))
@@ -628,7 +663,12 @@ mod tests {
         app.analysis_tab = tab;
         let mut cx = TestAppContext::single();
         let state = cx.new(|_| HubState::new(app));
-        let (_view, window) = cx.add_window_view(|_, _| Probe { state, dark, cited });
+        let (_view, window) = cx.add_window_view(|_, cx| Probe {
+            state,
+            dark,
+            cited,
+            focus: AnalysisFocus::new(cx),
+        });
         window.update(|w, cx| w.draw(cx).clear(cx));
     }
 

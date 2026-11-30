@@ -499,7 +499,9 @@ impl AssistantService {
         self.persist_message(&inflight.conversation_id, &msg);
     }
 
-    /// "Tentar de novo": tira a ultima mensagem de erro e reenvia.
+    /// "Tentar de novo" / "Gerar de novo": tira a ultima mensagem de erro, ou a resposta cortada
+    /// por "Parar", e reenvia. Sem tirar a cortada o modelo receberia a resposta pela metade como
+    /// se fosse dele e a nova viria colada atras dela.
     pub fn drop_last_error(&mut self) {
         if self.view.busy {
             return;
@@ -507,11 +509,9 @@ impl AssistantService {
         let Some(open) = self.view.open.as_mut() else {
             return;
         };
-        if !open
-            .messages
-            .last()
-            .is_some_and(|m| m.role == MessageRole::Error)
-        {
+        if !open.messages.last().is_some_and(|m| {
+            m.role == MessageRole::Error || (m.role == MessageRole::Assistant && m.interrupted)
+        }) {
             return;
         }
         let Some(dropped) = open.messages.pop() else {
@@ -764,6 +764,28 @@ mod tests {
         // Sistema + a pergunta de abertura; o erro nunca vai ao modelo.
         assert_eq!(seen[0].messages.len(), 2);
         assert_eq!(s.view().open.as_ref().unwrap().messages[1].content, "ok");
+    }
+
+    #[test]
+    fn gerar_de_novo_descarta_a_resposta_interrompida() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = svc(dir.path());
+        s.new_conversation(Book::Personal, "t".into(), "ENV".into());
+        let mut p = FakeProvider::answering(&["a", "b", "c"]);
+        p.cancel_after = Some(1);
+        run(&mut s, &p);
+        let open = s.view().open.clone().unwrap();
+        assert_eq!(open.messages.len(), 2);
+        assert!(open.messages[1].interrupted);
+        s.drop_last_error();
+        assert_eq!(s.view().open.as_ref().unwrap().messages.len(), 1);
+        let ok = FakeProvider::answering(&["ok"]);
+        run(&mut s, &ok);
+        // Sistema + a pergunta; a resposta cortada nao volta ao modelo.
+        assert_eq!(ok.seen.lock().unwrap()[0].messages.len(), 2);
+        let open = s.view().open.clone().unwrap();
+        assert_eq!(open.messages.len(), 2);
+        assert_eq!(open.messages[1].content, "ok");
     }
 
     #[test]

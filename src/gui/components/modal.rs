@@ -33,6 +33,7 @@ pub struct Modal {
     header: Option<AnyElement>,
     on_close: Option<Close>,
     reduce_motion: bool,
+    width: f32,
     focus: Option<FocusHandle>,
     close_focus: Option<FocusHandle>,
     children: Vec<AnyElement>,
@@ -47,6 +48,7 @@ impl Modal {
             header: None,
             on_close: None,
             reduce_motion: false,
+            width: WIDTH,
             focus: None,
             close_focus: None,
             children: Vec::new(),
@@ -72,6 +74,12 @@ impl Modal {
 
     pub fn reduce_motion(mut self, reduce: bool) -> Modal {
         self.reduce_motion = reduce;
+        self
+    }
+
+    /// Largura do cartao quando o artboard foge dos 520 (Assistente usa 540).
+    pub fn width(mut self, width: f32) -> Modal {
+        self.width = width;
         self
     }
 
@@ -146,7 +154,7 @@ impl RenderOnce for Modal {
             .flex()
             .flex_col()
             .gap(px(22.0))
-            .w(px(WIDTH))
+            .w(px(self.width))
             .max_w_full()
             .p(px(PADDING))
             .rounded(px(RADIUS))

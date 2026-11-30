@@ -161,6 +161,9 @@ pub enum CopyTarget {
     /// "Copiar" de uma resposta do assistente; qual delas fica em `App::copied_reply`. Nao
     /// passa por `Msg::Copy` (o texto depende da mensagem): sai por `CopyReply`.
     Reply,
+    /// "Copiar prévia" de "O que o assistente vê": o texto inteiro, nunca o mascarado (e o que
+    /// de fato sairia; "Ocultar valores" e so de quem olha a tela).
+    Envelope,
 }
 
 /// Painel visivel da Analise na janela estreita (segmentado [Achados | Conversa]).
@@ -350,6 +353,11 @@ pub struct App {
     /// a cada quadro. O aviso compara com o envelope guardado na conversa, entao vale tambem
     /// para conversa reaberta do historico e nao dispara com sync de outra conta.
     pub(crate) envelope_now: String,
+    /// Quantos itens de cada grupo `envelope_now` leva, para o "Vai junto" do dialogo.
+    pub(crate) envelope_counts: crate::assistant::envelope::Counts,
+    /// A conversa em que a ultima mensagem pediu a previa ("Mostrar o resumo antes de enviar"):
+    /// abre quando o snapshot trouxer a conversa de novo esperando aprovacao. Presa ao id.
+    pub(crate) preview_next: Option<String>,
     /// "Apagar todas" armado: o segundo clique antes do prazo apaga. Expira no `Tick`, para um
     /// clique esquecido nao deixar o botao perigoso armado para sempre.
     pub(crate) confirm_delete_all: Option<Instant>,
@@ -523,6 +531,12 @@ pub enum Msg {
     SetupFinish,
     /// Texto do campo da chave; `Secret` para um `{:?}` de mensagem nao vazar a chave.
     KeyInput(crate::assistant::secret::Secret),
+    /// "Trocar" ao lado da chave salva: o campo abre vazio para a chave nova.
+    SetupReplaceKey,
+    /// Interruptor "Mostrar o resumo antes de enviar" (so rascunho).
+    SetupPreviewEvery(bool),
+    /// "Desligar assistente" do passo 2: escolhe "Desligado" e grava na hora.
+    SetupDisable,
     /// "Remover" da chave salva (grava na hora: apagar nao precisa de previa).
     RemoveKey,
     /// "Ver previa e enviar" do pe da conversa que espera aprovacao.
@@ -626,6 +640,8 @@ impl App {
             preview_after: None,
             key_input: String::new(),
             envelope_now: String::new(),
+            envelope_counts: crate::assistant::envelope::Counts::default(),
+            preview_next: None,
             confirm_delete_all: None,
             deleting: HashSet::new(),
             connect: None,
@@ -751,7 +767,9 @@ impl App {
         self.analysis = crate::advisor::analyze(&self.scope, &self.today);
         // So exibicao: a hora nao decide nada.
         self.analysis_at = Some(OffsetDateTime::now_utc());
-        self.envelope_now = self.compute_envelope();
+        let envelope = self.compute_envelope();
+        self.envelope_counts = crate::assistant::envelope::counts(&envelope);
+        self.envelope_now = crate::assistant::envelope::render(&envelope);
         if self.envelope_preview.is_some() {
             self.envelope_preview = Some(self.current_envelope());
         }
@@ -842,6 +860,25 @@ impl App {
                 }
             }
         }
+        if let Some(id) = self.preview_next.clone() {
+            match awaiting_cloud_consent(self) {
+                Some(open) if open.id == id => {
+                    self.preview_next = None;
+                    self.consent_preview = Some(id);
+                }
+                // Outra conversa aberta, ou a pedida saiu: o pedido caducou.
+                _ if self
+                    .snapshot
+                    .assistant
+                    .open
+                    .as_ref()
+                    .is_none_or(|o| o.id != id) =>
+                {
+                    self.preview_next = None;
+                }
+                _ => {}
+            }
+        }
         // A conversa da previa saiu da tela (fechada, apagada, aprovada em outro lugar): a
         // previa fecha junto, e nunca passa a mostrar outra conversa.
         if self
@@ -858,13 +895,8 @@ impl App {
         self.envelope_now.clone()
     }
 
-    fn compute_envelope(&self) -> String {
-        crate::assistant::envelope::render(&crate::assistant::envelope::build(
-            &self.analysis,
-            &self.scope,
-            &self.today,
-            self.book,
-        ))
+    fn compute_envelope(&self) -> crate::assistant::envelope::Envelope {
+        crate::assistant::envelope::build(&self.analysis, &self.scope, &self.today, self.book)
     }
 
     /// So o Resumo (o `grafite`): o modelo depende do mes, da conta e de "Ocultar valores".
@@ -1328,6 +1360,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             // Os outros dialogos tambem, como na troca de tela: o envelope e a remocao nao
             // reaparecem sozinhos quando a janela voltar, nem a previa agendada para depois.
             app.preview_after = None;
+            app.preview_next = None;
             app.envelope_preview = None;
             app.confirm_remove = None;
             vec![Effect::CloseWindow]
@@ -1435,6 +1468,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             app.close_setup();
             app.consent_preview = None;
             app.preview_after = None;
+            app.preview_next = None;
             app.screen = screen;
             app.cat_menu_open = false;
             app.cert_menu_open = false;
@@ -1636,6 +1670,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
                 CopyTarget::ReleasesUrl => Some(config::RELEASES_URL.to_string()),
                 // Sai por `CopyReply`, que sabe qual resposta.
                 CopyTarget::Reply => None,
+                CopyTarget::Envelope => app.envelope_preview.clone(),
             };
             let Some(text) = text else {
                 return vec![];
@@ -1936,6 +1971,14 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
                 return vec![];
             }
             app.chat_input.clear();
+            // Com "Mostrar o resumo antes de enviar" a nuvem espera a previa de cada mensagem: ela
+            // abre sozinha quando o snapshot trouxer a conversa esperando.
+            let settings = &app.snapshot.assistant.settings;
+            if settings.cloud.preview_every_message
+                && settings.destination().is_some_and(|d| d.is_cloud())
+            {
+                app.preview_next = analysis::open_conversation(app).map(|o| o.id.clone());
+            }
             send_assistant(app, AssistantCommand::Send(text));
             vec![]
         }
@@ -2141,6 +2184,28 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             }
             send_assistant(app, AssistantCommand::Configure { settings, key });
             vec![]
+        }
+        Msg::SetupReplaceKey => {
+            if let Some(setup) = app.assistant_setup.as_mut()
+                && setup.saving.is_none()
+            {
+                setup.replacing_key = true;
+            }
+            vec![]
+        }
+        Msg::SetupPreviewEvery(on) => {
+            if let Some(setup) = app.assistant_setup.as_mut() {
+                setup.draft.preview_every = on;
+            }
+            vec![]
+        }
+        Msg::SetupDisable => {
+            if let Some(setup) = app.assistant_setup.as_mut()
+                && setup.saving.is_none()
+            {
+                setup.draft.choice = ProviderChoice::None;
+            }
+            step(app, Msg::SetupFinish)
         }
         Msg::KeyInput(key) => {
             app.key_input = key.expose().to_string();
@@ -4361,6 +4426,92 @@ pub(crate) mod tests {
         }
         s.assistant.last_error = error.map(Into::into);
         Msg::Snapshot(Box::new(s))
+    }
+
+    #[test]
+    fn trocar_chave_previa_e_desligar_pelo_passo_dois() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut saved = Settings {
+            provider: ProviderChoice::Cloud,
+            ..Settings::default()
+        };
+        saved.cloud.enabled = true;
+        let (mut app, mut rx) = assistant_app(dir.path(), saved.clone());
+        app.snapshot.assistant.has_key = true;
+        let _ = update(&mut app, Msg::ConfigureAssistant);
+        assert!(!setup(&app).replacing_key);
+        let _ = update(&mut app, Msg::SetupReplaceKey);
+        assert!(setup(&app).replacing_key);
+        let _ = update(&mut app, Msg::SetupPreviewEvery(true));
+        assert!(setup(&app).draft.preview_every);
+        let _ = update(&mut app, Msg::SetupNext);
+        let _ = update(&mut app, Msg::SetupFinish);
+        let sent = drain(&mut rx);
+        let [Command::Assistant(AssistantCommand::Configure { settings, key })] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        assert!(settings.cloud.preview_every_message);
+        assert!(key.is_none(), "sem chave digitada nada vai junto");
+        // Desligar pelo passo 2 grava na hora, com a nuvem desligada.
+        let (mut app, mut rx) = assistant_app(dir.path(), saved);
+        let _ = update(&mut app, Msg::ConfigureAssistant);
+        let _ = update(&mut app, Msg::SetupNext);
+        let _ = update(&mut app, Msg::SetupDisable);
+        let sent = drain(&mut rx);
+        let [Command::Assistant(AssistantCommand::Configure { settings, .. })] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(settings.provider, ProviderChoice::None);
+        assert!(!settings.cloud.enabled);
+    }
+
+    #[test]
+    fn copiar_previa_leva_o_texto_inteiro_mesmo_com_valores_ocultos() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx) = assistant_app(dir.path(), Settings::default());
+        app.hide_values = true;
+        app.envelope_preview = Some("Receita R$ 1.000,00".into());
+        let effects = update(&mut app, Msg::Copy(CopyTarget::Envelope));
+        assert!(matches!(
+            &effects[0],
+            Effect::CopyToClipboard(t) if t == "Receita R$ 1.000,00"
+        ));
+    }
+
+    #[test]
+    fn segunda_mensagem_na_nuvem_com_interruptor_abre_a_previa_quando_voltar() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = Settings {
+            provider: ProviderChoice::Cloud,
+            ..Settings::default()
+        };
+        st.cloud.enabled = true;
+        st.cloud.preview_every_message = true;
+        let (mut app, mut rx) = assistant_app(dir.path(), st);
+        let mut snap = app.snapshot.clone();
+        snap.assistant.open = Some(OpenConversation {
+            id: "C1".into(),
+            book: app.book,
+            envelope: "e".into(),
+            messages: vec![
+                msg(MessageRole::User, "oi"),
+                msg(MessageRole::Assistant, "ola"),
+            ],
+            needs_cloud_consent: false,
+        });
+        let _ = update(&mut app, Msg::Snapshot(Box::new(snap.clone())));
+        let _ = update(&mut app, Msg::ChatInput("e agora?".into()));
+        let _ = update(&mut app, Msg::ChatSubmit);
+        assert_eq!(app.preview_next.as_deref(), Some("C1"));
+        assert!(app.consent_preview.is_none());
+        drain(&mut rx);
+        // O nucleo devolve a conversa esperando a previa: ela abre sozinha.
+        if let Some(o) = snap.assistant.open.as_mut() {
+            o.needs_cloud_consent = true;
+        }
+        let _ = update(&mut app, Msg::Snapshot(Box::new(snap)));
+        assert_eq!(app.consent_preview.as_deref(), Some("C1"));
+        assert!(app.preview_next.is_none());
     }
 
     #[test]

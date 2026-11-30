@@ -13,6 +13,40 @@ pub const NO_MODELS_HINT: &str =
 pub const MODELS_NOT_LISTED: &str =
     "Clique em Testar conexão para ver o que o Ollama tem instalado.";
 
+/// Nomes das duas etapas do indicador do topo do dialogo.
+pub const STEP_NAMES: [&str; 2] = ["Onde roda", "Detalhes"];
+
+pub const TITLE: &str = "Configurar assistente";
+
+/// Subtitulo do dialogo, do artboard AssistenteConfigurar.
+pub const INTRO: &str = "Ele responde perguntas sobre os achados da Análise. Só resumos e totais saem deste computador, e só quando você envia.";
+
+pub const PROVIDER_HELP: &str = "Serviço que roda o modelo na nuvem.";
+
+/// Corrige o artboard ("Cofre de Credenciais do Windows"): a chave fica cifrada por DPAPI num
+/// arquivo do hub (spec 6.5). Sem criptografia do sistema o aviso `PLAIN_KEY_WARNING` vem junto.
+pub const KEY_HELP: &str = "Fica cifrada neste computador. Não vai para os celulares.";
+
+pub const MODEL_HELP: &str =
+    "Qualquer modelo do OpenRouter. Os mais baratos já respondem bem a perguntas sobre totais.";
+
+pub const PREVIEW_EVERY_LABEL: &str = "Mostrar o resumo antes de enviar";
+
+pub const PREVIEW_EVERY_HELP: &str = "Abre a prévia a cada mensagem, para você confirmar.";
+
+pub const PORT_HELP: &str = "Porta do Ollama neste computador. A padrão é 11434.";
+
+/// "Respondeu em 1,2 s": o tempo do teste, com espaco sem quebra antes da unidade para o numero
+/// nunca ficar separado dela. Abaixo de um segundo vai em milissegundos.
+pub fn took_label(ms: u64) -> String {
+    if ms < 1000 {
+        format!("Respondeu em {ms}\u{a0}ms")
+    } else {
+        let tenths = (ms + 50) / 100;
+        format!("Respondeu em {},{}\u{a0}s", tenths / 10, tenths % 10)
+    }
+}
+
 /// Explicacao da nuvem; constante para o teste conferir o texto.
 pub const CLOUD_EXPLAIN: &str = "Ligado, o resumo de achados e totais desta conta vai para o OpenRouter quando você conversar. Lançamentos, descrições, pessoas e datas exatas nunca saem.";
 
@@ -40,6 +74,8 @@ pub struct SetupDraft {
     pub local_model: Option<String>,
     pub cloud_model: String,
     pub deny: bool,
+    /// "Mostrar o resumo antes de enviar": a previa a cada mensagem, nao so na primeira.
+    pub preview_every: bool,
 }
 
 impl SetupDraft {
@@ -56,6 +92,7 @@ impl SetupDraft {
             local_model: s.local.model.clone(),
             cloud_model: s.cloud.model.clone(),
             deny: s.cloud.deny_data_collection,
+            preview_every: s.cloud.preview_every_message,
         }
     }
 
@@ -76,6 +113,9 @@ pub struct AssistantSetup {
     pub base: SetupDraft,
     /// `Some(n)`: o `Configure` numero `n` saiu e o dialogo espera `configure_result` com ele.
     pub saving: Option<u64>,
+    /// "Trocar" apertado: o campo da chave aparece vazio no lugar da chave salva. Sem chave
+    /// salva o campo ja nasce aberto, entao so importa quando `has_key`.
+    pub replacing_key: bool,
     /// Por que a ultima gravacao deste dialogo nao valeu (do `configure_result`, ou o hub fora
     /// do ar). Mostrado no dialogo; some ao tentar de novo.
     pub error: Option<String>,
@@ -89,6 +129,7 @@ impl AssistantSetup {
             base: draft.clone(),
             draft,
             saving: None,
+            replacing_key: false,
             error: None,
         }
     }
@@ -107,6 +148,7 @@ impl AssistantSetup {
         follow(&mut d.local_model, &b.local_model, &fresh.local_model);
         follow(&mut d.cloud_model, &b.cloud_model, &fresh.cloud_model);
         follow(&mut d.deny, &b.deny, &fresh.deny);
+        follow(&mut d.preview_every, &b.preview_every, &fresh.preview_every);
         self.base = fresh;
     }
 }
@@ -133,6 +175,7 @@ pub fn settings_to_save(saved: &Settings, draft: &SetupDraft) -> Option<Settings
             }
             next.cloud.model = model.to_string();
             next.cloud.deny_data_collection = draft.deny;
+            next.cloud.preview_every_message = draft.preview_every;
         }
     }
     Some(next)
@@ -326,6 +369,60 @@ mod tests {
         assert_eq!(setup.draft.choice, ProviderChoice::Local);
         assert_eq!(setup.draft.local_model.as_deref(), Some("llama"));
         assert_eq!(setup.base, SetupDraft::from_settings(&boot));
+    }
+
+    #[test]
+    fn previa_a_cada_mensagem_entra_no_rascunho_e_so_a_nuvem_grava() {
+        let mut saved = local(11434, Some("m"));
+        saved.cloud.preview_every_message = true;
+        let mut d = SetupDraft::from_settings(&saved);
+        assert!(d.preview_every);
+        // Ollama nao toca no campo da nuvem: o gravado fica como estava.
+        d.preview_every = false;
+        assert!(
+            settings_to_save(&saved, &d)
+                .unwrap()
+                .cloud
+                .preview_every_message
+        );
+        d.choice = ProviderChoice::Cloud;
+        assert!(
+            !settings_to_save(&saved, &d)
+                .unwrap()
+                .cloud
+                .preview_every_message
+        );
+        // Campo que a pessoa mexeu sobrevive a um snapshot novo; o que nao mexeu acompanha.
+        let mut touched = AssistantSetup::open(&Settings::default());
+        touched.draft.preview_every = true;
+        touched.resync(&local(11500, None));
+        assert!(
+            touched.draft.preview_every,
+            "mexido e diferente da base: fica"
+        );
+        assert_eq!(touched.draft.port_input, "11500", "o resto acompanha");
+        let mut untouched = AssistantSetup::open(&Settings::default());
+        untouched.resync(&saved);
+        assert!(untouched.draft.preview_every);
+    }
+
+    #[test]
+    fn tempo_do_teste_em_segundos_com_virgula_ou_milissegundos() {
+        assert_eq!(took_label(1200), "Respondeu em 1,2\u{a0}s");
+        assert_eq!(took_label(1249), "Respondeu em 1,2\u{a0}s");
+        assert_eq!(took_label(1250), "Respondeu em 1,3\u{a0}s");
+        assert_eq!(took_label(12_000), "Respondeu em 12,0\u{a0}s");
+        assert_eq!(took_label(999), "Respondeu em 999\u{a0}ms");
+        assert_eq!(took_label(0), "Respondeu em 0\u{a0}ms");
+    }
+
+    #[test]
+    fn texto_da_chave_nao_promete_o_cofre_do_windows() {
+        assert!(!KEY_HELP.contains("Cofre"));
+        assert_eq!(
+            KEY_HELP,
+            "Fica cifrada neste computador. Não vai para os celulares."
+        );
     }
 
     #[test]

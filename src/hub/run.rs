@@ -62,6 +62,8 @@ enum WorkerEvent {
     },
     /// Com o destino que foi listado: se o usuario mudou de provedor no meio, a lista e velha.
     Models(Destination, Result<Vec<String>, AssistantError>),
+    /// Quanto o mesmo teste levou ("Respondeu em 1,2 s"); chega antes de `Models`.
+    ModelsTook(Destination, std::time::Duration),
 }
 
 /// Roda o modelo fora do laco e devolve cada pedaco e o fim. Um panico do provedor vira erro
@@ -351,7 +353,9 @@ impl Hub {
                 if let Some((p, d)) = self.assistant.begin_listing(port) {
                     let tx = self.assistant_tx.clone();
                     tokio::task::spawn_blocking(move || {
+                        let started = std::time::Instant::now();
                         let r = guarded(|| p.list_models());
+                        let _ = tx.send(WorkerEvent::ModelsTook(d.clone(), started.elapsed()));
                         let _ = tx.send(WorkerEvent::Models(d, r));
                     });
                 }
@@ -405,6 +409,7 @@ impl Hub {
                 }
             }
             WorkerEvent::Models(d, r) => self.assistant.set_models(&d, r),
+            WorkerEvent::ModelsTook(d, took) => self.assistant.set_models_took(&d, took),
         }
         self.snap.assistant = self.assistant.view().clone();
     }

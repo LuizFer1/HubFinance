@@ -44,6 +44,10 @@ pub struct CloudSettings {
     pub enabled: bool,
     pub model: String,
     pub deny_data_collection: bool,
+    /// "Mostrar o resumo antes de enviar": ligado, toda mensagem para a nuvem passa pela previa;
+    /// desligado, so a primeira de cada conversa (regra que nunca muda). Campo novo: arquivo
+    /// antigo sem ele continua valido e vale `false`.
+    pub preview_every_message: bool,
 }
 
 impl Default for CloudSettings {
@@ -52,6 +56,7 @@ impl Default for CloudSettings {
             enabled: false,
             model: SUGGESTED_CLOUD_MODEL.into(),
             deny_data_collection: true,
+            preview_every_message: false,
         }
     }
 }
@@ -159,6 +164,21 @@ mod tests {
         assert_eq!(s.local.port, 11500);
         assert!(!s.cloud.enabled);
         assert!(s.cloud.deny_data_collection);
+    }
+
+    #[test]
+    fn previa_a_cada_mensagem_vale_falso_em_arquivo_antigo_e_sobrevive_ao_salvar() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(SETTINGS_FILE),
+            r#"{"provider":"cloud","cloud":{"enabled":true,"model":"m","deny_data_collection":true}}"#,
+        )
+        .unwrap();
+        let mut s = Settings::load(dir.path());
+        assert!(!s.cloud.preview_every_message);
+        s.cloud.preview_every_message = true;
+        s.save(dir.path()).unwrap();
+        assert!(Settings::load(dir.path()).cloud.preview_every_message);
     }
 
     #[test]

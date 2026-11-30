@@ -95,6 +95,9 @@ pub struct AssistantView {
     /// A porta do Ollama de onde `models` veio: o dialogo so mostra a lista se for a porta que
     /// esta no campo agora.
     pub models_port: Option<u16>,
+    /// Quanto o ultimo "Testar conexao" levou para responder, em milissegundos: o dialogo diz
+    /// "Respondeu em 1,2 s". Vale para a mesma lista que `models`.
+    pub models_took_ms: Option<u64>,
     /// "Testar conexao" esperando a resposta do Ollama (A7: o botao mostra o carregando).
     pub listing: bool,
     /// A ultima gravacao do dialogo (`AssistantCommand::Configure`): o numero dela e como

@@ -10,6 +10,7 @@ pub mod assistant_setup;
 pub mod connect;
 pub mod countdown;
 pub mod effect;
+pub mod envelope;
 pub mod icons;
 pub mod keys;
 pub mod measure;

@@ -28,6 +28,8 @@ pub enum Variant {
     Danger,
     /// Contorno de Ajustes: borda `divider` como as irmas, so o texto em `danger`.
     DangerOutline,
+    /// Sem borda nem fundo, texto `danger`: "Desligar assistente" (artboard AssistenteConfigurar).
+    DangerGhost,
     /// Cheio `danger`/`on_danger`: so o destrutivo do passo 3 do Remover.
     DangerFilled,
 }
@@ -106,6 +108,10 @@ pub fn button_colors(variant: Variant, state: State, t: &Tokens) -> Colors {
             },
             fg: t.text,
             border: (variant == Variant::Outline).then_some(t.divider),
+        },
+        Variant::DangerGhost => Colors {
+            fg: t.danger,
+            ..button_colors(Variant::Ghost, state, t)
         },
         Variant::DangerOutline => Colors {
             fg: t.danger,
@@ -514,6 +520,13 @@ mod tests {
             assert_eq!(d(State::Disabled), d(State::Rest));
             let o = button_colors(Variant::DangerOutline, State::Rest, t);
             assert_eq!((o.fg, o.border), (t.danger, Some(t.divider)));
+            let g = button_colors(Variant::DangerGhost, State::Rest, t);
+            assert_eq!((g.bg, g.fg, g.border), (None, t.danger, None));
+            let gh = button_colors(Variant::DangerGhost, State::Hover, t);
+            assert_eq!(
+                (gh.bg, gh.fg, gh.border),
+                (Some(t.surface_2), t.danger, None)
+            );
             let f = |s| button_colors(Variant::DangerFilled, s, t);
             assert_eq!(f(State::Disabled), f(State::Rest));
         }

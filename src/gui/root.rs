@@ -155,6 +155,7 @@ pub struct HubWindow {
     rem_focus: super::screens::remove::RemoveFocus,
     set_focus: super::screens::settings::SettingsFocus,
     ana_focus: super::screens::analysis::AnalysisFocus,
+    asst_focus: super::screens::assistant::AssistantFocus,
     /// Ja ha um relogio de piscada do cursor armado: sem isto cada quadro armaria outro.
     blink_armed: bool,
     /// Foco do toast pausa o prazo do Desfazer; soltas, a pausa por foco deixaria de existir.
@@ -184,6 +185,7 @@ impl HubWindow {
         let rem_focus = super::screens::remove::RemoveFocus::new(cx);
         let set_focus = super::screens::settings::SettingsFocus::new(cx);
         let ana_focus = super::screens::analysis::AnalysisFocus::new(&state, window, cx);
+        let asst_focus = super::screens::assistant::AssistantFocus::new(&state, window, cx);
         let hover_state = state.clone();
         let _toast_focus_subs = super::components::toast::watch_focus(
             &rem_focus.toast.root,
@@ -197,6 +199,7 @@ impl HubWindow {
             rem_focus,
             set_focus,
             ana_focus,
+            asst_focus,
             blink_armed: false,
             _toast_focus_subs,
             state,
@@ -248,6 +251,7 @@ impl Render for HubWindow {
         };
         self.ana_focus.sync_chat(&chat_text, window, cx);
         self.ana_focus.sync_consent(consent_open, window, cx);
+        self.asst_focus.sync(&self.state, window, cx);
         // O cursor de "Escrevendo..." pisca num relogio proprio (um `Frame` a cada `BLINK`): o
         // motor de quadros so anda para animacao de verdade e gastaria CPU a 60 Hz aqui.
         if blinking && !self.blink_armed {
@@ -438,6 +442,19 @@ impl Render for HubWindow {
                 app,
                 &state_for_shell,
                 &self.ana_focus,
+            ))
+            .children(super::screens::assistant::setup_dialog(
+                tokens,
+                app,
+                &state_for_shell,
+                &self.asst_focus,
+                app_cx,
+            ))
+            .children(super::screens::assistant::envelope_dialog(
+                tokens,
+                app,
+                &state_for_shell,
+                &self.asst_focus,
             ))
             .into_any_element()
     }

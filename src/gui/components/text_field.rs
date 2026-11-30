@@ -9,8 +9,8 @@
 //! recoloca o cursor e um eco do proprio digitado faria o cursor pular.
 
 use gpui::{
-    App, AppContext as _, Entity, FocusHandle, Focusable as _, Hsla, IntoElement, RenderOnce,
-    SharedString, Window, div, prelude::*, px,
+    App, AppContext as _, Entity, Focusable as _, Hsla, IntoElement, RenderOnce, SharedString,
+    Window, div, prelude::*, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 
@@ -76,7 +76,6 @@ pub fn new_area(
 }
 
 /// Devolve ao campo um valor que veio do modelo, sem mexer no cursor se ja for o mesmo texto.
-#[allow(dead_code)] // usado na Tarefa 31
 pub fn sync_value(state: &Entity<InputState>, value: &str, window: &mut Window, cx: &mut App) {
     if state.read(cx).value().as_ref() != value {
         let value = value.to_string();
@@ -140,21 +139,14 @@ impl TextField {
         self
     }
 
-    #[allow(dead_code)] // usado na Tarefa 31
     pub fn aria_label(mut self, label: impl Into<SharedString>) -> TextField {
         self.aria_label = Some(label.into());
         self
     }
 
-    #[allow(dead_code)] // usado na Tarefa 31
     pub fn disabled(mut self, disabled: bool) -> TextField {
         self.disabled = disabled;
         self
-    }
-
-    #[allow(dead_code)] // usado na Tarefa 31
-    pub fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.state.focus_handle(cx)
     }
 }
 

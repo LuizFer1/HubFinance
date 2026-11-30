@@ -2,6 +2,7 @@
 //! `Screen` do modelo e so repassa o estado.
 
 pub mod analysis;
+pub mod assistant;
 pub mod connection;
 pub mod dashboard;
 pub mod remove;

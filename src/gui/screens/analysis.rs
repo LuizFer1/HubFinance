@@ -131,15 +131,23 @@ pub struct AnalysisFocus {
     preview: FocusHandle,
     /// Um por resposta: crescem sob demanda (a conversa nao tem limite de mensagens).
     copy: RefCell<Vec<FocusHandle>>,
+    /// Uma lixeira por conversa anterior (mesmo crescimento sob demanda).
+    trash: RefCell<Vec<FocusHandle>>,
+    converse: FocusHandle,
+    to_settings: FocusHandle,
+    title_gear: FocusHandle,
+    delete_all: FocusHandle,
+    changed_new: FocusHandle,
     /// Dialogo da previa da nuvem e seus botoes.
     pub consent: FocusHandle,
     consent_close: FocusHandle,
     consent_cancel: FocusHandle,
     consent_send: FocusHandle,
     scroll: ScrollHandle,
-    /// (mensagens, tamanho do texto chegando) do ultimo quadro: so quando muda a rolagem vai ao
-    /// fim, senao a pessoa nao conseguiria subir para reler enquanto a resposta chega.
-    seen: Cell<(usize, usize)>,
+    /// (mensagens, resposta chegando?) do ultimo quadro: mensagem nova ou inicio da resposta levam
+    /// a rolagem ao fim; os pedacos seguintes so a acompanham se a pessoa ja estava no fim,
+    /// senao ela nao conseguiria subir para reler enquanto a resposta chega.
+    seen: Cell<(usize, bool)>,
     consent_open: Cell<bool>,
 }
 
@@ -175,12 +183,18 @@ impl AnalysisFocus {
             retry: stop(),
             preview: stop(),
             copy: RefCell::new(Vec::new()),
+            trash: RefCell::new(Vec::new()),
+            converse: stop(),
+            to_settings: stop(),
+            title_gear: stop(),
+            delete_all: stop(),
+            changed_new: stop(),
             consent: cx.focus_handle(),
             consent_close: stop(),
             consent_cancel: stop(),
             consent_send: stop(),
             scroll: ScrollHandle::new(),
-            seen: Cell::new((0, 0)),
+            seen: Cell::new((0, false)),
             consent_open: Cell::new(false),
         }
     }
@@ -201,7 +215,15 @@ impl AnalysisFocus {
     }
 
     fn copy_handle(&self, i: usize, cx: &App) -> FocusHandle {
-        let mut pool = self.copy.borrow_mut();
+        Self::pooled(&self.copy, i, cx)
+    }
+
+    fn trash_handle(&self, i: usize, cx: &App) -> FocusHandle {
+        Self::pooled(&self.trash, i, cx)
+    }
+
+    fn pooled(pool: &RefCell<Vec<FocusHandle>>, i: usize, cx: &App) -> FocusHandle {
+        let mut pool = pool.borrow_mut();
         while pool.len() <= i {
             pool.push(cx.focus_handle().tab_stop(true));
         }
@@ -304,9 +326,9 @@ fn assistant_panel(
         return conversation_panel(t, app, state, focus, open, cx);
     }
     if analysis::assistant_off(&app.snapshot.assistant.settings) {
-        return off_panel(t, state);
+        return off_panel(t, state, focus);
     }
-    idle_panel(t, app, state)
+    idle_panel(t, app, state, focus, cx)
 }
 
 fn small_caps(t: &Tokens, text: &'static str) -> Div {
@@ -321,7 +343,7 @@ fn divider(t: &Tokens) -> Div {
     div().flex_none().h(px(1.0)).w_full().bg(t.divider)
 }
 
-fn panel_title(t: &'static Tokens, state: &Entity<HubState>) -> Div {
+fn panel_title(t: &'static Tokens, state: &Entity<HubState>, focus: &AnalysisFocus) -> Div {
     div()
         .flex()
         .items_center()
@@ -358,12 +380,13 @@ fn panel_title(t: &'static Tokens, state: &Entity<HubState>) -> Div {
                 .glyph_color(t.muted)
                 .aria_label("Configurar assistente")
                 .ring_gap(t.surface)
+                .focus(&focus.title_gear)
                 .on_click(act(state, Msg::ConfigureAssistant)),
         )
 }
 
 /// "Assistente desligado" (artboard Estados): nada sai deste computador.
-fn off_panel(t: &'static Tokens, state: &Entity<HubState>) -> AnyElement {
+fn off_panel(t: &'static Tokens, state: &Entity<HubState>, focus: &AnalysisFocus) -> AnyElement {
     panel_card(t)
         .child(
             div()
@@ -372,7 +395,7 @@ fn off_panel(t: &'static Tokens, state: &Entity<HubState>) -> AnyElement {
                 .items_start()
                 .gap(px(12.0))
                 .p(px(24.0))
-                .child(panel_title(t, state))
+                .child(panel_title(t, state, focus))
                 .child(
                     div()
                         .flex()
@@ -404,6 +427,7 @@ fn off_panel(t: &'static Tokens, state: &Entity<HubState>) -> AnyElement {
                         t,
                     )
                     .ring_gap(t.surface)
+                    .focus(&focus.to_settings)
                     .on_click(act(state, Msg::SelectScreen(Screen::Settings))),
                 ),
         )
@@ -412,14 +436,20 @@ fn off_panel(t: &'static Tokens, state: &Entity<HubState>) -> AnyElement {
 
 /// Sem conversa aberta (artboard Analise, coluna direita): onde roda, o convite, "Comece por" e
 /// as conversas anteriores.
-fn idle_panel(t: &'static Tokens, app: &Model, state: &Entity<HubState>) -> AnyElement {
+fn idle_panel(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &AnalysisFocus,
+    cx: &App,
+) -> AnyElement {
     let settings = &app.snapshot.assistant.settings;
     let mut col = div()
         .flex()
         .flex_col()
         .gap(px(16.0))
         .p(px(24.0))
-        .child(panel_title(t, state));
+        .child(panel_title(t, state, focus));
     if let Some((model, place)) = analysis::assistant_parts(settings) {
         col = col.child(
             div()
@@ -464,6 +494,7 @@ fn idle_panel(t: &'static Tokens, app: &Model, state: &Entity<HubState>) -> AnyE
             )
             .icon(Icon::Sparkle)
             .ring_gap(t.surface)
+            .focus(&focus.converse)
             .on_click(act(state, Msg::StartConversation)),
         )
         .child(div().flex().justify_center().child(link(
@@ -529,6 +560,7 @@ fn idle_panel(t: &'static Tokens, app: &Model, state: &Entity<HubState>) -> AnyE
                         )
                         .size(ButtonSize::Small)
                         .ring_gap(t.surface)
+                        .focus(&focus.delete_all)
                         .on_click(act(state, Msg::DeleteAllConversations)),
                     ),
             )
@@ -537,7 +569,7 @@ fn idle_panel(t: &'static Tokens, app: &Model, state: &Entity<HubState>) -> AnyE
                     items
                         .into_iter()
                         .enumerate()
-                        .map(|(i, c)| conversation_row(t, app, state, i, c)),
+                        .map(|(i, c)| conversation_row(t, app, state, focus, i, c, cx)),
                 ),
             );
     }
@@ -567,8 +599,10 @@ fn conversation_row(
     t: &'static Tokens,
     app: &Model,
     state: &Entity<HubState>,
+    focus: &AnalysisFocus,
     i: usize,
     c: &ConversationSummary,
+    cx: &App,
 ) -> Div {
     let open = state.clone();
     let id = c.id.clone();
@@ -619,6 +653,7 @@ fn conversation_row(
             .glyph_size(16.0)
             .aria_label("Apagar conversa")
             .ring_gap(t.surface)
+            .focus(&focus.trash_handle(i, cx))
             .on_click(act(state, Msg::AskDeleteConversation(id))),
         )
 }
@@ -708,7 +743,7 @@ fn conversation_panel(
         .bg(t.surface_2)
         .text_size(px(12.0))
         .text_color(t.muted)
-        .child(icon(Icon::Info, px(14.0), t.muted))
+        .child(icon(Icon::Lock, px(14.0), t.muted))
         .child(
             div()
                 .flex_1()
@@ -732,24 +767,30 @@ fn conversation_panel(
         .px(px(16.0))
         .py(px(18.0));
     if analysis::data_changed(app) {
-        list = list.child(changed_banner(t, state));
+        list = list.child(changed_banner(t, state, focus));
     }
     for (i, m) in open.messages.iter().enumerate() {
-        list = list.child(message(t, app, state, focus, m, i == last, tail, cx));
+        list = list.child(message(t, app, state, focus, m, i, i == last, tail, cx));
     }
-    let streaming_len = match (busy, view.streaming.as_deref()) {
+    let writing = match (busy, view.streaming.as_deref()) {
         (true, Some(partial)) => {
             list = list.child(streaming(t, app, partial));
-            partial.len()
+            true
         }
         (true, None) => {
             list = list.child(streaming(t, app, ""));
-            0
+            true
         }
-        _ => 0,
+        _ => false,
     };
-    let seen = (open.messages.len(), streaming_len);
-    if focus.seen.get() != seen {
+    let seen = (open.messages.len(), writing);
+    // Medido no layout do quadro anterior (o deste ainda nao existe): no fim se faltam poucos
+    // pixels, ou se nada rola.
+    let at_end = {
+        let max = f32::from(focus.scroll.max_offset().y);
+        max <= 0.0 || f32::from(focus.scroll.offset().y) <= -max + 24.0
+    };
+    if focus.seen.get() != seen || (writing && at_end) {
         focus.seen.set(seen);
         focus.scroll.scroll_to_bottom();
     }
@@ -786,7 +827,7 @@ fn open_title(app: &Model, open: &OpenConversation) -> String {
         .unwrap_or_else(|| "Conversa".to_string())
 }
 
-fn changed_banner(t: &'static Tokens, state: &Entity<HubState>) -> Div {
+fn changed_banner(t: &'static Tokens, state: &Entity<HubState>, focus: &AnalysisFocus) -> Div {
     div()
         .flex()
         .flex_wrap()
@@ -807,6 +848,7 @@ fn changed_banner(t: &'static Tokens, state: &Entity<HubState>) -> Div {
             Button::new("conversa-dados-nova", "Nova conversa", Variant::Outline, t)
                 .size(ButtonSize::Small)
                 .ring_gap(t.surface_2)
+                .focus(&focus.changed_new)
                 .on_click(act(state, Msg::StartConversation)),
         )
 }
@@ -830,6 +872,7 @@ fn message(
     state: &Entity<HubState>,
     focus: &AnalysisFocus,
     m: &MessageView,
+    index: usize,
     is_last: bool,
     tail: Tail,
     cx: &App,
@@ -872,11 +915,12 @@ fn message(
             app,
             state,
             focus,
+            &label,
             &analysis::mask(app, &m.content),
             is_last && tail == Tail::Failed,
         ),
         MessageRole::Assistant => {
-            assistant_message(t, app, state, focus, m, &label, is_last, tail, cx)
+            assistant_message(t, app, state, focus, m, index, &label, is_last, tail, cx)
         }
     }
 }
@@ -901,23 +945,34 @@ fn error_card(
     app: &Model,
     state: &Entity<HubState>,
     focus: &AnalysisFocus,
+    label: &str,
     text: &str,
     with_retry: bool,
 ) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .items_start()
-        .gap(px(10.0))
-        .p(px(16.0))
-        .rounded(px(18.0))
-        .bg(t.surface_2)
+        .gap(px(4.0))
         .child(
             div()
                 .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(icon(Icon::StatusDiamond, px(20.0), t.warning))
+                .flex_col()
+                .items_start()
+                .gap(px(12.0))
+                .p(px(16.0))
+                .rounded(px(18.0))
+                .bg(t.surface_2)
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(44.0))
+                        .rounded_full()
+                        .bg(t.warning.opacity(0.14))
+                        .child(icon(Icon::StatusDiamond, px(22.0), t.warning)),
+                )
                 .child(
                     div()
                         .text_size(px(15.0))
@@ -925,18 +980,30 @@ fn error_card(
                         .child(SharedString::from(analysis::error_title(
                             &app.snapshot.assistant.settings,
                         ))),
-                ),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .line_height(px(20.15))
+                        .text_color(t.muted)
+                        .child(SharedString::from(text.to_string())),
+                )
+                .when(with_retry, |d| {
+                    d.child(
+                        Button::new("conversa-tentar", "Tentar de novo", Variant::Primary, t)
+                            .size(ButtonSize::Large)
+                            .ring_gap(t.surface_2)
+                            .focus(&focus.retry)
+                            .on_click(act(state, Msg::ChatRetry)),
+                    )
+                }),
         )
         .child(
             div()
-                .text_size(px(13.0))
-                .line_height(px(20.15))
+                .text_size(px(12.0))
                 .text_color(t.muted)
-                .child(SharedString::from(text.to_string())),
+                .child(SharedString::from(label.to_string())),
         )
-        .when(with_retry, |d| {
-            d.child(retry_button(t, state, focus, "Tentar de novo"))
-        })
         .into_any_element()
 }
 
@@ -947,6 +1014,7 @@ fn assistant_message(
     state: &Entity<HubState>,
     focus: &AnalysisFocus,
     m: &MessageView,
+    index: usize,
     label: &str,
     is_last: bool,
     tail: Tail,
@@ -1013,7 +1081,7 @@ fn assistant_message(
             seen.push(dest.label);
             links = links.child(link(
                 t,
-                format!("citado-{i}-ver"),
+                format!("citado-{index}-{i}-ver"),
                 dest.label,
                 Box::new(act(state, Msg::SelectScreen(dest.screen))),
             ));
@@ -1022,13 +1090,6 @@ fn assistant_message(
     }
     let copied =
         app.is_copied(CopyTarget::Reply) && app.copied_reply.as_deref() == Some(m.id.as_str());
-    let index = app
-        .snapshot
-        .assistant
-        .open
-        .as_ref()
-        .and_then(|o| o.messages.iter().position(|x| x.id == m.id))
-        .unwrap_or(0);
     body = body.child(
         div()
             .flex()
@@ -1100,18 +1161,14 @@ fn assistant_message(
 
 /// Resposta chegando: texto puro mascarado (o Markdown so entra quando ela termina: um numero
 /// cortado entre dois pedacos nao seria reconhecido pela mascara num parse incremental) e o
-/// "Escrevendo…" com o ponto piscando. O ponto nunca some: sem ele a linha pularia de altura.
+/// "Escrevendo…" (ponto parado). O que pisca e o cursor " |" no fim do texto.
 fn streaming(t: &'static Tokens, app: &Model, partial: &str) -> AnyElement {
     let shown = if app.hide_values {
         analysis::mask_streaming(&analysis::plain_text(partial))
     } else {
         partial.to_string()
     };
-    let dot = if app.motion.cursor_on() {
-        t.accent
-    } else {
-        t.accent.opacity(0.0)
-    };
+    let cursor_on = app.motion.cursor_on();
     div()
         .flex()
         .gap(px(10.0))
@@ -1123,7 +1180,9 @@ fn streaming(t: &'static Tokens, app: &Model, partial: &str) -> AnyElement {
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
-                .when(!shown.is_empty(), |d| d.child(markdown::plain(t, &shown)))
+                .when(!shown.is_empty(), |d| {
+                    d.child(markdown::plain_cursor(t, &shown, cursor_on))
+                })
                 .child(
                     div()
                         .flex()
@@ -1132,7 +1191,7 @@ fn streaming(t: &'static Tokens, app: &Model, partial: &str) -> AnyElement {
                         .text_size(px(12.0))
                         .font_weight(fonts::weight(600))
                         .text_color(t.accent)
-                        .child(div().size(px(6.0)).rounded_full().bg(dot))
+                        .child(div().size(px(6.0)).rounded_full().bg(t.accent))
                         .child(analysis::WRITING_LABEL),
                 ),
         )

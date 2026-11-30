@@ -45,6 +45,41 @@ pub fn plain(t: &'static Tokens, text: &str) -> AnyElement {
     col.into_any_element()
 }
 
+/// Texto chegando: como `plain`, com " |" no fim. O cursor pisca trocando a cor (aceso ou
+/// transparente) sem sair do texto: tirar o trecho reflowaria a ultima linha a cada piscada.
+pub fn plain_cursor(t: &'static Tokens, text: &str, on: bool) -> AnyElement {
+    let mut lines: Vec<&str> = text.lines().collect();
+    let last = lines.pop().unwrap_or("");
+    let mut col = div().flex().flex_col().gap(px(2.0)).text_color(t.text);
+    for line in lines {
+        col = col.child(
+            div()
+                .min_h(px(LINE))
+                .text_size(px(SIZE))
+                .line_height(px(LINE))
+                .child(SharedString::from(line.to_string())),
+        );
+    }
+    let shown = format!("{last} |");
+    let from = shown.len() - 2;
+    let color = if on { t.accent } else { t.accent.opacity(0.0) };
+    let styled = StyledText::new(SharedString::from(shown)).with_highlights([(
+        from..from + 2,
+        HighlightStyle {
+            color: Some(color),
+            ..HighlightStyle::default()
+        },
+    )]);
+    col.child(
+        div()
+            .min_h(px(LINE))
+            .text_size(px(SIZE))
+            .line_height(px(LINE))
+            .child(styled),
+    )
+    .into_any_element()
+}
+
 pub fn blocks_view(t: &'static Tokens, blocks: &[ReplyBlock]) -> AnyElement {
     div()
         .flex()
@@ -238,7 +273,7 @@ fn highlights(
 mod tests {
     use super::*;
     use crate::gui::theme::{DARK, LIGHT};
-    use crate::ui_model::analysis::{masked_reply, parse_reply};
+    use crate::ui_model::analysis::masked_reply;
     use gpui::{Render, TestAppContext, Window};
 
     fn span(text: &str, bold: bool, italic: bool, code: bool) -> Span {
@@ -258,13 +293,15 @@ mod tests {
             span(" e ", false, false, false),
             span("x", false, true, true),
         ];
-        let (text, marks) = highlights(DARK.text, DARK.surface_2, &spans);
-        assert_eq!(text, "Lazer: R$ 864,95 e x");
-        let got: Vec<&str> = marks.iter().map(|(r, _)| &text[r.clone()]).collect();
-        assert_eq!(got, ["Lazer: ", "x"]);
-        assert_eq!(marks[0].1.font_weight, Some(fonts::weight(700)));
-        assert_eq!(marks[1].1.font_style, Some(FontStyle::Italic));
-        assert_eq!(marks[1].1.background_color, Some(DARK.surface_2));
+        for t in [&DARK, &LIGHT] {
+            let (text, marks) = highlights(t.text, t.surface_2, &spans);
+            assert_eq!(text, "Lazer: R$ 864,95 e x");
+            let got: Vec<&str> = marks.iter().map(|(r, _)| &text[r.clone()]).collect();
+            assert_eq!(got, ["Lazer: ", "x"]);
+            assert_eq!(marks[0].1.font_weight, Some(fonts::weight(700)));
+            assert_eq!(marks[1].1.font_style, Some(FontStyle::Italic));
+            assert_eq!(marks[1].1.background_color, Some(t.surface_2));
+        }
     }
 
     #[test]
@@ -311,6 +348,5 @@ mod tests {
             let (_view, window) = cx.add_window_view(|_, _| Probe { dark, reply });
             window.update(|w, cx| w.draw(cx).clear(cx));
         }
-        let _ = (&LIGHT.text, parse_reply(SAMPLE).len());
     }
 }

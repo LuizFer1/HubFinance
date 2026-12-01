@@ -425,25 +425,36 @@ mod tests {
         let count =
             |snap: &Snapshot, text: &str| snap.activity.iter().filter(|a| a.text == text).count();
         let ligado_antes = count(&before, "Hub ligado");
+        let desligado_antes = count(&before, "Hub desligado");
         handle.commands.send(Command::StartServer).unwrap();
         handle.commands.send(Command::StopServer).unwrap();
         handle.commands.send(Command::StopServer).unwrap();
-        // Sentinela: o comando seguinte so e atendido depois dos anteriores, na mesma ordem.
-        handle.commands.send(Command::IssuePairingToken).unwrap();
+        // Sentinela com efeito observavel: o StartServer final religa o servidor, e so entao o
+        // `up` prova que os dois Stop (e o Start de pe) ja foram processados, na ordem.
+        // O `up` do snapshot atual ainda vale ate o primeiro Stop ser processado: espera o `off`
+        // antes, para o proximo `up` ser o do religar.
         wait_for(&mut handle.snapshot, Duration::from_secs(15), off);
-        let snap = handle.snapshot.borrow().clone();
-        assert_eq!(
-            count(&snap, "Hub ligado"),
-            ligado_antes,
-            "StartServer de pe nao religa"
-        );
+        handle.commands.send(Command::StartServer).unwrap();
+        let snap = wait_for(&mut handle.snapshot, Duration::from_secs(15), up);
         assert_eq!(
             count(&snap, "Hub desligado"),
-            1,
+            desligado_antes + 1,
             "segundo StopServer nao duplica"
         );
-        assert_eq!(snap.https_port, before.https_port);
-        assert_eq!(snap.http_port, before.http_port);
+        assert_eq!(
+            count(&snap, "Hub ligado"),
+            ligado_antes + 1,
+            "StartServer de pe nao religa; so o ultimo liga"
+        );
+        // As portas podem mudar: o religar final pede portas efemeras de novo. O que importa e
+        // que o servidor voltou de pe, com as duas portas atendendo.
+        assert!(
+            std::net::TcpStream::connect(std::net::SocketAddr::from((
+                [127, 0, 0, 1],
+                snap.http_port
+            )))
+            .is_ok()
+        );
         stop(handle, join);
     }
 

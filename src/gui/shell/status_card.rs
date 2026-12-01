@@ -11,6 +11,7 @@ use gpui::{
 };
 
 use super::send;
+use crate::gui::components::button::{Button, Variant};
 use crate::gui::components::focus;
 use crate::gui::components::tooltip::TooltipView;
 use crate::gui::fonts;
@@ -18,7 +19,7 @@ use crate::gui::icons::{Icon, icon};
 use crate::gui::motion;
 use crate::gui::root::{HubState, dispatch_later};
 use crate::gui::theme::Tokens;
-use crate::ui_model::shell::{StatusCard, StatusIcon, status_card_press};
+use crate::ui_model::shell::{CardAction, StatusCard, StatusIcon, status_card_press};
 
 /// Texto unico do card (nome acessivel e tooltip do trilho).
 pub fn summary(card: &StatusCard) -> String {
@@ -211,10 +212,20 @@ pub fn render(
     }
     if let Some(action) = card.action {
         let state = state.clone();
-        // Link de texto 12/600 `accent`, como no design: o botao contornado de 40 px e o do
-        // "Ligar hub" (Tarefa 32).
-        body = body.child(
-            div()
+        body = body.child(match action {
+            // Botao contornado em pilula de 40 px (artboard Estados · "Status do hub", Desligado).
+            CardAction::TurnOn => div()
+                .self_start()
+                .child(
+                    Button::new("status-action", action.label(), Variant::Outline, t)
+                        .aria_label(action.label())
+                        .ring_gap(t.surface)
+                        .focus(details)
+                        .on_click(move |_, cx| dispatch_later(&state, action.msg(), cx)),
+                )
+                .into_any_element(),
+            // Link de texto 12/600 `accent`, como no design.
+            CardAction::Details => div()
                 .id("status-action")
                 .role(Role::Link)
                 .aria_label(action.label())
@@ -227,8 +238,9 @@ pub fn render(
                 .focus_visible(focus::style(t, t.surface))
                 .cursor_pointer()
                 .on_click(move |_, _, cx| dispatch_later(&state, action.msg(), cx))
-                .child(action.label()),
-        );
+                .child(action.label())
+                .into_any_element(),
+        });
     }
     body.into_any_element()
 }

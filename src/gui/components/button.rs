@@ -151,6 +151,7 @@ pub struct Button {
     ring_gap: Option<Hsla>,
     focus: Option<FocusHandle>,
     forced: Option<State>,
+    aria_label: Option<SharedString>,
     on_click: Option<Handler>,
 }
 
@@ -178,8 +179,15 @@ impl Button {
             ring_gap: None,
             focus: None,
             forced: None,
+            aria_label: None,
             on_click: None,
         }
+    }
+
+    /// Expoe o botao como `Role::Button` com este nome para leitores de tela.
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Button {
+        self.aria_label = Some(label.into());
+        self
     }
 
     /// Vitrine: desenha o botao parado num estado (hover/pressionado dependem do mouse e nao
@@ -280,6 +288,7 @@ impl RenderOnce for Button {
                     .focus_visible(ring)
             })
             .when(!enabled, |d| d.opacity(0.4))
+            .when_some(self.aria_label, |d, l| d.role(Role::Button).aria_label(l))
             .when_some(handler.filter(|_| enabled), |d, f| {
                 d.on_click(move |_: &ClickEvent, window, cx| f(window, cx))
             })

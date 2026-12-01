@@ -429,13 +429,14 @@ pub fn status_card(snapshot: &Snapshot, now: OffsetDateTime) -> StatusCard {
                 port => format!("Abrindo a porta {port}"),
             }],
         ),
-        // `Stopped` so aparece ao sair: o mesmo texto de quem esta salvando.
+        // Servidor parado a pedido: o unico estado com o botao "Ligar hub".
         Status::Off => StatusCard {
             icon: StatusIcon::Off,
             title: "Desligado".into(),
             lines: vec!["Os celulares não conseguem sincronizar".into()],
             action: Some(CardAction::TurnOn),
         },
+        // `Stopped` so aparece ao sair: o mesmo texto de quem esta salvando.
         Status::Stopping | Status::Stopped => card(
             StatusIcon::Stopping,
             "Desligando…",

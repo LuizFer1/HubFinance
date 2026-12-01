@@ -98,8 +98,15 @@ fn mark(kind: StatusIcon, t: &Tokens, reduce: bool) -> AnyElement {
         // Anel `divider` com o arco de cima colorido, girando (parado com "Reduzir movimento").
         StatusIcon::Spinner => arc_ring(t, t.accent, reduce),
         // Mesmo traco do "Iniciando", parado e em `muted` (artboard Estados · "Status do hub").
-        // O anel inteiro fica livre para o "Desligado" (`Off`, Tarefa 32).
         StatusIcon::Stopping => arc_ring(t, t.muted, true),
+        // Anel inteiro, sem arco: nao ha nada em andamento, so um servidor parado.
+        StatusIcon::Off => div()
+            .size(px(16.0))
+            .flex_none()
+            .rounded_full()
+            .border_2()
+            .border_color(t.muted)
+            .into_any_element(),
     }
 }
 

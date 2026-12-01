@@ -337,28 +337,34 @@ pub enum StatusIcon {
     /// Anel com o arco de cima em `accent`: iniciando.
     Spinner,
     /// Anel com o arco de cima em `muted`, parado: desligando (como no artboard Estados). O
-    /// anel inteiro fica livre para o "Desligado" (`Off`, Tarefa 32).
+    /// anel inteiro e do `Off`.
     Stopping,
+    /// Anel inteiro em `muted`: servidor parado de proposito, processo vivo.
+    Off,
     Danger,
 }
 
-/// Botao do card. So o erro tem um hoje; "Ligar hub" entra com o `Off` (Tarefa 32).
+/// Botao do card: o erro leva aos detalhes; o hub desligado oferece "Ligar hub".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardAction {
     /// Leva a Ajustes, onde estao as pastas de dados e de logs que explicam a falha.
     Details,
+    /// Religa o servidor parado.
+    TurnOn,
 }
 
 impl CardAction {
     pub fn label(self) -> &'static str {
         match self {
             CardAction::Details => "Ver detalhes",
+            CardAction::TurnOn => "Ligar hub",
         }
     }
 
     pub fn msg(self) -> Msg {
         match self {
             CardAction::Details => Msg::SelectScreen(Screen::Settings),
+            CardAction::TurnOn => Msg::StartHub,
         }
     }
 }
@@ -424,6 +430,12 @@ pub fn status_card(snapshot: &Snapshot, now: OffsetDateTime) -> StatusCard {
             }],
         ),
         // `Stopped` so aparece ao sair: o mesmo texto de quem esta salvando.
+        Status::Off => StatusCard {
+            icon: StatusIcon::Off,
+            title: "Desligado".into(),
+            lines: vec!["Os celulares não conseguem sincronizar".into()],
+            action: Some(CardAction::TurnOn),
+        },
         Status::Stopping | Status::Stopped => card(
             StatusIcon::Stopping,
             "Desligando…",
@@ -1054,6 +1066,20 @@ mod tests {
         // Antes de o servidor bindar a porta ainda e 0: nada de "porta 0".
         let boot = card_of(Snapshot::default());
         assert_eq!(boot.lines, ["Abrindo a porta de rede"]);
+    }
+
+    #[test]
+    fn card_do_servidor_desligado_oferece_ligar_o_hub() {
+        let card = card_of(Snapshot {
+            status: Status::Off,
+            ..Snapshot::default()
+        });
+        assert_eq!(card.icon, StatusIcon::Off);
+        assert_eq!(card.title, "Desligado");
+        assert_eq!(card.lines, ["Os celulares não conseguem sincronizar"]);
+        assert_eq!(card.action, Some(CardAction::TurnOn));
+        assert_eq!(CardAction::TurnOn.label(), "Ligar hub");
+        assert!(matches!(CardAction::TurnOn.msg(), Msg::StartHub));
     }
 
     #[test]

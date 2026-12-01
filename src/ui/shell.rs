@@ -512,7 +512,8 @@ pub(super) fn status_lines(app: &State) -> StatusLines {
             address: None,
             detail: None,
         },
-        Status::Stopped => StatusLines {
+        // `Off` so existe na interface nova (regra 16: a iced so compila).
+        Status::Stopped | Status::Off => StatusLines {
             dot: t.idle(),
             title: "Desligado".into(),
             address: None,

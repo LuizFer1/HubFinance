@@ -19,6 +19,9 @@ pub enum Status {
     /// Servidores no ar, mas sem IP privado: nenhum celular alcanca o hub ainda.
     NoNetwork,
     Stopping,
+    /// Servidor parado de proposito (`Command::StopServer`); o processo segue vivo. `Stopped` e
+    /// outra coisa: o nucleo terminou.
+    Off,
     Stopped,
     Failed(String),
 }

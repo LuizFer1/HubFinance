@@ -37,7 +37,13 @@ struct Hub {
     tokens: Arc<Mutex<TokenBook>>,
     primary_ip: Arc<RwLock<Option<Ipv4Addr>>>,
     events: mpsc::UnboundedReceiver<ServerEvent>,
-    servers: Servers,
+    /// Para religar o servidor sem refazer o boot: as rotas novas precisam dos mesmos pedacos.
+    events_tx: mpsc::UnboundedSender<ServerEvent>,
+    now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    config: Config,
+    /// `None` com o servidor parado (`Status::Off`) ou que nao voltou (`Failed`): o processo,
+    /// o banco e o assistente seguem de pe.
+    servers: Option<Servers>,
     tls_dir: PathBuf,
     ca: tls::ca::Ca,
     server_cert: ServerCert,
@@ -107,27 +113,43 @@ pub(super) async fn run(
     };
     snapshot.send_replace(snap.clone());
 
-    match boot(&config, secrets, &mut snap).await {
-        Ok(hub) => hub.serve(&mut commands, &snapshot).await,
-        Err(msg) => {
-            tracing::error!("hub nao subiu: {msg}");
-            snap.status = Status::Failed(msg);
-            snapshot.send_replace(snap.clone());
-            // Sem servidores nao ha o que fazer alem de mostrar o erro ate a janela fechar.
-            while let Some(cmd) = commands.recv().await {
-                if matches!(cmd, Command::Shutdown) {
-                    break;
-                }
+    // O `SecretStore` so e consumido no fim do boot bem-sucedido: um `Restart` depois de `Failed`
+    // precisa dele de novo.
+    let mut secrets = Some(secrets);
+    loop {
+        match boot(&config, &mut secrets, &mut snap).await {
+            Ok(hub) => {
+                hub.serve(&mut commands, &snapshot).await;
+                return;
             }
-            snap.status = Status::Stopped;
-            snapshot.send_replace(snap);
+            Err(msg) => {
+                tracing::error!("hub nao subiu: {msg}");
+                snap.status = Status::Failed(msg);
+                snapshot.send_replace(snap.clone());
+                // Sem servidores nao ha o que fazer alem de mostrar o erro e esperar o
+                // "Tentar de novo" ou o fim da janela.
+                let retry = loop {
+                    match commands.recv().await {
+                        Some(Command::Restart | Command::StartServer) => break true,
+                        None | Some(Command::Shutdown) => break false,
+                        Some(_) => {}
+                    }
+                };
+                if !retry {
+                    snap.status = Status::Stopped;
+                    snapshot.send_replace(snap);
+                    return;
+                }
+                snap.status = Status::Starting;
+                snapshot.send_replace(snap.clone());
+            }
         }
     }
 }
 
 async fn boot(
     config: &Config,
-    secrets: Box<dyn SecretStore>,
+    secrets: &mut Option<Box<dyn SecretStore>>,
     snap: &mut Snapshot,
 ) -> Result<Hub, String> {
     let store = Store::open(&config.db_path()).map_err(|e| {
@@ -147,34 +169,16 @@ async fn boot(
     let primary_ip = Arc::new(RwLock::new(ips.first().copied()));
     let (events_tx, events) = mpsc::unbounded_channel();
     let now: Arc<dyn Fn() -> SystemTime + Send + Sync> = Arc::new(SystemTime::now);
-    let api = full_api(AppState {
-        store: Arc::clone(&store),
-        tokens: Arc::clone(&tokens),
-        events: events_tx.clone(),
-        now: Arc::clone(&now),
-    });
-    let ca = ca_router(CaState {
-        ca_pem: Arc::new(material.ca.cert_pem.clone()),
-        tokens: Arc::clone(&tokens),
-        primary_ip: Arc::clone(&primary_ip),
-        // Porta configurada: nas portas fixas de producao e a real. So os testes usam 0.
-        https_port: config.https_port,
-        now,
-        events: events_tx.clone(),
-    });
-    let servers = bind_servers_on(
-        config.bind_ip,
-        config.https_port,
-        config.http_port,
-        api,
-        ca,
+    let servers = bind(
+        config,
+        &store,
+        &tokens,
+        &events_tx,
+        &now,
+        &primary_ip,
         &material,
     )
-    .await
-    .map_err(|e| match e {
-        crate::server::serve::ServeError::Bind(port, _) => format!("Porta {port} em uso"),
-        other => other.to_string(),
-    })?;
+    .await?;
 
     snap.epoch = store.epoch().to_string();
     snap.https_port = servers.https_addr.port();
@@ -188,14 +192,24 @@ async fn boot(
         tokens,
         primary_ip,
         events,
-        servers,
+        events_tx,
+        now,
+        config: config.clone(),
+        servers: Some(servers),
         tls_dir,
         ca: material.ca,
         server_cert: material.server,
         snap: snap.clone(),
         dashboard: DashboardState::default(),
         refresh_due: None,
-        assistant: AssistantService::open(&config.data_dir, secrets, Box::new(history_clock)),
+        // Ultimo passo que pode falhar ja passou: so agora o armazem de segredos sai do `Option`.
+        assistant: AssistantService::open(
+            &config.data_dir,
+            secrets
+                .take()
+                .ok_or_else(|| "armazem de segredos indisponivel".to_string())?,
+            Box::new(history_clock),
+        ),
         assistant_tx,
         assistant_rx,
     };
@@ -208,6 +222,47 @@ async fn boot(
         hub.snap.log(ActivityKind::Warning, "Sem rede local");
     }
     Ok(hub)
+}
+
+/// Rotas e portas: usada no boot e a cada `StartServer`. Porta ocupada vira `Err` com o texto que
+/// a janela de erro reconhece ("Porta N em uso").
+async fn bind(
+    config: &Config,
+    store: &Arc<Store>,
+    tokens: &Arc<Mutex<TokenBook>>,
+    events_tx: &mpsc::UnboundedSender<ServerEvent>,
+    now: &Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    primary_ip: &Arc<RwLock<Option<Ipv4Addr>>>,
+    material: &tls::TlsMaterial,
+) -> Result<Servers, String> {
+    let api = full_api(AppState {
+        store: Arc::clone(store),
+        tokens: Arc::clone(tokens),
+        events: events_tx.clone(),
+        now: Arc::clone(now),
+    });
+    let ca = ca_router(CaState {
+        ca_pem: Arc::new(material.ca.cert_pem.clone()),
+        tokens: Arc::clone(tokens),
+        primary_ip: Arc::clone(primary_ip),
+        // Porta configurada: nas portas fixas de producao e a real. So os testes usam 0.
+        https_port: config.https_port,
+        now: Arc::clone(now),
+        events: events_tx.clone(),
+    });
+    bind_servers_on(
+        config.bind_ip,
+        config.https_port,
+        config.http_port,
+        api,
+        ca,
+        material,
+    )
+    .await
+    .map_err(|e| match e {
+        crate::server::serve::ServeError::Bind(port, _) => format!("Porta {port} em uso"),
+        other => other.to_string(),
+    })
 }
 
 /// Hora (UTC, com milissegundos) que o historico do assistente grava para exibir; o relogio de
@@ -285,6 +340,10 @@ impl Hub {
                     }
                     Some(Command::KeepDeviceData(id)) => self.keep_device_data(id).await,
                     Some(Command::Assistant(c)) => self.on_assistant(c),
+                    Some(Command::StopServer) => self.stop_server(snapshot).await,
+                    Some(Command::StartServer | Command::Restart) => {
+                        self.start_server(snapshot).await;
+                    }
                 },
                 Some(ev) = self.assistant_rx.recv() => self.on_worker(ev),
                 Some(event) = self.events.recv() => self.on_event(event).await,
@@ -306,12 +365,65 @@ impl Hub {
         self.snap.pairing = None;
         snapshot.send_replace(self.snap.clone());
         let mut snap = self.snap;
-        self.servers.shutdown().await;
+        if let Some(servers) = self.servers.take() {
+            servers.shutdown().await;
+        }
         // Os routers (e com eles as copias da store) morreram com os servidores; esta e a
         // ultima referencia, e solta-la fecha o SQLite antes de anunciar `Stopped`.
         drop(self.store);
         snap.status = Status::Stopped;
         snapshot.send_replace(snap);
+    }
+
+    /// Fecha os listeners e segue vivo: banco, assistente e dashboard continuam. O codigo de
+    /// pareamento pendente morre junto, porque ninguem consegue usa-lo com a porta fechada.
+    async fn stop_server(&mut self, snapshot: &watch::Sender<Snapshot>) {
+        let Some(servers) = self.servers.take() else {
+            return;
+        };
+        self.snap.status = Status::Stopping;
+        self.cancel_token();
+        snapshot.send_replace(self.snap.clone());
+        servers.shutdown().await;
+        self.snap.status = Status::Off;
+        self.snap.log(ActivityKind::Info, "Hub desligado");
+    }
+
+    /// `StartServer` e `Restart` (depois de `Failed` no meio da sessao) fazem o mesmo; com o
+    /// servidor de pe nao ha o que religar.
+    async fn start_server(&mut self, snapshot: &watch::Sender<Snapshot>) {
+        if self.servers.is_some() {
+            return;
+        }
+        self.snap.status = Status::Starting;
+        snapshot.send_replace(self.snap.clone());
+        let material = tls::TlsMaterial {
+            ca: self.ca.clone(),
+            server: self.server_cert.clone(),
+        };
+        let bound = bind(
+            &self.config,
+            &self.store,
+            &self.tokens,
+            &self.events_tx,
+            &self.now,
+            &self.primary_ip,
+            &material,
+        )
+        .await;
+        match bound {
+            Ok(servers) => {
+                self.snap.https_port = servers.https_addr.port();
+                self.snap.http_port = servers.http_addr.port();
+                self.servers = Some(servers);
+                self.snap.status = network_status(&self.snap.addresses);
+                self.snap.log(ActivityKind::Info, "Hub ligado");
+            }
+            Err(msg) => {
+                self.snap.log(ActivityKind::Error, msg.clone());
+                self.snap.status = Status::Failed(msg);
+            }
+        }
     }
 
     fn issue_token(&mut self) {
@@ -642,14 +754,20 @@ impl Hub {
                 return;
             }
         };
-        let reload = self
-            .servers
-            .tls_config
-            .reload_from_pem(
-                cert.cert_pem.clone().into_bytes(),
-                cert.key_pem.clone().into_bytes(),
-            )
-            .await;
+        // Servidor parado: o arquivo novo ja esta no disco e `server_cert` e o que o proximo
+        // `StartServer` carrega; nao ha configuracao viva para recarregar.
+        let reload = match self.servers.as_ref() {
+            Some(servers) => {
+                servers
+                    .tls_config
+                    .reload_from_pem(
+                        cert.cert_pem.clone().into_bytes(),
+                        cert.key_pem.clone().into_bytes(),
+                    )
+                    .await
+            }
+            None => Ok(()),
+        };
         match reload {
             Ok(()) => {
                 let list: Vec<String> = ips.iter().map(Ipv4Addr::to_string).collect();

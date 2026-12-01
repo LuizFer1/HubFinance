@@ -27,7 +27,6 @@ pub enum TrayIcon {
     /// Ponto vermelho: o hub nao subiu; a janela mostra o erro.
     Error,
     /// Servidor parado: o desenho some a 45%, sem ponto.
-    #[allow(dead_code)] // usado na Tarefa 32
     Off,
 }
 
@@ -56,6 +55,7 @@ pub fn icon_for(status: &Status) -> TrayIcon {
     match status {
         Status::NoNetwork => TrayIcon::Attention,
         Status::Failed(_) => TrayIcon::Error,
+        Status::Off => TrayIcon::Off,
         Status::Starting | Status::Running | Status::Stopping | Status::Stopped => TrayIcon::Normal,
     }
 }
@@ -72,7 +72,7 @@ pub fn tooltip(status: &Status, active_devices: usize) -> String {
         },
         Status::NoNetwork => "ligado, sem rede".to_string(),
         Status::Stopping => "desligando".to_string(),
-        Status::Stopped => "desligado".to_string(),
+        Status::Off | Status::Stopped => "desligado".to_string(),
         Status::Failed(_) => "com erro, abra para ver".to_string(),
     };
     format!("{} — {state}", crate::config::HUB_NAME)
@@ -366,6 +366,7 @@ mod tests {
         );
         assert_eq!(tooltip(&Status::Stopping, 1), "HubFinance — desligando");
         assert_eq!(tooltip(&Status::Stopped, 1), "HubFinance — desligado");
+        assert_eq!(tooltip(&Status::Off, 1), "HubFinance — desligado");
         assert_eq!(
             tooltip(&Status::Failed("porta ocupada".into()), 1),
             "HubFinance — com erro, abra para ver"
@@ -405,6 +406,7 @@ mod tests {
         assert_eq!(icon_for(&Status::NoNetwork), TrayIcon::Attention);
         assert_eq!(icon_for(&Status::Stopping), TrayIcon::Normal);
         assert_eq!(icon_for(&Status::Stopped), TrayIcon::Normal);
+        assert_eq!(icon_for(&Status::Off), TrayIcon::Off);
         assert_eq!(
             icon_for(&Status::Failed("porta ocupada".into())),
             TrayIcon::Error

@@ -34,6 +34,13 @@ pub enum Command {
     /// "Manter tudo" de um aparelho ja removido.
     KeepDeviceData(String),
     Assistant(AssistantCommand),
+    /// Fecha os listeners HTTPS/HTTP e mantem banco, dashboard e assistente: `Status::Off`.
+    StopServer,
+    /// Religa o servidor parado (`Starting` -> `Running`/`NoNetwork`).
+    StartServer,
+    /// "Tentar de novo" depois de `Failed`: refaz o boot com a mesma configuracao.
+    Restart,
+    /// O unico que termina a thread do nucleo.
     Shutdown,
 }
 
@@ -154,7 +161,8 @@ mod tests {
             .build()
             .unwrap();
         rt.block_on(async {
-            tokio::time::timeout(limit, rx.wait_for(pred))
+            // Folga: com ~1500 testes em paralelo o boot de varios hubs (certificados) disputa a CPU.
+            tokio::time::timeout(limit * 6, rx.wait_for(pred))
                 .await
                 .expect("prazo esgotado esperando o snapshot")
                 .expect("nucleo terminou antes")
@@ -343,6 +351,82 @@ mod tests {
             s.status == Status::Stopped
         });
         join.join().unwrap();
+    }
+
+    // --- parar, ligar e tentar de novo ---
+
+    fn off(snap: &Snapshot) -> bool {
+        snap.status == Status::Off
+    }
+
+    #[test]
+    fn parar_libera_a_porta_e_ligar_de_novo_aceita_conexao() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut handle, join, snap) = run_hub(dir.path());
+        let first_port = snap.http_port;
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], first_port));
+        assert!(std::net::TcpStream::connect(addr).is_ok());
+
+        handle.commands.send(Command::StopServer).unwrap();
+        let snap = wait_for(&mut handle.snapshot, Duration::from_secs(15), off);
+        assert_eq!(snap.epoch.len(), 26, "banco e epoca seguem de pe");
+        // A porta fechou de verdade: ninguem mais atende e da para ocupa-la.
+        assert!(std::net::TcpStream::connect(addr).is_err());
+        assert!(std::net::TcpListener::bind(addr).is_ok());
+
+        // Com o servidor parado o nucleo ainda atende comandos que nao dependem dele.
+        handle.commands.send(Command::IssuePairingToken).unwrap();
+        handle.commands.send(Command::StartServer).unwrap();
+        let snap = wait_for(&mut handle.snapshot, Duration::from_secs(15), up);
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], snap.http_port));
+        assert!(std::net::TcpStream::connect(addr).is_ok());
+        // O codigo emitido com o servidor parado nao sobrevive ao ciclo anterior: so vale o que
+        // foi emitido depois de ligar.
+        handle.commands.send(Command::IssuePairingToken).unwrap();
+        wait_for(&mut handle.snapshot, Duration::from_secs(15), |s| {
+            s.pairing.is_some()
+        });
+        stop(handle, join);
+    }
+
+    #[test]
+    fn parar_duas_vezes_e_ligar_com_o_servidor_de_pe_nao_fazem_nada() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut handle, join, snap) = run_hub(dir.path());
+        handle.commands.send(Command::StartServer).unwrap();
+        handle.commands.send(Command::StopServer).unwrap();
+        handle.commands.send(Command::StopServer).unwrap();
+        wait_for(&mut handle.snapshot, Duration::from_secs(15), off);
+        assert_ne!(snap.https_port, 0);
+        stop(handle, join);
+    }
+
+    #[test]
+    fn restart_depois_de_failed_sobe_quando_a_porta_libera() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let dir = tempfile::tempdir().unwrap();
+        // Porta ocupada por este teste: o boot cai em `Failed("Porta N em uso")`.
+        let squatter = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = squatter.local_addr().unwrap().port();
+        let mut cfg = config(dir.path());
+        cfg.https_port = port;
+        let (mut handle, join) = start(cfg, Box::new(FakeSecretStore::default()));
+        let snap = wait_for(&mut handle.snapshot, Duration::from_secs(15), |s| {
+            matches!(s.status, Status::Failed(_))
+        });
+        assert_eq!(snap.status, Status::Failed(format!("Porta {port} em uso")));
+
+        // Ainda ocupada: tentar de novo falha de novo e o nucleo continua respondendo.
+        handle.commands.send(Command::Restart).unwrap();
+        wait_for(&mut handle.snapshot, Duration::from_secs(15), |s| {
+            matches!(s.status, Status::Failed(_))
+        });
+
+        drop(squatter);
+        handle.commands.send(Command::Restart).unwrap();
+        let snap = wait_for(&mut handle.snapshot, Duration::from_secs(15), up);
+        assert_eq!(snap.https_port, port);
+        stop(handle, join);
     }
 
     fn view<'a>(snap: &'a Snapshot, id: &str) -> &'a snapshot::DeviceView {

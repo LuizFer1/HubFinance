@@ -563,6 +563,14 @@ pub enum Msg {
     CloseCertMenu,
     /// "x", Esc ou clique no scrim: fecha o dialogo e cancela o codigo pendente.
     ConnectClose,
+    /// Desliga o servidor mantendo o processo (`Status::Off`).
+    #[allow(dead_code)] // usado na Tarefa 33 (menu da bandeja)
+    StopHub,
+    /// Liga de novo o servidor parado.
+    StartHub,
+    /// "Tentar de novo" depois de um boot que falhou.
+    #[allow(dead_code)] // usado na Tarefa 33 (janela de erro de boot)
+    RestartHub,
     /// Tecla que nenhum widget consumiu; `keys::shortcut` decide o que ela faz.
     KeyPressed(crate::ui_model::keys::KeyPress),
     /// Tab e Shift+Tab entre os campos de texto.
@@ -1537,6 +1545,18 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
         }
         Msg::ConnectClose => {
             app.close_connect();
+            vec![]
+        }
+        Msg::StopHub => {
+            let _ = app.handle.commands.send(Command::StopServer);
+            vec![]
+        }
+        Msg::StartHub => {
+            let _ = app.handle.commands.send(Command::StartServer);
+            vec![]
+        }
+        Msg::RestartHub => {
+            let _ = app.handle.commands.send(Command::Restart);
             vec![]
         }
         Msg::ConfigureAssistant => {

@@ -17,6 +17,14 @@ pub const PWA_URL: &str = "https://luizfer1.github.io/homefinance/";
 /// injecao. Quando a 0.1.0 montar `.../releases/tag/v<versao>`, a versao tera passado antes
 /// pelo parser estrito (tres inteiros) — mantenha isso para quem mexer aqui.
 pub const RELEASES_URL: &str = "https://github.com/LuizFer1/HubFinance/releases";
+/// Repositorio de onde saem as atualizacoes. So o trecho `<dono>/<repo>` de
+/// `UPDATE_LATEST_URL` pode ser trocado (`update_latest_url`).
+pub const UPDATE_REPO: &str = "LuizFer1/HubFinance";
+pub const UPDATE_LATEST_URL: &str =
+    "https://api.github.com/repos/LuizFer1/HubFinance/releases/latest";
+/// "Atualizar automaticamente" quando o `ui.json` nao diz nada (presuncao 1 da spec §15: igual
+/// ao Tex/clocky, ligado). O dono troca o padrao aqui, numa linha.
+pub const AUTO_UPDATE_DEFAULT: bool = true;
 /// Unico destino de nuvem do assistente (emenda da regra da LAN). Fixo e nao editavel: um campo
 /// livre transformaria "local" em nuvem disfarcada, sem aviso nem previa.
 pub const OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
@@ -114,6 +122,38 @@ pub fn bind_ip_from_env() -> IpAddr {
     )
 }
 
+/// `<dono>/<repo>` valido: letras, digitos, `-`, `.`, `_` e uma unica `/`, nenhum lado vazio.
+/// Fecha a porta para a variavel de ambiente montar outra URL (outro host, caminho, query).
+pub fn valid_update_repo(repo: &str) -> bool {
+    let ok = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+            && part != "."
+            && part != ".."
+    };
+    repo.split_once('/')
+        .is_some_and(|(owner, name)| ok(owner) && ok(name))
+}
+
+/// URL da ultima release. `HUBFINANCE_UPDATE_REPO` troca so o repositorio, em qualquer build
+/// (spec §15 item 27: sem isso o dono nao valida a instalacao antes de uma release real, porque
+/// build de desenvolvimento nunca se instala). A assinatura continua obrigatoria, entao outro
+/// repositorio nao instala nada que a chave do dono nao assinou. Invalido = ignora e loga.
+pub fn update_latest_url(repo: Option<&OsStr>) -> String {
+    let Some(repo) = repo else {
+        return UPDATE_LATEST_URL.to_owned();
+    };
+    match repo.to_str().map(str::trim) {
+        Some(repo) if valid_update_repo(repo) => UPDATE_LATEST_URL.replace(UPDATE_REPO, repo),
+        _ => {
+            tracing::warn!("HUBFINANCE_UPDATE_REPO invalido: ignorado");
+            UPDATE_LATEST_URL.to_owned()
+        }
+    }
+}
+
 /// Tema da janela, em memoria. Escuro e o padrao do design.
 ///
 /// `System` e so a preferencia: quem decide escuro ou claro e o sistema, lido pela UI. No
@@ -156,6 +196,8 @@ pub struct UiPrefs {
     /// `System` fica `false` e nao pesa.
     pub system_dark: bool,
     pub autostart: Option<bool>,
+    /// "Atualizar automaticamente": `None` = `AUTO_UPDATE_DEFAULT`.
+    pub auto_update: Option<bool>,
     /// "Ocultar valores ao abrir": so o interruptor de Ajustes grava; o olho do cabecalho vale
     /// so na sessao. O nome e o formato do arquivo nao mudam (um hub 1.5.0 le o mesmo `ui.json`).
     pub hide_values: bool,
@@ -182,6 +224,9 @@ struct PrefsFile {
     /// para o `ui.json` da 1.0.0 continuar identico ate alguem mexer na opcao.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     autostart: Option<bool>,
+    /// Ausente nao vai para o arquivo: um hub 1.5.0 continua lendo o mesmo `ui.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_update: Option<bool>,
     /// "Ocultar valores" de todas as telas de dados (spec 7.4): local a este PC, nunca
     /// sincronizado, como o tema. Desligado nao vai para o arquivo, pelo mesmo motivo do
     /// `autostart`: o `ui.json` de quem nunca usou o olho fica igual ao de antes.
@@ -203,6 +248,7 @@ impl From<PrefsFile> for UiPrefs {
             theme,
             system_dark,
             autostart: file.autostart,
+            auto_update: file.auto_update,
             hide_values: file.hide_values,
             reduce_motion: file.reduce_motion,
         }
@@ -220,6 +266,7 @@ impl From<UiPrefs> for PrefsFile {
             theme: stored,
             follow_system: prefs.theme == ThemeMode::System,
             autostart: prefs.autostart,
+            auto_update: prefs.auto_update,
             hide_values: prefs.hide_values,
             reduce_motion: prefs.reduce_motion,
         }
@@ -518,6 +565,7 @@ mod tests {
             theme: ThemeMode::System,
             system_dark: false,
             autostart: Some(false),
+            auto_update: Some(false),
             hide_values: true,
             reduce_motion: true,
         }
@@ -562,5 +610,53 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("ui.json"), "{}").unwrap();
         assert_eq!(UiPrefs::load(dir.path()), UiPrefs::default());
+    }
+
+    #[test]
+    fn auto_update_ausente_no_ui_json_vale_o_padrao_ligado() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ui.json"), r#"{"theme":"dark"}"#).unwrap();
+        let prefs = UiPrefs::load(dir.path());
+        assert_eq!(prefs.auto_update, None);
+        assert!(prefs.auto_update.unwrap_or(AUTO_UPDATE_DEFAULT));
+        prefs.save(dir.path()).unwrap();
+        let raw = std::fs::read_to_string(dir.path().join("ui.json")).unwrap();
+        assert!(!raw.contains("auto_update"), "{raw}");
+    }
+
+    #[test]
+    fn auto_update_desligado_de_proposito_sobrevive() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = UiPrefs {
+            auto_update: Some(false),
+            ..UiPrefs::default()
+        };
+        prefs.save(dir.path()).unwrap();
+        assert_eq!(UiPrefs::load(dir.path()).auto_update, Some(false));
+    }
+
+    #[test]
+    fn repositorio_de_atualizacao_so_aceita_dono_barra_repo() {
+        for ok in ["LuizFer1/HubFinance", "a/b", "a-b.c_d/e.f"] {
+            assert!(valid_update_repo(ok), "{ok}");
+        }
+        for bad in [
+            "", "x", "/x", "x/", "a/b/c", "a b/c", "../x", "a/..", "a/b?x=1", "a@b/c",
+        ] {
+            assert!(!valid_update_repo(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn url_da_atualizacao_troca_so_o_repositorio() {
+        assert_eq!(update_latest_url(None), UPDATE_LATEST_URL);
+        assert_eq!(
+            update_latest_url(Some(OsStr::new("dono/teste"))),
+            "https://api.github.com/repos/dono/teste/releases/latest"
+        );
+        assert_eq!(
+            update_latest_url(Some(OsStr::new("evil.com/x/y"))),
+            UPDATE_LATEST_URL
+        );
     }
 }

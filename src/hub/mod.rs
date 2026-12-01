@@ -34,6 +34,7 @@ pub enum Command {
     /// "Manter tudo" de um aparelho ja removido.
     KeepDeviceData(String),
     Assistant(AssistantCommand),
+    Update(UpdateCommand),
     /// Fecha os listeners HTTPS/HTTP e mantem banco, dashboard e assistente: `Status::Off`.
     StopServer,
     /// Religa o servidor parado (`Starting` -> `Running`/`NoNetwork`).
@@ -42,6 +43,19 @@ pub enum Command {
     Restart,
     /// O unico que termina a thread do nucleo.
     Shutdown,
+}
+
+/// Pedidos da atualizacao. O estado volta por `Snapshot.update`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateCommand {
+    /// Consulta agora, mesmo com a opcao desligada (acao explicita da pessoa).
+    #[allow(dead_code)] // usado na Tarefa 37
+    Check,
+    /// Liga/desliga a consulta automatica. Sem `SetAuto(true)` o nucleo nunca consulta sozinho.
+    SetAuto(bool),
+    /// Instala a versao baixada.
+    #[allow(dead_code)] // usado na Tarefa 36b
+    Apply,
 }
 
 /// Pedidos da tela Analise. O nucleo executa; o estado volta por `Snapshot.assistant`.
@@ -94,6 +108,19 @@ pub fn start(
     config: Config,
     secrets: Box<dyn SecretStore>,
 ) -> (HubHandle, std::thread::JoinHandle<()>) {
+    // Mesmo criterio de desenvolvimento do `main`: nunca consulta sozinho nesses casos.
+    let dev = cfg!(debug_assertions) || std::env::var_os("HUBFINANCE_DATA_DIR").is_some();
+    let updater = crate::update::client::Updater::system(&config.data_dir, dev);
+    start_with(config, secrets, updater)
+}
+
+/// `start` com o atualizador de fora: os testes passam um `fetch` em memoria, sem rede.
+pub fn start_with(
+    config: Config,
+    secrets: Box<dyn SecretStore>,
+    updater: crate::update::client::Updater,
+) -> (HubHandle, std::thread::JoinHandle<()>) {
+    let updater = std::sync::Arc::new(updater);
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
     let (snap_tx, snap_rx) = watch::channel(Snapshot {
         data_dir: config.data_dir.clone(),
@@ -106,7 +133,7 @@ pub fn start(
             .build()
         {
             Ok(runtime) => {
-                runtime.block_on(run::run(config, secrets, cmd_rx, snap_tx));
+                runtime.block_on(run::run(config, secrets, updater, cmd_rx, snap_tx));
                 // Descartar o runtime espera todo `spawn_blocking`; um `ListModels` preso numa
                 // conexao nao pode segurar a thread do nucleo depois do `Stopped`.
                 runtime.shutdown_timeout(Duration::from_secs(2));
@@ -246,6 +273,59 @@ mod tests {
         });
         join.join().unwrap();
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    fn fake_updater(
+        dir: &std::path::Path,
+        dev: bool,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> crate::update::client::Updater {
+        use crate::update::client::{Checker, Updater};
+        Updater {
+            checker: Checker {
+                api: "https://api.test/latest".into(),
+                folder: dir.join("updates"),
+                current: crate::update::release::Version::current(),
+                public_key: None,
+                fetch: Box::new(move |_, _| {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(br#"{"tag_name":"v0.0.1","assets":[]}"#.to_vec())
+                }),
+            },
+            dev,
+        }
+    }
+
+    #[test]
+    fn check_explicito_consulta_mesmo_desligado_e_dev_nunca_consulta_sozinho() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let dir = tempfile::tempdir().unwrap();
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let (mut handle, join) = start_with(
+            config(dir.path()),
+            Box::new(FakeSecretStore::default()),
+            fake_updater(dir.path(), true, calls.clone()),
+        );
+        wait_for(&mut handle.snapshot, Duration::from_secs(10), up);
+        // Ligada, mas em desenvolvimento: nada agendado, nenhuma chamada.
+        handle
+            .commands
+            .send(Command::Update(UpdateCommand::SetAuto(true)))
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        // O pedido explicito funciona sempre.
+        handle
+            .commands
+            .send(Command::Update(UpdateCommand::Check))
+            .unwrap();
+        let snap = wait_for(&mut handle.snapshot, Duration::from_secs(10), |s| {
+            s.update == snapshot::UpdateStatus::UpToDate
+        });
+        assert_eq!(snap.update, snapshot::UpdateStatus::UpToDate);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        handle.commands.send(Command::Shutdown).unwrap();
+        join.join().unwrap();
     }
 
     // --- desconectar aparelho: apagar dados por area ---

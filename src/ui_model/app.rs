@@ -25,7 +25,7 @@ use crate::dashboard::view::{
 };
 use crate::desktop::{Desktop, DesktopEvent};
 use crate::hub::snapshot::{DeviceView, Snapshot, Status};
-use crate::hub::{AssistantCommand, Command, HubHandle};
+use crate::hub::{AssistantCommand, Command, HubHandle, UpdateCommand};
 use crate::store::erase::{Area, AreaSet};
 use crate::ui_model::analysis::{self, awaiting_cloud_consent};
 use crate::ui_model::assistant_setup::SetupStep;
@@ -323,6 +323,8 @@ pub struct App {
     /// O que o `ui.json` lembra (`Some(false)` = desligado de proposito); vai junto em toda
     /// gravacao do arquivo para trocar o tema nao apagar a decisao.
     pub(crate) autostart_pref: Option<bool>,
+    /// "Atualizar automaticamente" no `ui.json`; `None` = `config::AUTO_UPDATE_DEFAULT`.
+    pub(crate) auto_update_pref: Option<bool>,
     /// A ultima troca da opcao falhou no sistema: a linha em Ajustes avisa.
     pub(crate) autostart_failed: bool,
     /// "Ocultar valores" (todas as telas de dados), so o estado da sessao: quem grava no
@@ -414,6 +416,9 @@ pub enum Msg {
     ToggleHideValues,
     /// Interruptor "Ocultar valores ao abrir" de Ajustes: unico que grava a preferencia.
     SetHideOnOpen(bool),
+    /// Interruptor "Atualizar automaticamente": grava e avisa o nucleo.
+    #[allow(dead_code)] // usado na Tarefa 37
+    SetAutoUpdate(bool),
     /// "Abrir pasta" de Ajustes > Sobre.
     OpenFolder(crate::ui_model::settings::FolderTarget),
     /// "Reduzir movimento" de Ajustes.
@@ -641,6 +646,7 @@ impl App {
             releases_open_failed: false,
             autostart: desktop.autostart(),
             autostart_pref: prefs.autostart,
+            auto_update_pref: prefs.auto_update,
             autostart_failed: false,
             hide_values: prefs.hide_values,
             hide_on_open: prefs.hide_values,
@@ -690,6 +696,7 @@ impl App {
             theme: self.theme,
             system_dark: self.theme == ThemeMode::System && self.system_dark,
             autostart: self.autostart_pref,
+            auto_update: self.auto_update_pref,
             hide_values: self.hide_on_open,
             reduce_motion: self.motion.reduce(),
         }
@@ -1723,6 +1730,19 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             }
             app.set_system_dark(dark);
             vec![]
+        }
+        Msg::SetAutoUpdate(on) => {
+            if app.auto_update_pref.unwrap_or(config::AUTO_UPDATE_DEFAULT) == on
+                && app.auto_update_pref.is_some()
+            {
+                return vec![];
+            }
+            app.auto_update_pref = Some(on);
+            let _ = app
+                .handle
+                .commands
+                .send(Command::Update(UpdateCommand::SetAuto(on)));
+            vec![Effect::SavePrefs(app.prefs())]
         }
         Msg::SetAutostart(enabled) => {
             if app.autostart == Some(enabled) {

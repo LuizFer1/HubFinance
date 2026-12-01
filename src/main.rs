@@ -18,7 +18,6 @@ mod store;
 mod tls;
 mod ui;
 mod ui_model;
-#[allow(dead_code)] // usado na Tarefa 35
 mod update;
 
 fn main() -> std::process::ExitCode {
@@ -98,6 +97,13 @@ fn main() -> std::process::ExitCode {
     // Chave do OpenRouter: DPAPI no Windows (ver `desktop::secret`).
     let secrets = desktop::secret::system(&config.data_dir);
     let (handle, _nucleo) = hub::start(config, secrets);
+    // O nucleo nasce com a consulta automatica desligada: so liga com o que a pessoa escolheu
+    // (ou o padrao). Em desenvolvimento ele ignora o pedido (`auto_check_allowed`).
+    let _ = handle
+        .commands
+        .send(hub::Command::Update(hub::UpdateCommand::SetAuto(
+            prefs.auto_update.unwrap_or(config::AUTO_UPDATE_DEFAULT),
+        )));
     // `instance` (mutex e evento) vive ate o fim de `main`, e o kernel so solta os handles
     // quando o processo acaba: a segunda execucao so passa depois disso.
     // So durante a migracao (spec 2026-11-28): a Tarefa 39a apaga a escolha e a iced.

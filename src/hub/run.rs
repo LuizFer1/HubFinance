@@ -11,8 +11,8 @@ use time::OffsetDateTime;
 use tokio::sync::{mpsc, watch};
 
 use super::dashboard::{DashboardState, REFRESH_DEBOUNCE};
-use super::snapshot::{ActivityKind, DeviceView, PairingView, Snapshot, Status};
-use super::{AssistantCommand, Command};
+use super::snapshot::{ActivityKind, DeviceView, PairingView, Snapshot, Status, UpdateStatus};
+use super::{AssistantCommand, Command, UpdateCommand};
 use crate::assistant::AssistantError;
 use crate::assistant::destination::Destination;
 use crate::assistant::provider::ChatOutcome;
@@ -28,6 +28,17 @@ use crate::store::erase::{AreaSet, DeviceData};
 use crate::store::{Store, StoreError};
 use crate::tls::server_cert::{ServerCert, needs_reissue};
 use crate::tls::{self, lan};
+use crate::update::client::{Ready, Updater, auto_check_allowed};
+
+/// Primeira consulta automatica depois do boot, e o intervalo entre as seguintes.
+const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(60);
+const UPDATE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// Do `spawn_blocking` da consulta de volta ao laco.
+enum UpdateEvent {
+    Progress(UpdateStatus),
+    Done(UpdateStatus, Option<Ready>),
+}
 
 /// Vigia de IP e de expiracao: 30 s e o atraso maximo para a janela mostrar o IP novo.
 const TICK: Duration = Duration::from_secs(30);
@@ -57,6 +68,18 @@ struct Hub {
     /// nunca ve o canal fechar, e cada job leva um clone do remetente.
     assistant_tx: mpsc::UnboundedSender<WorkerEvent>,
     assistant_rx: mpsc::UnboundedReceiver<WorkerEvent>,
+    updater: Arc<Updater>,
+    update_tx: mpsc::UnboundedSender<UpdateEvent>,
+    update_rx: mpsc::UnboundedReceiver<UpdateEvent>,
+    started: tokio::time::Instant,
+    /// "Atualizar automaticamente". Comeca desligado: sem `SetAuto(true)` o nucleo nunca
+    /// consulta sozinho.
+    auto_update: bool,
+    /// Quando a proxima consulta automatica roda; `None` = nenhuma agendada.
+    update_due: Option<tokio::time::Instant>,
+    /// O instalador baixado e conferido, guardado para a instalacao.
+    #[allow(dead_code)] // usado na Tarefa 36b
+    update_ready: Option<Ready>,
 }
 
 /// Do `spawn_blocking` do modelo de volta ao laco: pedacos e o fim.
@@ -101,6 +124,7 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, AssistantError>) -> Result<T, Assist
 pub(super) async fn run(
     config: Config,
     secrets: Box<dyn SecretStore>,
+    updater: Arc<Updater>,
     mut commands: mpsc::UnboundedReceiver<Command>,
     snapshot: watch::Sender<Snapshot>,
 ) {
@@ -117,7 +141,7 @@ pub(super) async fn run(
     // precisa dele de novo.
     let mut secrets = Some(secrets);
     loop {
-        match boot(&config, &mut secrets, &mut snap).await {
+        match boot(&config, &mut secrets, &updater, &mut snap).await {
             Ok(hub) => {
                 hub.serve(&mut commands, &snapshot).await;
                 return;
@@ -151,6 +175,7 @@ pub(super) async fn run(
 async fn boot(
     config: &Config,
     secrets: &mut Option<Box<dyn SecretStore>>,
+    updater: &Arc<Updater>,
     snap: &mut Snapshot,
 ) -> Result<Hub, String> {
     let store = Store::open(&config.db_path()).map_err(|e| {
@@ -188,6 +213,7 @@ async fn boot(
     snap.addresses = ips;
     snap.status = network_status(&snap.addresses);
     let (assistant_tx, assistant_rx) = mpsc::unbounded_channel();
+    let (update_tx, update_rx) = mpsc::unbounded_channel();
     let mut hub = Hub {
         store,
         tokens,
@@ -213,6 +239,13 @@ async fn boot(
         ),
         assistant_tx,
         assistant_rx,
+        updater: updater.clone(),
+        update_tx,
+        update_rx,
+        started: tokio::time::Instant::now(),
+        auto_update: false,
+        update_due: None,
+        update_ready: None,
     };
     hub.snap.assistant = hub.assistant.view().clone();
     hub.reload_devices().await;
@@ -341,12 +374,20 @@ impl Hub {
                     }
                     Some(Command::KeepDeviceData(id)) => self.keep_device_data(id).await,
                     Some(Command::Assistant(c)) => self.on_assistant(c),
+                    Some(Command::Update(c)) => self.on_update_command(c),
                     Some(Command::StopServer) => self.stop_server(snapshot).await,
                     Some(Command::StartServer | Command::Restart) => {
                         self.start_server(snapshot).await;
                     }
                 },
                 Some(ev) = self.assistant_rx.recv() => self.on_worker(ev),
+                Some(ev) = self.update_rx.recv() => self.on_update_event(ev),
+                _ = tokio::time::sleep_until(
+                    self.update_due.unwrap_or_else(tokio::time::Instant::now)
+                ), if self.update_due.is_some() => {
+                    self.update_due = None;
+                    self.start_update_check();
+                }
                 Some(event) = self.events.recv() => self.on_event(event).await,
                 _ = tick.tick() => self.on_tick().await,
                 _ = tokio::time::sleep_until(
@@ -505,6 +546,67 @@ impl Hub {
             A::DeleteAll => self.assistant.delete_all(),
         }
         self.snap.assistant = self.assistant.view().clone();
+    }
+
+    fn on_update_command(&mut self, command: UpdateCommand) {
+        match command {
+            UpdateCommand::Check => self.start_update_check(),
+            UpdateCommand::SetAuto(auto) => {
+                self.auto_update = auto;
+                if !auto_check_allowed(auto, self.updater.dev) {
+                    self.update_due = None;
+                } else if self.update_due.is_none() {
+                    // 60 s depois do boot; se o boot ja passou disso, na hora.
+                    self.update_due = Some(self.started + FIRST_UPDATE_CHECK);
+                }
+            }
+            // A instalacao entra na Tarefa 36b.
+            UpdateCommand::Apply => {}
+        }
+    }
+
+    /// Consulta em `spawn_blocking` (rede e disco bloqueiam). Uma por vez: com uma em curso o
+    /// pedido some, para o estado `Downloading` nao ser pisado por um `Checking` novo.
+    fn start_update_check(&mut self) {
+        if matches!(
+            self.snap.update,
+            UpdateStatus::Checking | UpdateStatus::Downloading(_)
+        ) {
+            return;
+        }
+        self.snap.update = UpdateStatus::Checking;
+        let updater = self.updater.clone();
+        let tx = self.update_tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let progress = tx.clone();
+            let (status, ready) = updater.checker.run(&|status| {
+                let _ = progress.send(UpdateEvent::Progress(status));
+            });
+            let _ = tx.send(UpdateEvent::Done(status, ready));
+        });
+    }
+
+    fn on_update_event(&mut self, event: UpdateEvent) {
+        match event {
+            UpdateEvent::Progress(status) => self.snap.update = status,
+            UpdateEvent::Done(status, ready) => {
+                match &status {
+                    UpdateStatus::Failed(reason) => self.snap.log(
+                        ActivityKind::Warning,
+                        format!("Nao foi possivel atualizar: {reason}"),
+                    ),
+                    UpdateStatus::Ready(v) | UpdateStatus::Available(v) => self
+                        .snap
+                        .log(ActivityKind::Info, format!("Versao {v} disponivel")),
+                    _ => {}
+                }
+                self.snap.update = status;
+                self.update_ready = ready;
+                // Reagenda a automatica a cada 6 h, so enquanto ela puder rodar.
+                self.update_due = auto_check_allowed(self.auto_update, self.updater.dev)
+                    .then(|| tokio::time::Instant::now() + UPDATE_EVERY);
+            }
+        }
     }
 
     fn spawn_chat(&mut self) {

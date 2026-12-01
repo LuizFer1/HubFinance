@@ -26,6 +26,20 @@ pub enum Status {
     Failed(String),
 }
 
+/// Estado da atualizacao (spec §10). `Available` e o "so avisa": sem chave publica ou numa
+/// instalacao que nao sabe se atualizar sozinha, nada e baixado.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum UpdateStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Downloading(String),
+    Ready(String),
+    Available(String),
+    Failed(String),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PairingView {
     pub token: String,
@@ -134,6 +148,7 @@ pub struct Snapshot {
     /// Estado da tela Analise. Muda a cada pedaco de resposta; por isso a UI so reconstroi as
     /// telas quando o `dashboard` (por ponteiro) ou os aparelhos mudam, nunca por este campo.
     pub assistant: crate::assistant::view::AssistantView,
+    pub update: UpdateStatus,
 }
 
 impl Snapshot {

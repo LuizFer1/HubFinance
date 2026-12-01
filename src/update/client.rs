@@ -524,6 +524,18 @@ mod tests {
     }
 
     #[test]
+    fn consulta_que_falha_depois_de_pronta_nao_devolve_instalador() {
+        let dir = folder();
+        let novo = server("1.6.0", b"s", signature(b"s", "1.6.0"));
+        let (_, ready) = checker(&novo, dir.path(), key()).run(&|_| {});
+        assert!(ready.is_some());
+        let vazio = empty_server();
+        let (status, ready) = checker(&vazio, dir.path(), key()).run(&|_| {});
+        assert!(matches!(status, UpdateStatus::Failed(_)));
+        assert!(ready.is_none());
+    }
+
+    #[test]
     fn consulta_automatica_so_ligada_e_fora_de_desenvolvimento() {
         assert!(auto_check_allowed(true, false));
         assert!(!auto_check_allowed(false, false));

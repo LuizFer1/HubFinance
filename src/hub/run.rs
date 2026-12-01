@@ -116,6 +116,16 @@ struct Hub {
 }
 
 /// Se o resultado de uma consulta merece linha na atividade: so quando difere do anterior.
+/// So guarda o instalador se a consulta terminou em `Ready`: uma consulta
+/// seguinte que falha esquece o anterior, para "Instalar" nunca rodar um
+/// instalador de uma verificacao ja superada.
+fn ready_after(status: &UpdateStatus, ready: Option<Ready>) -> Option<Ready> {
+    match status {
+        UpdateStatus::Ready(_) => ready,
+        _ => None,
+    }
+}
+
 fn update_result_changed(last: &Option<UpdateStatus>, new: &UpdateStatus) -> bool {
     last.as_ref() != Some(new)
 }
@@ -645,7 +655,7 @@ impl Hub {
                     _ => {}
                 }
                 self.snap.update = status;
-                self.update_ready = ready;
+                self.update_ready = ready_after(&self.snap.update, ready);
                 // Reagenda a automatica a cada 6 h, so enquanto ela puder rodar.
                 self.update_due = schedule_after_done(
                     self.auto_update,
@@ -1047,6 +1057,20 @@ mod tests {
         assert!(!changed(&Some(failed.clone()), &failed));
         // Voltou a falhar depois de um intervalo em dia: e uma passagem nova.
         assert!(changed(&Some(UpdateStatus::UpToDate), &failed));
+    }
+
+    #[test]
+    fn consulta_que_falha_esquece_o_instalador_guardado() {
+        let ready = || {
+            Some(Ready {
+                version: crate::update::release::Version::parse("1.6.0").unwrap(),
+                installer: "a.exe".into(),
+                signature: "a.sig".into(),
+            })
+        };
+        assert!(ready_after(&UpdateStatus::Ready("1.6.0".into()), ready()).is_some());
+        assert!(ready_after(&UpdateStatus::Failed("rede".into()), ready()).is_none());
+        assert!(ready_after(&UpdateStatus::UpToDate, ready()).is_none());
     }
 
     use super::*;

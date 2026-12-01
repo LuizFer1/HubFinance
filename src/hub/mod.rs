@@ -362,6 +362,16 @@ mod tests {
     /// `GET /v1/info` por HTTPS confiando so na CA do hub: prova que o listener TLS atende de
     /// verdade (handshake + rota), nao apenas que a porta aceita TCP.
     fn https_info_status(data_dir: &std::path::Path, port: u16) -> Result<u16, String> {
+        https_get_status(data_dir, port, "/v1/info", None)
+    }
+
+    /// GET por HTTPS confiando so na CA do hub, com `Authorization: Bearer` opcional.
+    fn https_get_status(
+        data_dir: &std::path::Path,
+        port: u16,
+        path: &str,
+        bearer: Option<&str>,
+    ) -> Result<u16, String> {
         let pem = std::fs::read(data_dir.join("tls").join("ca.crt")).map_err(|e| e.to_string())?;
         let ca = ureq::tls::Certificate::from_pem(&pem).map_err(|e| e.to_string())?;
         let tls = ureq::tls::TlsConfig::builder()
@@ -374,9 +384,11 @@ mod tests {
             .timeout_global(Some(Duration::from_secs(10)))
             .build()
             .into();
-        agent
-            .get(format!("https://localhost:{port}/v1/info"))
-            .call()
+        let mut req = agent.get(format!("https://localhost:{port}{path}"));
+        if let Some(key) = bearer {
+            req = req.header("Authorization", format!("Bearer {key}"));
+        }
+        req.call()
             .map(|r| r.status().as_u16())
             .map_err(|e| e.to_string())
     }
@@ -384,11 +396,30 @@ mod tests {
     #[test]
     fn parar_libera_a_porta_e_ligar_de_novo_aceita_conexao() {
         let dir = tempfile::tempdir().unwrap();
+        // Aparelho pareado antes de subir: depois de religar, a chave dele precisa continuar
+        // valendo (mesmo banco, mesmas chaves), o que `/v1/info` publico nao prova.
+        let key = "chave-de-teste-do-aparelho";
+        {
+            let store = crate::store::Store::open(&dir.path().join("hub.sqlite")).unwrap();
+            store
+                .upsert_device(
+                    "01HZZZZZZZZZZZZZZZZZZZZZD1",
+                    "Aparelho de teste",
+                    &crate::pairing::key::hash_key(key),
+                    None,
+                    "2026-01-01T00:00:00Z",
+                )
+                .unwrap();
+        }
         let (mut handle, join, snap) = run_hub(dir.path());
         let http_addr = std::net::SocketAddr::from(([127, 0, 0, 1], snap.http_port));
         let https_addr = std::net::SocketAddr::from(([127, 0, 0, 1], snap.https_port));
         assert!(std::net::TcpStream::connect(http_addr).is_ok());
         assert_eq!(https_info_status(dir.path(), snap.https_port), Ok(200));
+        assert_eq!(
+            https_get_status(dir.path(), snap.https_port, "/v1/me", Some(key)),
+            Ok(200)
+        );
 
         handle.commands.send(Command::StopServer).unwrap();
         let snap = wait_for(&mut handle.snapshot, Duration::from_secs(15), off);
@@ -411,6 +442,15 @@ mod tests {
         assert!(std::net::TcpStream::connect(http_addr).is_ok());
         // O HTTPS volta a atender (handshake com a CA + rota publica do protocolo de sync).
         assert_eq!(https_info_status(dir.path(), snap.https_port), Ok(200));
+        // Rota autenticada: o router religado usa o mesmo banco e as mesmas chaves.
+        assert_eq!(
+            https_get_status(dir.path(), snap.https_port, "/v1/me", Some(key)),
+            Ok(200)
+        );
+        assert_eq!(
+            https_get_status(dir.path(), snap.https_port, "/v1/me", Some("chave-errada")),
+            Ok(401)
+        );
         handle.commands.send(Command::IssuePairingToken).unwrap();
         wait_for(&mut handle.snapshot, Duration::from_secs(15), |s| {
             s.pairing.is_some()

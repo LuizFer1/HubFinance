@@ -215,9 +215,10 @@ pub fn render(
         body = body.child(match action {
             // Botao contornado em pilula de 40 px (artboard Estados · "Status do hub", Desligado).
             CardAction::TurnOn => div()
-                .self_start()
+                .w_full()
                 .child(
                     Button::new("status-action", action.label(), Variant::Outline, t)
+                        .full_width()
                         .aria_label(action.label())
                         .ring_gap(t.surface)
                         .focus(details)

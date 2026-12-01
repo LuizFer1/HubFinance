@@ -147,6 +147,7 @@ pub struct Button {
     icon: Option<Icon>,
     icon_px: Option<f32>,
     disabled: bool,
+    full_width: bool,
     tokens: &'static Tokens,
     ring_gap: Option<Hsla>,
     focus: Option<FocusHandle>,
@@ -175,6 +176,7 @@ impl Button {
             icon: None,
             icon_px: None,
             disabled: false,
+            full_width: false,
             tokens,
             ring_gap: None,
             focus: None,
@@ -210,6 +212,12 @@ impl Button {
     /// Tamanho do icone; sem isso acompanha o `Size` (Small 14, demais 18).
     pub fn icon_size(mut self, px: f32) -> Button {
         self.icon_px = Some(px);
+        self
+    }
+
+    /// Estica ate a largura do pai (como um filho `stretch` de coluna flex no design).
+    pub fn full_width(mut self) -> Button {
+        self.full_width = true;
         self
     }
 
@@ -260,6 +268,7 @@ impl RenderOnce for Button {
             .id(self.id)
             .flex()
             .flex_none()
+            .when(self.full_width, |d| d.w_full())
             .items_center()
             .justify_center()
             .gap(px(gap))

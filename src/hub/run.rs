@@ -157,6 +157,30 @@ fn after_install_failed(
     UpdateStatus::Failed(reason.to_string())
 }
 
+/// Falha de entrega: estado `Failed` e a linha de aviso na atividade, juntos, para que o motivo
+/// apareca para a pessoa (o `update.log` do %TEMP% ela nao ve).
+fn record_install_failure(
+    snap: &mut Snapshot,
+    install_failure: &mut Option<(String, String)>,
+    reason: &str,
+) {
+    snap.update = after_install_failed(&snap.update, reason, install_failure);
+    snap.log(
+        ActivityKind::Warning,
+        format!("Não foi possível instalar a atualização: {reason}"),
+    );
+}
+
+/// Boot com a marca do auxiliar: mesma saida de uma falha na sessao (estado e linha).
+fn boot_with_mark(
+    snap: &mut Snapshot,
+    install_failure: &mut Option<(String, String)>,
+    mark: &FailMark,
+) {
+    snap.update = UpdateStatus::Ready(mark.version.to_string());
+    record_install_failure(snap, install_failure, &mark.reason);
+}
+
 /// Se o resultado de uma consulta merece linha na atividade: so quando difere do anterior.
 fn update_result_changed(last: &Option<UpdateStatus>, new: &UpdateStatus) -> bool {
     last.as_ref() != Some(new)
@@ -338,8 +362,7 @@ async fn boot(
     hub.snap.assistant = hub.assistant.view().clone();
     // O auxiliar da atualizacao anterior falhou e reabriu este hub: mostra o motivo desde o boot.
     if let Some(mark) = &updater.fail_mark {
-        let marked = UpdateStatus::Ready(mark.version.to_string());
-        hub.snap.update = apply_mark(marked, Some(mark));
+        boot_with_mark(&mut hub.snap, &mut hub.install_failure, mark);
     }
     hub.reload_devices().await;
     // Falha aqui vira linha de erro na atividade; o hub sobe mesmo assim, com dataset vazio.
@@ -687,12 +710,7 @@ impl Hub {
                     schedule_after_set(auto, self.updater.dev, self.update_due, self.started);
             }
             UpdateCommand::InstallFailed(reason) => {
-                self.snap.update =
-                    after_install_failed(&self.snap.update, &reason, &mut self.install_failure);
-                self.snap.log(
-                    ActivityKind::Warning,
-                    format!("Não foi possível instalar a atualização: {reason}"),
-                );
+                record_install_failure(&mut self.snap, &mut self.install_failure, &reason);
             }
         }
     }
@@ -1170,14 +1188,25 @@ mod tests {
         );
         assert_eq!(shown, UpdateStatus::Failed("sem disco".into()));
         assert_eq!(failure, Some(("1.6.0".into(), "sem disco".into())));
-        // A linha de atividade e do `on_update_command`, que usa este mesmo texto.
-        let mut snap = Snapshot::default();
-        snap.log(
-            ActivityKind::Warning,
-            format!("Não foi possível instalar a atualização: {}", "sem disco"),
-        );
+        // Caminho real do `on_update_command`: estado e linha pela mesma funcao.
+        let mut snap = Snapshot {
+            update: UpdateStatus::Ready("1.6.0".into()),
+            ..Snapshot::default()
+        };
+        let mut f = None;
+        record_install_failure(&mut snap, &mut f, "sem disco");
+        assert_eq!(snap.update, UpdateStatus::Failed("sem disco".into()));
         assert_eq!(snap.activity.len(), 1);
         assert_eq!(snap.activity[0].kind, ActivityKind::Warning);
+        assert!(snap.activity[0].text.contains("sem disco"));
+        // Caminho do boot com a marca do auxiliar.
+        let mut boot = Snapshot::default();
+        let mut f2 = None;
+        boot_with_mark(&mut boot, &mut f2, &mark("1.6.0", "setup falhou"));
+        assert_eq!(boot.update, UpdateStatus::Failed("setup falhou".into()));
+        assert_eq!(boot.activity.len(), 1);
+        assert_eq!(boot.activity[0].kind, ActivityKind::Warning);
+        assert!(boot.activity[0].text.contains("setup falhou"));
         // Fora de Ready nada e guardado.
         let mut none = None;
         after_install_failed(&UpdateStatus::UpToDate, "x", &mut none);

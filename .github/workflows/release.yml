@@ -138,6 +138,35 @@ jobs:
           ls -la ../release
           test -n "$(ls ../release)"
 
+      # Assinatura ed25519 do instalador NSIS, conferida pelo proprio hub antes de instalar a
+      # atualizacao (spec 10.2). So o Windows se atualiza sozinho. O glob nao fixa o nome: o
+      # packager o monta com a versao e a arquitetura, e `Release::from_json` casa o mesmo
+      # padrao (`HubFinance_<v>_x64-setup.exe`).
+      - name: Assina o instalador
+        if: matrix.name == 'windows-x64'
+        shell: bash
+        env:
+          HUB_UPDATE_KEY: ${{ secrets.HUB_UPDATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HUB_UPDATE_KEY" ]; then
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              echo "::error::segredo HUB_UPDATE_KEY ausente: uma release sem .sig nao se atualiza sozinha"
+              exit 1
+            fi
+            echo "::warning::segredo HUB_UPDATE_KEY ausente: instalador sem .sig (so teste de empacotamento)"
+            exit 0
+          fi
+          shopt -s nullglob
+          files=(release/HubFinance_*-setup.exe)
+          if [ "${#files[@]}" -ne 1 ]; then
+            echo "::error::esperava exatamente um instalador NSIS em release/, achei ${#files[@]}"
+            exit 1
+          fi
+          # Mesmo --target do empacotamento: reaproveita a compilacao.
+          cargo run --release --target ${{ matrix.target }} --example sign_update -- "${files[0]}" "${{ needs.version.outputs.version }}"
+          ls -la release
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
@@ -188,8 +217,9 @@ jobs:
 
           ---
 
-          Os instaladores **não são assinados** (não há certificado pago por trás deste
-          projeto). No Windows, o SmartScreen avisa na primeira execução ("Mais informações" →
+          O instalador do Windows leva uma assinatura ed25519 (`.sig`), conferida pelo próprio
+          hub antes de se atualizar sozinho. Fora isso, os instaladores **não são assinados**
+          (não há certificado pago por trás deste projeto; o aviso abaixo é sobre o Authenticode). No Windows, o SmartScreen avisa na primeira execução ("Mais informações" →
           "Executar assim mesmo"); no macOS, use Ajustes do Sistema → Privacidade e Segurança →
           "Abrir mesmo assim". Confira o download com o `SHA256SUMS.txt` ao lado. Detalhes e
           instruções de atualização no [README](https://github.com/LuizFer1/HubFinance#readme).

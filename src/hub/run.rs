@@ -29,7 +29,7 @@ use crate::store::{Store, StoreError};
 use crate::tls::server_cert::{ServerCert, needs_reissue};
 use crate::tls::{self, lan};
 use crate::update::client::{Ready, Updater, auto_check_allowed};
-use crate::update::install::apply_mark;
+use crate::update::install::{FailMark, apply_mark};
 
 /// Quando a proxima consulta automatica roda depois de `SetAuto`/boot. Pura para ser testavel
 /// sem relogio: desligada ou em desenvolvimento nunca agenda; ja agendada, mantem.
@@ -126,6 +126,35 @@ fn ready_after(status: &UpdateStatus, ready: Option<Ready>) -> Option<Ready> {
         UpdateStatus::Ready(_) => ready,
         _ => None,
     }
+}
+
+/// Estado mostrado depois de uma consulta: a marca do auxiliar e a falha de entrega desta
+/// execucao so valem enquanto a mesma versao seguir `Ready`; uma versao mais nova volta a `Ready`.
+fn shown_after_check(
+    status: UpdateStatus,
+    mark: Option<&FailMark>,
+    install_failure: &Option<(String, String)>,
+) -> UpdateStatus {
+    let shown = apply_mark(status, mark);
+    match (&shown, install_failure) {
+        (UpdateStatus::Ready(v), Some((failed, reason))) if v == failed => {
+            UpdateStatus::Failed(reason.clone())
+        }
+        _ => shown,
+    }
+}
+
+/// Falha na entrega ao auxiliar: guarda (versao, motivo) so se havia um `Ready` e devolve o
+/// estado `Failed`. O instalador (`update_ready`) nao e tocado: "Reiniciar e atualizar" segue valendo.
+fn after_install_failed(
+    shown: &UpdateStatus,
+    reason: &str,
+    install_failure: &mut Option<(String, String)>,
+) -> UpdateStatus {
+    if let UpdateStatus::Ready(version) = shown {
+        *install_failure = Some((version.clone(), reason.to_string()));
+    }
+    UpdateStatus::Failed(reason.to_string())
 }
 
 /// Se o resultado de uma consulta merece linha na atividade: so quando difere do anterior.
@@ -658,10 +687,8 @@ impl Hub {
                     schedule_after_set(auto, self.updater.dev, self.update_due, self.started);
             }
             UpdateCommand::InstallFailed(reason) => {
-                if let UpdateStatus::Ready(version) = &self.snap.update {
-                    self.install_failure = Some((version.clone(), reason.clone()));
-                }
-                self.snap.update = UpdateStatus::Failed(reason.clone());
+                self.snap.update =
+                    after_install_failed(&self.snap.update, &reason, &mut self.install_failure);
                 self.snap.log(
                     ActivityKind::Warning,
                     format!("Não foi possível instalar a atualização: {reason}"),
@@ -711,13 +738,11 @@ impl Hub {
                 // O instalador e decidido pelo resultado real da consulta; so o estado mostrado
                 // leva a marca de uma instalacao que ja falhou (ver `apply_mark`).
                 self.update_ready = ready_after(&status, ready);
-                self.snap.update = apply_mark(status, self.updater.fail_mark.as_ref());
-                if let (UpdateStatus::Ready(v), Some((failed, reason))) =
-                    (&self.snap.update, &self.install_failure)
-                    && v == failed
-                {
-                    self.snap.update = UpdateStatus::Failed(reason.clone());
-                }
+                self.snap.update = shown_after_check(
+                    status,
+                    self.updater.fail_mark.as_ref(),
+                    &self.install_failure,
+                );
                 self.snap.update_setup = self.update_ready.as_ref().map(|r| r.installer.clone());
                 // Reagenda a automatica a cada 6 h, so enquanto ela puder rodar.
                 self.update_due = schedule_after_done(
@@ -1127,6 +1152,76 @@ mod tests {
     }
 
     use super::*;
+
+    fn mark(v: &str, reason: &str) -> FailMark {
+        FailMark {
+            version: crate::update::release::Version::parse(v).unwrap(),
+            reason: reason.into(),
+        }
+    }
+
+    #[test]
+    fn entrega_falha_publica_failed_e_uma_linha_de_aviso() {
+        let mut failure = None;
+        let shown = after_install_failed(
+            &UpdateStatus::Ready("1.6.0".into()),
+            "sem disco",
+            &mut failure,
+        );
+        assert_eq!(shown, UpdateStatus::Failed("sem disco".into()));
+        assert_eq!(failure, Some(("1.6.0".into(), "sem disco".into())));
+        // A linha de atividade e do `on_update_command`, que usa este mesmo texto.
+        let mut snap = Snapshot::default();
+        snap.log(
+            ActivityKind::Warning,
+            format!("Não foi possível instalar a atualização: {}", "sem disco"),
+        );
+        assert_eq!(snap.activity.len(), 1);
+        assert_eq!(snap.activity[0].kind, ActivityKind::Warning);
+        // Fora de Ready nada e guardado.
+        let mut none = None;
+        after_install_failed(&UpdateStatus::UpToDate, "x", &mut none);
+        assert!(none.is_none());
+    }
+
+    #[test]
+    fn mesma_versao_pronta_segue_failed_e_o_instalador_fica() {
+        let failure = Some(("1.6.0".to_string(), "sem disco".to_string()));
+        let status = UpdateStatus::Ready("1.6.0".into());
+        let ready = Some(Ready {
+            version: crate::update::release::Version::parse("1.6.0").unwrap(),
+            installer: "a.exe".into(),
+            signature: "a.sig".into(),
+        });
+        let kept = ready_after(&status, ready);
+        assert_eq!(
+            shown_after_check(status, None, &failure),
+            UpdateStatus::Failed("sem disco".into())
+        );
+        assert!(kept.is_some(), "update_setup continua Some");
+    }
+
+    #[test]
+    fn versao_mais_nova_limpa_a_falha_e_volta_a_ready() {
+        let failure = Some(("1.6.0".to_string(), "sem disco".to_string()));
+        assert_eq!(
+            shown_after_check(UpdateStatus::Ready("1.7.0".into()), None, &failure),
+            UpdateStatus::Ready("1.7.0".into())
+        );
+    }
+
+    #[test]
+    fn marca_do_auxiliar_mostra_failed_desde_o_boot() {
+        let m = mark("1.6.0", "setup falhou");
+        let boot = apply_mark(UpdateStatus::Ready(m.version.to_string()), Some(&m));
+        assert_eq!(boot, UpdateStatus::Failed("setup falhou".into()));
+        // Depois de uma consulta que reencontra a mesma versao, segue Failed.
+        assert_eq!(
+            shown_after_check(UpdateStatus::Ready("1.6.0".into()), Some(&m), &None),
+            UpdateStatus::Failed("setup falhou".into())
+        );
+    }
+
     use crate::assistant::provider::{CancelFlag, ChatRequest, Provider};
 
     #[test]

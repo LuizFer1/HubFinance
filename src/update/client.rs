@@ -1,6 +1,7 @@
 //! Consulta e download verificados da atualizacao (spec 2026-11-28 §10.4). A rede entra por
 //! funcao (`fetch`), como no Tex: os testes usam um servidor falso em memoria e nenhum toca a
-//! rede. Nada aqui instala (isso e a Tarefa 36b) nem conhece toolkit ou banco.
+//! rede. Nada aqui instala: a entrega ao auxiliar e a troca do executavel vivem em `update::install`
+//! (este modulo so decide `can_install`); tambem nao conhece toolkit nem banco.
 
 use std::fs;
 use std::io::{self, Read};

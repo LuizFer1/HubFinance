@@ -123,7 +123,8 @@ pub(super) async fn run(
                 return;
             }
             Err(msg) => {
-                tracing::error!("hub nao subiu: {msg}");
+                // Uma entrada por tentativa: a UI (e os testes) veem que "Tentar de novo" rodou.
+                snap.log(ActivityKind::Error, msg.clone());
                 snap.status = Status::Failed(msg);
                 snapshot.send_replace(snap.clone());
                 // Sem servidores nao ha o que fazer alem de mostrar o erro e esperar o
@@ -427,6 +428,11 @@ impl Hub {
     }
 
     fn issue_token(&mut self) {
+        // Com o servidor parado nao ha porta para o celular usar o codigo: emitir deixaria um
+        // token vivo no livro que sobreviveria ao proximo `StartServer`.
+        if self.servers.is_none() {
+            return;
+        }
         let token = self
             .tokens
             .lock()

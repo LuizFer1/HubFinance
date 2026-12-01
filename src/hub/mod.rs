@@ -359,29 +359,58 @@ mod tests {
         snap.status == Status::Off
     }
 
+    /// `GET /v1/info` por HTTPS confiando so na CA do hub: prova que o listener TLS atende de
+    /// verdade (handshake + rota), nao apenas que a porta aceita TCP.
+    fn https_info_status(data_dir: &std::path::Path, port: u16) -> Result<u16, String> {
+        let pem = std::fs::read(data_dir.join("tls").join("ca.crt")).map_err(|e| e.to_string())?;
+        let ca = ureq::tls::Certificate::from_pem(&pem).map_err(|e| e.to_string())?;
+        let tls = ureq::tls::TlsConfig::builder()
+            .root_certs(ureq::tls::RootCerts::new_with_certs(&[ca]))
+            .build();
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .tls_config(tls)
+            .proxy(None)
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(10)))
+            .build()
+            .into();
+        agent
+            .get(format!("https://localhost:{port}/v1/info"))
+            .call()
+            .map(|r| r.status().as_u16())
+            .map_err(|e| e.to_string())
+    }
+
     #[test]
     fn parar_libera_a_porta_e_ligar_de_novo_aceita_conexao() {
         let dir = tempfile::tempdir().unwrap();
         let (mut handle, join, snap) = run_hub(dir.path());
-        let first_port = snap.http_port;
-        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], first_port));
-        assert!(std::net::TcpStream::connect(addr).is_ok());
+        let http_addr = std::net::SocketAddr::from(([127, 0, 0, 1], snap.http_port));
+        let https_addr = std::net::SocketAddr::from(([127, 0, 0, 1], snap.https_port));
+        assert!(std::net::TcpStream::connect(http_addr).is_ok());
+        assert_eq!(https_info_status(dir.path(), snap.https_port), Ok(200));
 
         handle.commands.send(Command::StopServer).unwrap();
         let snap = wait_for(&mut handle.snapshot, Duration::from_secs(15), off);
         assert_eq!(snap.epoch.len(), 26, "banco e epoca seguem de pe");
-        // A porta fechou de verdade: ninguem mais atende e da para ocupa-la.
-        assert!(std::net::TcpStream::connect(addr).is_err());
-        assert!(std::net::TcpListener::bind(addr).is_ok());
+        // As DUAS portas fecharam de verdade: ninguem atende e da para ocupa-las.
+        assert!(std::net::TcpStream::connect(http_addr).is_err());
+        assert!(std::net::TcpStream::connect(https_addr).is_err());
+        assert!(std::net::TcpListener::bind(http_addr).is_ok());
+        assert!(std::net::TcpListener::bind(https_addr).is_ok());
 
-        // Com o servidor parado o nucleo ainda atende comandos que nao dependem dele.
+        // Com o servidor parado emitir codigo nao faz nada (ninguem alcanca a porta).
         handle.commands.send(Command::IssuePairingToken).unwrap();
         handle.commands.send(Command::StartServer).unwrap();
         let snap = wait_for(&mut handle.snapshot, Duration::from_secs(15), up);
-        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], snap.http_port));
-        assert!(std::net::TcpStream::connect(addr).is_ok());
-        // O codigo emitido com o servidor parado nao sobrevive ao ciclo anterior: so vale o que
-        // foi emitido depois de ligar.
+        assert!(
+            snap.pairing.is_none(),
+            "codigo da sessao anterior nao sobrevive"
+        );
+        let http_addr = std::net::SocketAddr::from(([127, 0, 0, 1], snap.http_port));
+        assert!(std::net::TcpStream::connect(http_addr).is_ok());
+        // O HTTPS volta a atender (handshake com a CA + rota publica do protocolo de sync).
+        assert_eq!(https_info_status(dir.path(), snap.https_port), Ok(200));
         handle.commands.send(Command::IssuePairingToken).unwrap();
         wait_for(&mut handle.snapshot, Duration::from_secs(15), |s| {
             s.pairing.is_some()
@@ -392,12 +421,29 @@ mod tests {
     #[test]
     fn parar_duas_vezes_e_ligar_com_o_servidor_de_pe_nao_fazem_nada() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut handle, join, snap) = run_hub(dir.path());
+        let (mut handle, join, before) = run_hub(dir.path());
+        let count =
+            |snap: &Snapshot, text: &str| snap.activity.iter().filter(|a| a.text == text).count();
+        let ligado_antes = count(&before, "Hub ligado");
         handle.commands.send(Command::StartServer).unwrap();
         handle.commands.send(Command::StopServer).unwrap();
         handle.commands.send(Command::StopServer).unwrap();
+        // Sentinela: o comando seguinte so e atendido depois dos anteriores, na mesma ordem.
+        handle.commands.send(Command::IssuePairingToken).unwrap();
         wait_for(&mut handle.snapshot, Duration::from_secs(15), off);
-        assert_ne!(snap.https_port, 0);
+        let snap = handle.snapshot.borrow().clone();
+        assert_eq!(
+            count(&snap, "Hub ligado"),
+            ligado_antes,
+            "StartServer de pe nao religa"
+        );
+        assert_eq!(
+            count(&snap, "Hub desligado"),
+            1,
+            "segundo StopServer nao duplica"
+        );
+        assert_eq!(snap.https_port, before.https_port);
+        assert_eq!(snap.http_port, before.http_port);
         stop(handle, join);
     }
 
@@ -416,11 +462,20 @@ mod tests {
         });
         assert_eq!(snap.status, Status::Failed(format!("Porta {port} em uso")));
 
-        // Ainda ocupada: tentar de novo falha de novo e o nucleo continua respondendo.
+        // Ainda ocupada: tentar de novo falha de novo (cada tentativa deixa uma entrada de erro
+        // no log) e o nucleo continua respondendo.
+        let erros = |s: &Snapshot| {
+            s.activity
+                .iter()
+                .filter(|a| a.text == format!("Porta {port} em uso"))
+                .count()
+        };
+        let antes = erros(&snap);
         handle.commands.send(Command::Restart).unwrap();
-        wait_for(&mut handle.snapshot, Duration::from_secs(15), |s| {
-            matches!(s.status, Status::Failed(_))
+        let snap = wait_for(&mut handle.snapshot, Duration::from_secs(15), |s| {
+            erros(s) > antes
         });
+        assert!(matches!(snap.status, Status::Failed(_)));
 
         drop(squatter);
         handle.commands.send(Command::Restart).unwrap();

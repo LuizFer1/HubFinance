@@ -307,6 +307,14 @@ pub struct App {
     /// Tema da barra com que `tray_icon` foi desenhado: trocar a barra de tema sem trocar o
     /// estado deixaria o desenho claro sobre barra clara (quase invisivel).
     tray_taskbar_dark: Option<bool>,
+    /// Ultimo menu mandado a bandeja (so o que o sistema aceitou); vazio ate o primeiro envio.
+    tray_menu: Vec<crate::desktop::tray::MenuEntry>,
+    /// O hub ja chegou a subir nesta execucao. Antes disso um `Failed` e falha de boot (janela de
+    /// erro propria); depois, e uma falha de "Ligar hub" e fica no card de status.
+    ever_up: bool,
+    /// Mensagem da falha de boot enquanto ela vale. Fica durante o "Tentar de novo" (status
+    /// `Starting`), para a janela de erro nao piscar para a janela principal e voltar.
+    boot_error: Option<String>,
     /// As tres animacoes (scrim, toast, cursor) e o "Reduzir movimento".
     pub(crate) motion: Motion,
     /// "Iniciar com o Windows" como o sistema diz (cache do registro, lido no boot e depois de
@@ -564,12 +572,10 @@ pub enum Msg {
     /// "x", Esc ou clique no scrim: fecha o dialogo e cancela o codigo pendente.
     ConnectClose,
     /// Desliga o servidor mantendo o processo (`Status::Off`).
-    #[allow(dead_code)] // usado na Tarefa 33 (menu da bandeja)
     StopHub,
     /// Liga de novo o servidor parado.
     StartHub,
     /// "Tentar de novo" depois de um boot que falhou.
-    #[allow(dead_code)] // usado na Tarefa 33 (janela de erro de boot)
     RestartHub,
     /// Tecla que nenhum widget consumiu; `keys::shortcut` decide o que ela faz.
     KeyPressed(crate::ui_model::keys::KeyPress),
@@ -663,9 +669,15 @@ impl App {
             tooltip: String::new(),
             tray_icon: crate::desktop::tray::TrayIcon::Normal,
             tray_taskbar_dark: taskbar_dark,
+            tray_menu: Vec::new(),
+            ever_up: false,
+            boot_error: None,
             motion: Motion::new(prefs.reduce_motion, Instant::now()),
         };
         app.refresh_people();
+        // Um nucleo que ja falhou antes de a UI nascer (porta ocupada responde em ms) nao manda
+        // snapshot novo: o estado inicial decide.
+        app.note_boot();
         app.sync_tray();
         app.set_today(local_today(offset));
         app
@@ -727,6 +739,10 @@ impl App {
         if text != self.tooltip && self.desktop.set_tooltip(&text) {
             self.tooltip = text;
         }
+        let menu = crate::desktop::tray::menu_entries(&self.snapshot.status, self.autostart);
+        if menu != self.tray_menu && self.desktop.set_menu(&menu) {
+            self.tray_menu = menu;
+        }
         let icon = crate::desktop::tray::icon_for(&self.snapshot.status);
         let bar = self.desktop.taskbar_dark();
         if (icon != self.tray_icon || bar != self.tray_taskbar_dark)
@@ -735,6 +751,31 @@ impl App {
             self.tray_icon = icon;
             self.tray_taskbar_dark = bar;
         }
+    }
+
+    /// Atualiza `ever_up`/`boot_error` com o status atual. Chamado a cada snapshot.
+    fn note_boot(&mut self) {
+        match &self.snapshot.status {
+            Status::Failed(msg) if !self.ever_up => self.boot_error = Some(msg.clone()),
+            Status::Failed(_) | Status::Starting => {}
+            _ => {
+                self.ever_up = true;
+                self.boot_error = None;
+            }
+        }
+    }
+
+    /// A janela e a de "O hub nao iniciou"? Verdade da primeira falha ate o hub subir.
+    pub(crate) fn boot_failed(&self) -> bool {
+        self.boot_error.is_some()
+    }
+
+    /// A causa em portugues da falha de boot (vazio fora dela).
+    pub(crate) fn boot_cause(&self) -> String {
+        self.boot_error
+            .as_deref()
+            .map(crate::ui_model::boot_error::cause)
+            .unwrap_or_default()
     }
 
     /// Mes escolhido no seletor.
@@ -1213,6 +1254,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             }
             let stopped = s.status == Status::Stopped;
             let was_failed = matches!(app.snapshot.status, Status::Failed(_));
+            let was_boot_failed = app.boot_failed();
             let people_changed = !std::sync::Arc::ptr_eq(&s.dashboard, &app.snapshot.dashboard)
                 || s.devices != app.snapshot.devices;
             // Apagar que falhou volta com um erro novo: a conversa reaparece junto do aviso.
@@ -1228,6 +1270,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
                 app.deleting.retain(still_there);
             }
             app.snapshot = *s;
+            app.note_boot();
             app.sync_assistant_dialogs();
             if people_changed {
                 app.refresh_people();
@@ -1248,6 +1291,12 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             }
             if failed && !was_failed && app.window.is_none() && !app.closing {
                 return open_or_focus(app);
+            }
+            // A janela de erro e outra (menor, sem Maximizar): ao sair da falha de boot com a
+            // janela aberta, quem executa o efeito compara o tipo e troca pela principal. Na
+            // entrada nao se pede nada: a janela ja aberta so passa a mostrar o erro.
+            if was_boot_failed && !app.boot_failed() && app.window.is_some() && !app.closing {
+                return vec![Effect::OpenWindow];
             }
             vec![]
         }
@@ -1374,6 +1423,13 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             vec![Effect::CloseWindow]
         }
         Msg::Desktop(DesktopEvent::Quit) => begin_shutdown(app),
+        Msg::Desktop(DesktopEvent::StopServer) => step(app, Msg::StopHub),
+        Msg::Desktop(DesktopEvent::StartServer) => step(app, Msg::StartHub),
+        // O sistema e a fonte da verdade (a pessoa pode ter mudado o registro por fora).
+        Msg::Desktop(DesktopEvent::ToggleAutostart) => {
+            let now = app.desktop.autostart().or(app.autostart).unwrap_or(false);
+            step(app, Msg::SetAutostart(!now))
+        }
         Msg::Desktop(DesktopEvent::OpenWindow) => open_or_focus(app),
         Msg::Desktop(DesktopEvent::ConnectPhone) => {
             // Desligando: nao abre janela nem gera codigo que ninguem vai usar.
@@ -1667,6 +1723,8 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
                     app.autostart = Some(enabled);
                     app.autostart_pref = Some(enabled);
                     app.autostart_failed = false;
+                    // O item marcavel do menu da bandeja segue o novo valor.
+                    app.sync_tray();
                     vec![Effect::SavePrefs(app.prefs())]
                 }
                 Err(err) => {
@@ -6309,6 +6367,87 @@ pub(crate) mod tests {
         let _ = update(&mut app, running());
         app.closing = true;
         assert_eq!(opens(&update(&mut app, failed())), 0);
+    }
+
+    fn status_msg(status: Status) -> Msg {
+        Msg::Snapshot(Box::new(Snapshot {
+            status,
+            ..Snapshot::default()
+        }))
+    }
+
+    #[test]
+    fn falha_de_boot_vale_ate_o_hub_subir_e_sobrevive_ao_tentar_de_novo() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _fake, _rx) = with_tray(dir.path());
+        assert!(!app.boot_failed());
+        let _ = update(
+            &mut app,
+            status_msg(Status::Failed("Porta 47790 em uso".into())),
+        );
+        assert!(app.boot_failed());
+        assert!(app.boot_cause().starts_with("A porta 47790 já está em uso"));
+        // "Tentar de novo": Starting nao troca de janela nem apaga a causa.
+        let effects = update(&mut app, status_msg(Status::Starting));
+        assert!(app.boot_failed());
+        assert!(!effects.iter().any(|e| matches!(e, Effect::OpenWindow)));
+        // Subiu: sai da janela de erro e pede a principal (o efeito troca a janela).
+        let effects = update(&mut app, status_msg(Status::Running));
+        assert!(!app.boot_failed());
+        assert_eq!(
+            count_effects(&effects, |e| matches!(e, Effect::OpenWindow)),
+            1
+        );
+        // Depois de ter subido, outra falha ("Ligar hub") nao e falha de boot.
+        let _ = update(
+            &mut app,
+            status_msg(Status::Failed("Porta 1 em uso".into())),
+        );
+        assert!(!app.boot_failed());
+    }
+
+    #[test]
+    fn falha_antes_da_ui_nascer_ja_e_falha_de_boot() {
+        let dir = tempfile::tempdir().unwrap();
+        let snap = Snapshot {
+            status: Status::Failed("Porta 7777 em uso".into()),
+            ..Snapshot::default()
+        };
+        let (app, _rx, _tx) =
+            app_with_desktop(snap, dir.path().to_path_buf(), Rc::new(Fake::with_tray()));
+        assert!(app.boot_failed());
+    }
+
+    #[test]
+    fn eventos_do_menu_mandam_os_comandos_equivalentes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, fake, mut rx) = with_tray(dir.path());
+        let _ = update(&mut app, Msg::Desktop(DesktopEvent::StopServer));
+        let _ = update(&mut app, Msg::Desktop(DesktopEvent::StartServer));
+        assert_eq!(drain(&mut rx), [Command::StopServer, Command::StartServer]);
+        fake.autostart.set(Some(false));
+        let _ = update(&mut app, Msg::Desktop(DesktopEvent::ToggleAutostart));
+        assert_eq!(fake.autostart.get(), Some(true));
+        let _ = update(&mut app, Msg::Desktop(DesktopEvent::ToggleAutostart));
+        assert_eq!(fake.autostart.get(), Some(false));
+    }
+
+    #[test]
+    fn menu_da_bandeja_e_refeito_so_quando_os_itens_mudam() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, fake, _rx) = with_tray(dir.path());
+        let before = fake.menus.borrow().len();
+        let _ = update(&mut app, status_msg(Status::Running));
+        let _ = update(&mut app, status_msg(Status::Running));
+        let after_running = fake.menus.borrow().len();
+        assert!(after_running <= before + 1);
+        let _ = update(&mut app, status_msg(Status::Off));
+        assert_eq!(fake.menus.borrow().len(), after_running + 1);
+        let last = fake.menus.borrow().last().cloned().unwrap();
+        assert!(last.iter().any(|e| matches!(
+            e,
+            crate::desktop::tray::MenuEntry::Item { label, .. } if label == "Ligar hub"
+        )));
     }
 
     fn save_prefs_of(effects: &[Effect]) -> Vec<UiPrefs> {

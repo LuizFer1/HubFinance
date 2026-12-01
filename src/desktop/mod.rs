@@ -20,11 +20,19 @@ use std::rc::Rc;
 pub enum DesktopEvent {
     /// Clique no icone, "Abrir o HubFinance" no menu, ou o programa aberto de novo.
     OpenWindow,
-    /// "Conectar um celular" no menu: abre a janela, se fechada, e o fluxo de Aparelhos.
+    /// Ja nao saem do menu (o design os tirou, presuncao 11 da spec); ficam porque o modelo os
+    /// trata e os testes o cobrem.
+    #[cfg_attr(not(test), allow(dead_code))]
     ConnectPhone,
-    /// "Copiar endereco" no menu: a UI resolve o endereco e copia por `Desktop::copy_text`.
+    #[cfg_attr(not(test), allow(dead_code))]
     CopyAddress,
-    /// "Desligar o hub" no menu da bandeja.
+    /// "Desligar hub": para o servidor e deixa o processo na bandeja.
+    StopServer,
+    /// "Ligar hub": sobe o servidor parado.
+    StartServer,
+    /// "Iniciar com o Windows": inverte o que o sistema diz agora.
+    ToggleAutostart,
+    /// "Sair" no menu da bandeja: desliga o hub e encerra o processo.
     Quit,
 }
 
@@ -49,6 +57,9 @@ pub trait Desktop {
     /// falhou. `taskbar_dark` e o tema da barra que a UI leu (e guardou); o desenho sai nesse
     /// tema, para o que a UI compara ser o que a bandeja usa. `false` = recusado.
     fn set_icon(&self, icon: tray::TrayIcon, taskbar_dark: Option<bool>) -> bool;
+    /// Troca o menu da bandeja pelos itens dados. A UI so chama quando os itens mudam, ou
+    /// quando a ultima troca falhou. `false` = recusado.
+    fn set_menu(&self, entries: &[tray::MenuEntry]) -> bool;
     /// Copia para a area de transferencia sem depender da janela (ver `tray::copy_text`).
     fn copy_text(&self, text: &str) -> Result<(), String>;
     /// `None` = sistema sem a opcao (a linha nao aparece no card).
@@ -78,6 +89,9 @@ impl Desktop for Headless {
         true
     }
     fn set_icon(&self, _icon: tray::TrayIcon, _taskbar_dark: Option<bool>) -> bool {
+        true
+    }
+    fn set_menu(&self, _entries: &[tray::MenuEntry]) -> bool {
         true
     }
     /// Sem bandeja nao ha menu que peca a copia; a janela copia pelo iced.
@@ -129,6 +143,9 @@ impl Desktop for Windows {
     fn set_icon(&self, icon: tray::TrayIcon, taskbar_dark: Option<bool>) -> bool {
         self.tray.set_icon(icon, taskbar_dark)
     }
+    fn set_menu(&self, entries: &[tray::MenuEntry]) -> bool {
+        self.tray.set_menu(entries)
+    }
     fn copy_text(&self, text: &str) -> Result<(), String> {
         tray::copy_text(text)
     }
@@ -154,6 +171,8 @@ pub(crate) struct Fake {
     pub icons: std::cell::RefCell<Vec<tray::TrayIcon>>,
     /// Os mesmos pedidos com o tema da barra recebido, para provar que a UI o repassa.
     pub icon_bars: std::cell::RefCell<Vec<(tray::TrayIcon, Option<bool>)>>,
+    /// Cada menu pedido, na ordem.
+    pub menus: std::cell::RefCell<Vec<Vec<tray::MenuEntry>>>,
     /// O que foi copiado pela bandeja, na ordem.
     pub copied: std::cell::RefCell<Vec<String>>,
     /// A bandeja recusa tooltip e icone (o pedido fica registrado, mas a resposta e `false`).
@@ -174,6 +193,7 @@ impl Fake {
             tooltip: Default::default(),
             icons: Default::default(),
             icon_bars: Default::default(),
+            menus: Default::default(),
             copied: Default::default(),
             fail_tray: Default::default(),
             autostart: std::cell::Cell::new(Some(false)),
@@ -196,6 +216,10 @@ impl Desktop for Fake {
     fn set_icon(&self, icon: tray::TrayIcon, taskbar_dark: Option<bool>) -> bool {
         self.icons.borrow_mut().push(icon);
         self.icon_bars.borrow_mut().push((icon, taskbar_dark));
+        !self.fail_tray.get()
+    }
+    fn set_menu(&self, entries: &[tray::MenuEntry]) -> bool {
+        self.menus.borrow_mut().push(entries.to_vec());
         !self.fail_tray.get()
     }
     fn copy_text(&self, text: &str) -> Result<(), String> {
@@ -241,6 +265,7 @@ mod tests {
         assert!(d.set_autostart(true).is_err());
         assert!(d.set_tooltip("ignorado"));
         assert!(d.set_icon(tray::TrayIcon::Error, None));
+        assert!(d.set_menu(&[]));
         assert!(d.copy_text("x").is_err());
     }
 
@@ -281,6 +306,9 @@ mod tests {
             DesktopEvent::OpenWindow,
             DesktopEvent::ConnectPhone,
             DesktopEvent::CopyAddress,
+            DesktopEvent::StopServer,
+            DesktopEvent::StartServer,
+            DesktopEvent::ToggleAutostart,
             DesktopEvent::Quit,
         ];
         for e in sent {

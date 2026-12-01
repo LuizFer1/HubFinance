@@ -1,6 +1,6 @@
-//! Icone ao lado do relogio: tooltip e desenho conforme o estado do hub, e o menu Abrir /
-//! Conectar um celular / Copiar endereco / Desligar. A parte pura (texto, icone por estado,
-//! ids) e testada; a criacao do icone e so Windows.
+//! Icone ao lado do relogio: tooltip e desenho conforme o estado do hub, e o menu do design
+//! (Sistema): Abrir / Desligar ou Ligar hub / Iniciar com o Windows / Sair. A parte pura (texto,
+//! icone por estado, itens do menu, ids) e testada; a criacao do icone e so Windows.
 
 use crate::hub::snapshot::Status;
 
@@ -8,11 +8,91 @@ use crate::hub::snapshot::Status;
 #[cfg_attr(not(windows), allow(dead_code, reason = "so o codigo Windows usa"))]
 pub const MENU_OPEN: &str = "abrir";
 #[cfg_attr(not(windows), allow(dead_code, reason = "so o codigo Windows usa"))]
-pub const MENU_QUIT: &str = "desligar";
+pub const MENU_QUIT: &str = "sair";
 #[cfg_attr(not(windows), allow(dead_code, reason = "so o codigo Windows usa"))]
-pub const MENU_CONNECT: &str = "conectar";
+pub const MENU_STOP: &str = "desligar-hub";
 #[cfg_attr(not(windows), allow(dead_code, reason = "so o codigo Windows usa"))]
-pub const MENU_COPY_ADDRESS: &str = "copiar-endereco";
+pub const MENU_START: &str = "ligar-hub";
+#[cfg_attr(not(windows), allow(dead_code, reason = "so o codigo Windows usa"))]
+pub const MENU_AUTOSTART: &str = "iniciar-com-o-windows";
+const MENU_HEADER: &str = "cabecalho";
+
+/// Uma linha do menu da bandeja. Dado puro: quem decide os itens e `menu_entries` (testada);
+/// a troca no `tray-icon` fica atras do trait `Desktop`, para teste nenhum criar menu Win32.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuEntry {
+    Item {
+        id: &'static str,
+        /// Com `\t` o Win32 alinha o que vem depois na coluna da direita (a "dica" cinza do
+        /// design); o menu nativo nao tem outro jeito de ter duas colunas.
+        label: String,
+        enabled: bool,
+        /// `Some` = item marcavel ("Iniciar com o Windows").
+        checked: Option<bool>,
+    },
+    Separator,
+}
+
+fn item(id: &'static str, label: &str) -> MenuEntry {
+    MenuEntry::Item {
+        id,
+        label: label.to_string(),
+        enabled: true,
+        checked: None,
+    }
+}
+
+/// Os itens do menu para o estado do hub. `autostart` e o que o sistema diz (`None` = sem a
+/// opcao: a linha nao aparece). Ligado, "Desligar hub" para o servidor e deixa o processo na
+/// bandeja; desligado (ou com falha), "Ligar hub" sobe de novo. "Conectar um celular" e "Copiar
+/// endereco" saem: o design os tirou e a tela Conexao tem o pareamento fixo.
+pub fn menu_entries(status: &Status, autostart: Option<bool>) -> Vec<MenuEntry> {
+    let header = |text: String| MenuEntry::Item {
+        id: MENU_HEADER,
+        label: text,
+        enabled: false,
+        checked: None,
+    };
+    let autostart_item = autostart.map(|on| MenuEntry::Item {
+        id: MENU_AUTOSTART,
+        label: "Iniciar com o Windows".to_string(),
+        enabled: true,
+        checked: Some(on),
+    });
+    let mut entries = Vec::new();
+    match status {
+        Status::Off | Status::Stopped | Status::Failed(_) => {
+            let text = if matches!(status, Status::Failed(_)) {
+                "Hub com erro"
+            } else {
+                "Hub desligado"
+            };
+            entries.push(header(text.to_string()));
+            entries.push(MenuEntry::Separator);
+            entries.push(item(MENU_START, "Ligar hub"));
+            entries.push(item(MENU_OPEN, "Abrir HubFinance"));
+            entries.extend(autostart_item);
+            entries.push(MenuEntry::Separator);
+            entries.push(item(MENU_QUIT, "Sair"));
+        }
+        Status::Starting | Status::Running | Status::NoNetwork | Status::Stopping => {
+            let state = match status {
+                Status::Starting => "Iniciando",
+                Status::NoNetwork => "Hub ligado, sem rede",
+                Status::Stopping => "Desligando",
+                _ => "Hub ligado",
+            };
+            entries.push(header(format!("{} · {state}", crate::config::HUB_NAME)));
+            entries.push(MenuEntry::Separator);
+            entries.push(item(MENU_OPEN, "Abrir HubFinance"));
+            entries.push(item(MENU_STOP, "Desligar hub\tfica na bandeja"));
+            entries.extend(autostart_item);
+            entries.push(MenuEntry::Separator);
+            entries.push(item(MENU_QUIT, "Sair\tdesliga o hub"));
+        }
+    }
+    entries
+}
 
 /// Desenho do icone da bandeja. Quatro estados, cada um com desenho para barra clara e para escura
 /// (ver `icon_file`): no tamanho da barra (16 px) so um ponto de cor no canto se le, e o
@@ -83,12 +163,15 @@ pub use win::{Tray, copy_text, install};
 
 #[cfg(windows)]
 mod win {
-    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{
         Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     };
 
-    use super::{MENU_CONNECT, MENU_COPY_ADDRESS, MENU_OPEN, MENU_QUIT, TrayIcon as Kind, tooltip};
+    use super::{
+        MENU_AUTOSTART, MENU_OPEN, MENU_QUIT, MENU_START, MENU_STOP, MenuEntry, TrayIcon as Kind,
+        menu_entries, tooltip,
+    };
     use crate::desktop::{DesktopEvent, EventSender};
     use crate::hub::snapshot::Status;
 
@@ -138,6 +221,29 @@ mod win {
         icons: Vec<(&'static str, Icon)>,
     }
 
+    fn build_menu(entries: &[MenuEntry]) -> Result<Menu, String> {
+        let menu = Menu::new();
+        for entry in entries {
+            let added = match entry {
+                MenuEntry::Separator => menu.append(&PredefinedMenuItem::separator()),
+                MenuEntry::Item {
+                    id,
+                    label,
+                    enabled,
+                    checked: None,
+                } => menu.append(&MenuItem::with_id(*id, label, *enabled, None)),
+                MenuEntry::Item {
+                    id,
+                    label,
+                    enabled,
+                    checked: Some(on),
+                } => menu.append(&CheckMenuItem::with_id(*id, label, *enabled, *on, None)),
+            };
+            added.map_err(|e| format!("menu da bandeja: {e}"))?;
+        }
+        Ok(menu)
+    }
+
     fn decode(png: &[u8]) -> Result<Icon, String> {
         let image = image::load_from_memory(png)
             .map_err(|e| format!("icone da bandeja: {e}"))?
@@ -164,24 +270,22 @@ mod win {
             .map(|(_, icon)| icon.clone())
             .ok_or("icone da bandeja ausente")?;
 
-        let menu = Menu::new();
-        menu.append_items(&[
-            &MenuItem::with_id(MENU_OPEN, "Abrir o HubFinance", true, None),
-            &MenuItem::with_id(MENU_CONNECT, "Conectar um celular", true, None),
-            &MenuItem::with_id(MENU_COPY_ADDRESS, "Copiar endereço", true, None),
-            &PredefinedMenuItem::separator(),
-            &MenuItem::with_id(MENU_QUIT, "Desligar o hub", true, None),
-        ])
-        .map_err(|e| format!("menu da bandeja: {e}"))?;
+        // O primeiro menu ja sai no estado de partida; a UI o refaz a cada mudanca de status.
+        let menu = build_menu(&menu_entries(
+            &Status::Starting,
+            crate::desktop::autostart::is_enabled(),
+        ))?;
 
         let menu_tx = tx.clone();
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
             let message = if event.id == MENU_OPEN {
                 DesktopEvent::OpenWindow
-            } else if event.id == MENU_CONNECT {
-                DesktopEvent::ConnectPhone
-            } else if event.id == MENU_COPY_ADDRESS {
-                DesktopEvent::CopyAddress
+            } else if event.id == MENU_STOP {
+                DesktopEvent::StopServer
+            } else if event.id == MENU_START {
+                DesktopEvent::StartServer
+            } else if event.id == MENU_AUTOSTART {
+                DesktopEvent::ToggleAutostart
             } else if event.id == MENU_QUIT {
                 DesktopEvent::Quit
             } else {
@@ -220,6 +324,21 @@ mod win {
                 Ok(()) => true,
                 Err(e) => {
                     tracing::warn!("tooltip da bandeja: {e}");
+                    false
+                }
+            }
+        }
+
+        /// Troca o menu inteiro: o conjunto de itens muda com o estado (Desligar x Ligar) e um
+        /// item ja criado nao troca de id. `false` = recusado; a UI tenta de novo.
+        pub fn set_menu(&self, entries: &[MenuEntry]) -> bool {
+            match build_menu(entries) {
+                Ok(menu) => {
+                    self.icon.set_menu(Some(Box::new(menu)));
+                    true
+                }
+                Err(e) => {
+                    tracing::warn!("{e}");
                     false
                 }
             }
@@ -390,7 +509,14 @@ mod tests {
 
     #[test]
     fn ids_do_menu_sao_distintos_e_ascii() {
-        let ids = [MENU_OPEN, MENU_CONNECT, MENU_COPY_ADDRESS, MENU_QUIT];
+        let ids = [
+            MENU_OPEN,
+            MENU_QUIT,
+            MENU_STOP,
+            MENU_START,
+            MENU_AUTOSTART,
+            MENU_HEADER,
+        ];
         for (i, a) in ids.iter().enumerate() {
             assert!(a.is_ascii(), "{a}");
             for b in &ids[i + 1..] {
@@ -452,5 +578,106 @@ mod tests {
             icon_file(TrayIcon::Normal, Some(false)),
             "tray-on-light.png"
         );
+    }
+
+    fn labels(entries: &[MenuEntry]) -> Vec<String> {
+        entries
+            .iter()
+            .map(|e| match e {
+                MenuEntry::Separator => "---".to_string(),
+                MenuEntry::Item { label, .. } => label.clone(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn menu_ligado_tem_os_itens_do_design() {
+        let entries = menu_entries(&Status::Running, Some(false));
+        assert_eq!(
+            labels(&entries),
+            [
+                "HubFinance · Hub ligado",
+                "---",
+                "Abrir HubFinance",
+                "Desligar hub\tfica na bandeja",
+                "Iniciar com o Windows",
+                "---",
+                "Sair\tdesliga o hub",
+            ]
+        );
+        // So o cabecalho e desabilitado; so "Iniciar com o Windows" e marcavel.
+        for e in &entries {
+            if let MenuEntry::Item {
+                id,
+                enabled,
+                checked,
+                ..
+            } = e
+            {
+                assert_eq!(*enabled, *id != MENU_HEADER, "{id}");
+                assert_eq!(checked.is_some(), *id == MENU_AUTOSTART, "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn menu_desligado_oferece_ligar_hub() {
+        for status in [Status::Off, Status::Stopped, Status::Failed("x".into())] {
+            let entries = menu_entries(&status, Some(true));
+            let l = labels(&entries);
+            assert_eq!(l[2], "Ligar hub", "{status:?}");
+            assert_eq!(l[3], "Abrir HubFinance");
+            assert_eq!(l.last().map(String::as_str), Some("Sair"));
+            assert!(!l.iter().any(|t| t.starts_with("Desligar hub")));
+        }
+        assert_eq!(
+            labels(&menu_entries(&Status::Off, None))[0],
+            "Hub desligado"
+        );
+    }
+
+    #[test]
+    fn menu_marca_o_iniciar_com_o_windows_e_some_sem_suporte() {
+        let checked = |entries: &[MenuEntry]| {
+            entries.iter().find_map(|e| match e {
+                MenuEntry::Item {
+                    id: MENU_AUTOSTART,
+                    checked,
+                    ..
+                } => Some(*checked),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            checked(&menu_entries(&Status::Running, Some(true))),
+            Some(Some(true))
+        );
+        assert_eq!(
+            checked(&menu_entries(&Status::Off, Some(false))),
+            Some(Some(false))
+        );
+        assert_eq!(checked(&menu_entries(&Status::Running, None)), None);
+        assert_eq!(checked(&menu_entries(&Status::Off, None)), None);
+    }
+
+    #[test]
+    fn menu_nao_tem_mais_conectar_nem_copiar_endereco() {
+        for status in [Status::Running, Status::Off, Status::NoNetwork] {
+            for label in labels(&menu_entries(&status, Some(false))) {
+                assert!(!label.contains("Conectar"), "{label}");
+                assert!(!label.contains("Copiar"), "{label}");
+            }
+        }
+    }
+
+    #[test]
+    fn menu_diz_o_estado_no_cabecalho() {
+        let header = |s: Status| labels(&menu_entries(&s, None))[0].clone();
+        assert_eq!(
+            header(Status::NoNetwork),
+            "HubFinance · Hub ligado, sem rede"
+        );
+        assert_eq!(header(Status::Starting), "HubFinance · Iniciando");
+        assert_eq!(header(Status::Stopping), "HubFinance · Desligando");
     }
 }

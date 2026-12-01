@@ -7,6 +7,7 @@
 pub mod analysis;
 pub mod app;
 pub mod assistant_setup;
+pub mod boot_error;
 pub mod connect;
 pub mod countdown;
 pub mod effect;

@@ -29,6 +29,9 @@ pub struct HubState {
     demo: Option<Arc<Dataset>>,
     /// Tema efetivo ja aplicado ao `gpui-component` (`None` = nenhum ainda).
     applied_dark: Option<bool>,
+    /// A janela aberta e a de erro de boot (menor, sem Maximizar)? `open_window` compara com o
+    /// que o modelo quer agora e troca de janela quando diferem.
+    pub boot_window: bool,
     /// Rolagem do conteudo: vive aqui (e nao na janela) porque o `Effect::ScrollToTop` chega
     /// ao estado, que nao conhece a view.
     pub scroll: ScrollHandle,
@@ -40,6 +43,7 @@ impl HubState {
             app,
             demo: demo_dataset(),
             applied_dark: None,
+            boot_window: false,
             scroll: ScrollHandle::new(),
         }
     }
@@ -103,6 +107,16 @@ pub fn dispatch(state: &Entity<HubState>, msg: Msg, cx: &mut App) {
     for effect in effects {
         effects::run(effect, state, cx);
     }
+    // Falha de boot com a janela principal ja aberta (o erro chegou depois dela): o modelo nao
+    // pede janela na transicao, entao e aqui que a janela de erro, menor e sem Maximizar,
+    // substitui a principal.
+    let swap = {
+        let hub = state.read(cx);
+        hub.app.boot_failed() && !hub.boot_window && hub.app.window.is_some() && !hub.app.closing
+    };
+    if swap {
+        effects::run(crate::ui_model::effect::Effect::OpenWindow, state, cx);
+    }
 }
 
 /// O mesmo que `dispatch`, depois do callback atual. Callbacks da janela (tecla, fechar,
@@ -156,6 +170,7 @@ pub struct HubWindow {
     set_focus: super::screens::settings::SettingsFocus,
     ana_focus: super::screens::analysis::AnalysisFocus,
     asst_focus: super::screens::assistant::AssistantFocus,
+    boot_focus: super::screens::boot_error::BootErrorFocus,
     /// Ja ha um relogio de piscada do cursor armado: sem isto cada quadro armaria outro.
     blink_armed: bool,
     /// Foco do toast pausa o prazo do Desfazer; soltas, a pausa por foco deixaria de existir.
@@ -196,6 +211,7 @@ impl HubWindow {
             },
         );
         HubWindow {
+            boot_focus: super::screens::boot_error::BootErrorFocus::new(cx),
             rem_focus,
             set_focus,
             ana_focus,
@@ -283,6 +299,15 @@ impl Render for HubWindow {
             });
         }
         let tokens = Tokens::of(app.theme.is_dark(app.system_dark));
+        if app.boot_failed() {
+            return super::screens::boot_error::render(
+                tokens,
+                app,
+                &self.state,
+                &self.boot_focus,
+                &self.focus,
+            );
+        }
         let maximized = app.maximized;
         let owns_scroll = shell::owns_scroll(app);
         let scroll = self.state.read(cx).scroll.clone();

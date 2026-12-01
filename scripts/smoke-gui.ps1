@@ -9,6 +9,9 @@ param(
     [string]$DemoName = '',
     [switch]$Light,
     [switch]$Background,
+    # Pula a checagem de porta ocupada e aceita ERROR no log (a conferencia da janela de erro de
+    # boot ocupa a porta de proposito); so falha se o processo morrer.
+    [switch]$AllowError,
     [int]$Width = 0,
     [int]$Height = 0
 )
@@ -16,7 +19,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 
-if (Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue) {
+if (-not $AllowError -and (Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue)) {
     Write-Error "porta $Port ocupada; use -Port"
     exit 1
 }
@@ -52,7 +55,7 @@ if ($proc.HasExited) {
 $logs = Join-Path $data 'logs'
 if (Test-Path $logs) {
     $bad = Get-ChildItem $logs -Filter '*.log' | Select-String -CaseSensitive -Pattern 'ERROR|panicked'
-    if ($bad) {
+    if ($bad -and -not $AllowError) {
         $bad | Select-Object -First 5 | ForEach-Object { Write-Host $_.Line }
         $failed = $true
     }
@@ -75,7 +78,7 @@ public static class SmokeWin {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT r, int size);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hgt, bool repaint);
 }
 '@
@@ -90,7 +93,6 @@ public static class SmokeWin {
             [void][SmokeWin]::MoveWindow($h, 50, 50, $nw, $nh, $true)
             Start-Sleep -Seconds 1
         }
-        [void][SmokeWin]::SetForegroundWindow($h)
         Start-Sleep -Milliseconds 800
         $r = New-Object SmokeWin+RECT
         # Limites visiveis (DWMWA_EXTENDED_FRAME_BOUNDS = 9): GetWindowRect inclui ~8 px de borda invisivel.
@@ -100,8 +102,12 @@ public static class SmokeWin {
         $w = $r.Right - $r.Left
         $hg = $r.Bottom - $r.Top
         $bmp = New-Object System.Drawing.Bitmap $w, $hg
+        # Captura passiva (PrintWindow, PW_RENDERFULLCONTENT): nao traz a janela para a frente
+        # nem depende do que esta por cima dela na tela do dono.
         $g = [System.Drawing.Graphics]::FromImage($bmp)
-        $g.CopyFromScreen($r.Left, $r.Top, 0, 0, $bmp.Size)
+        $hdc = $g.GetHdc()
+        [void][SmokeWin]::PrintWindow($h, $hdc, 2)
+        $g.ReleaseHdc($hdc)
         $g.Dispose()
         $out = Join-Path ([IO.Path]::GetTempPath()) 'hub-smoke.png'
         $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)

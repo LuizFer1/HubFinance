@@ -93,17 +93,34 @@ pub fn run(effect: Effect, state: &Entity<HubState>, cx: &mut App) {
 
 /// Abre a janela principal, ou traz a que ja existe para a frente (nunca duas).
 fn open_window(state: &Entity<HubState>, cx: &mut App) {
+    let boot = state.read(cx).app.boot_failed();
     if !cx.windows().is_empty() {
-        with_window(cx, |window, _| window.activate_window());
-        cx.activate(true);
-        return;
+        if state.read(cx).boot_window == boot {
+            with_window(cx, |window, _| window.activate_window());
+            cx.activate(true);
+            return;
+        }
+        // Tamanho minimo e "redimensionavel" nao mudam depois de criada: entrar ou sair da
+        // falha de boot troca de janela. `remove_window` tira da lista ao fim da chamada.
+        with_window(cx, |window, _| window.remove_window());
     }
-    let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
+    let (width, height) = if boot {
+        (640.0, 560.0)
+    } else {
+        (1440.0, 900.0)
+    };
+    let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     let hub = cx.global::<root::HubGlobal>().0.clone();
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(960.0), px(640.0))),
+            window_min_size: Some(if boot {
+                size(px(width), px(height))
+            } else {
+                size(px(960.0), px(640.0))
+            }),
+            // Erro de boot: sem Maximizar nem arrastar a borda.
+            is_resizable: !boot,
             // Barra de titulo propria (Tarefa 14): o sistema nao desenha a dele.
             titlebar: None,
             window_decorations: Some(WindowDecorations::Client),
@@ -127,6 +144,7 @@ fn open_window(state: &Entity<HubState>, cx: &mut App) {
             state.update(cx, |hub, cx| {
                 hub.app.window = Some(id);
                 hub.app.window_hiding = false;
+                hub.boot_window = boot;
                 cx.notify();
             });
             let first = handle

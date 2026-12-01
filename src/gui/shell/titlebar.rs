@@ -101,6 +101,15 @@ fn control(
 }
 
 pub fn render(t: &'static Tokens, maximized: bool) -> AnyElement {
+    bar(t, Some(maximized))
+}
+
+/// Barra da janela de erro de boot: so Minimizar e Fechar (a janela nao redimensiona).
+pub fn render_min_close(t: &'static Tokens) -> AnyElement {
+    bar(t, None)
+}
+
+fn bar(t: &'static Tokens, maximized: Option<bool>) -> AnyElement {
     div()
         .h(px(HEIGHT))
         .w_full()
@@ -132,15 +141,17 @@ pub fn render(t: &'static Tokens, maximized: bool) -> AnyElement {
             t.surface_2,
             t.text,
         ))
-        .child(control(
-            "tb-max",
-            WindowControlArea::Max,
-            maximize_glyph(maximized),
-            maximize_label(maximized),
-            t,
-            t.surface_2,
-            t.text,
-        ))
+        .children(maximized.map(|maximized| {
+            control(
+                "tb-max",
+                WindowControlArea::Max,
+                maximize_glyph(maximized),
+                maximize_label(maximized),
+                t,
+                t.surface_2,
+                t.text,
+            )
+        }))
         .child(control(
             "tb-close",
             WindowControlArea::Close,

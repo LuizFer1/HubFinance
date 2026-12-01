@@ -417,7 +417,7 @@ pub enum Msg {
     /// Interruptor "Ocultar valores ao abrir" de Ajustes: unico que grava a preferencia.
     SetHideOnOpen(bool),
     /// Interruptor "Atualizar automaticamente": grava e avisa o nucleo.
-    #[allow(dead_code)] // usado na Tarefa 37
+    #[allow(dead_code)] // usado na Tarefa 38
     SetAutoUpdate(bool),
     /// "Abrir pasta" de Ajustes > Sobre.
     OpenFolder(crate::ui_model::settings::FolderTarget),

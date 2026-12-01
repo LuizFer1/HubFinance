@@ -55,7 +55,7 @@ impl<F: Fn(&str, u64) -> io::Result<Vec<u8>>> Checker<F> {
     /// quando o hub ja esta em dia.
     pub fn check(&self, emit: &dyn Fn(UpdateStatus)) -> io::Result<Outcome> {
         let answer = (self.fetch)(&self.api, API_LIMIT)?;
-        let latest = Release::version_in(&answer).ok_or_else(|| invalid("nao e uma release"))?;
+        let latest = Release::version_in(&answer).ok_or_else(|| invalid("não é uma release"))?;
         if latest <= self.current {
             remove_installers(&self.folder, None);
             return Ok(Outcome::UpToDate);
@@ -82,7 +82,7 @@ impl<F: Fn(&str, u64) -> io::Result<Vec<u8>>> Checker<F> {
         let _ = fs::remove_file(&ready.signature);
         emit(UpdateStatus::Downloading(release.version.to_string()));
         if release.installer.size > INSTALLER_LIMIT {
-            return Err(invalid("o instalador e grande demais"));
+            return Err(invalid("o instalador é grande demais"));
         }
         let signature = (self.fetch)(&release.signature.url, SIGNATURE_LIMIT)?;
         let installer = (self.fetch)(&release.installer.url, release.installer.size)?;
@@ -91,7 +91,7 @@ impl<F: Fn(&str, u64) -> io::Result<Vec<u8>>> Checker<F> {
                 verify(&installer, release.version, &signature, &public_key)
             });
         if !valid {
-            return Err(invalid("o instalador nao confere com a assinatura"));
+            return Err(invalid("o instalador não confere com a assinatura"));
         }
         fs::create_dir_all(&self.folder)?;
         save(&ready.signature, &signature)?;
@@ -202,7 +202,12 @@ pub fn http_get(url: &str, limit: u64) -> io::Result<Vec<u8>> {
         )
         .header("Accept", "application/vnd.github+json")
         .call()
-        .map_err(io::Error::other)?;
+        .map_err(|error| match error {
+            ureq::Error::StatusCode(code) => {
+                io::Error::other(format!("o GitHub respondeu com erro {code}"))
+            }
+            _ => io::Error::other("sem conexão com o GitHub"),
+        })?;
     let mut bytes = Vec::new();
     // Um byte a mais que o teto: passar dele e erro, nao truncamento silencioso.
     response

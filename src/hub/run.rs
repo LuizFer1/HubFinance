@@ -110,6 +110,14 @@ struct Hub {
     /// O instalador baixado e conferido, guardado para a instalacao.
     #[allow(dead_code)] // usado na Tarefa 36b
     update_ready: Option<Ready>,
+    /// Ultimo resultado de uma consulta: a de 6 h so loga quando o resultado muda, senao um
+    /// hub sem internet (ou com a mesma versao nova a espera) enche a atividade de repeticoes.
+    last_update_result: Option<UpdateStatus>,
+}
+
+/// Se o resultado de uma consulta merece linha na atividade: so quando difere do anterior.
+fn update_result_changed(last: &Option<UpdateStatus>, new: &UpdateStatus) -> bool {
+    last.as_ref() != Some(new)
 }
 
 /// Do `spawn_blocking` do modelo de volta ao laco: pedacos e o fim.
@@ -282,6 +290,7 @@ async fn boot(
         auto_update,
         update_due: schedule_after_set(auto_update, updater.dev, None, started),
         update_ready: None,
+        last_update_result: None,
     };
     hub.snap.assistant = hub.assistant.view().clone();
     hub.reload_devices().await;
@@ -622,14 +631,17 @@ impl Hub {
         match event {
             UpdateEvent::Progress(status) => self.snap.update = status,
             UpdateEvent::Done(status, ready) => {
+                let changed = update_result_changed(&self.last_update_result, &status);
+                self.last_update_result = Some(status.clone());
                 match &status {
+                    _ if !changed => {}
                     UpdateStatus::Failed(reason) => self.snap.log(
                         ActivityKind::Warning,
-                        format!("Nao foi possivel atualizar: {reason}"),
+                        format!("Não foi possível atualizar: {reason}"),
                     ),
                     UpdateStatus::Ready(v) | UpdateStatus::Available(v) => self
                         .snap
-                        .log(ActivityKind::Info, format!("Versao {v} disponivel")),
+                        .log(ActivityKind::Info, format!("Versão {v} disponível")),
                     _ => {}
                 }
                 self.snap.update = status;
@@ -1024,6 +1036,19 @@ impl Hub {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn consulta_repetida_com_mesmo_resultado_nao_loga_de_novo() {
+        use super::update_result_changed as changed;
+        let ready = UpdateStatus::Ready("1.2.0".into());
+        assert!(changed(&None, &ready));
+        assert!(!changed(&Some(ready.clone()), &ready));
+        assert!(changed(&Some(ready), &UpdateStatus::Ready("1.3.0".into())));
+        let failed = UpdateStatus::Failed("sem conexão com o GitHub".into());
+        assert!(!changed(&Some(failed.clone()), &failed));
+        // Voltou a falhar depois de um intervalo em dia: e uma passagem nova.
+        assert!(changed(&Some(UpdateStatus::UpToDate), &failed));
+    }
+
     use super::*;
     use crate::assistant::provider::{CancelFlag, ChatRequest, Provider};
 

@@ -35,7 +35,6 @@ const RELAUNCH_FLAG: &str = "--relaunch";
 const WINDOW_FLAG: &str = "--window";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // usado na Tarefa 36b
 pub struct InstallUpdate {
     pub setup: String,
     pub wait_pid: u32,
@@ -45,7 +44,6 @@ pub struct InstallUpdate {
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-#[allow(dead_code)] // usado na Tarefa 36b
 pub enum InstallArgsError {
     #[error("falta o valor de {0}")]
     MissingValue(&'static str),
@@ -57,7 +55,6 @@ pub enum InstallArgsError {
 
 /// `Ok(None)` = nao e o modo auxiliar (boot normal). Um `--install-update` incompleto e erro,
 /// nunca boot normal: subir o hub inteiro de dentro de `%TEMP%` duplicaria a instancia.
-#[allow(dead_code)] // usado na Tarefa 36b
 pub fn parse_install_update<I: IntoIterator<Item = String>>(
     args: I,
 ) -> Result<Option<InstallUpdate>, InstallArgsError> {

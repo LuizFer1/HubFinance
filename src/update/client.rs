@@ -7,6 +7,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::install::{InstallKind, install_kind};
 use super::release::{Release, Version, installer_name, parse_signature, verify};
 use crate::hub::snapshot::UpdateStatus;
 
@@ -46,6 +47,10 @@ pub struct Checker<F> {
     /// Recebida de fora, nunca lida da constante aqui: os testes passam a chave derivada das
     /// sementes deles. `None` = so avisa.
     pub public_key: Option<[u8; 32]>,
+    /// Esta instalacao sabe se trocar sozinha (`install::install_kind` = `Nsis`). Sem isso uma
+    /// versao nova so avisa: baixar 100 MB que ninguem vai instalar seria desperdicio, e
+    /// instalar o NSIS por cima de um MSI deixaria duas instalacoes.
+    pub can_install: bool,
     pub fetch: F,
 }
 
@@ -59,6 +64,10 @@ impl<F: Fn(&str, u64) -> io::Result<Vec<u8>>> Checker<F> {
         if latest <= self.current {
             remove_installers(&self.folder, None);
             return Ok(Outcome::UpToDate);
+        }
+        if !self.can_install {
+            tracing::info!("instalacao que nao se atualiza sozinha: so avisa da versao {latest}");
+            return Ok(Outcome::Available(latest));
         }
         let Some(public_key) = self.public_key else {
             tracing::warn!("chave de atualizacao nao configurada: so avisa da versao {latest}");
@@ -133,11 +142,22 @@ impl Updater {
                 folder: data_dir.join("updates"),
                 current: Version::current(),
                 public_key: super::PUBLIC_KEY,
+                can_install: system_install_kind(dev) == InstallKind::Nsis,
                 fetch: Box::new(http_get),
             },
             dev,
         }
     }
+}
+
+/// Olha `uninstall.exe` ao lado do executavel em execucao (spec §10.5). Fora do Windows ele
+/// nunca existe, entao so avisa.
+fn system_install_kind(dev: bool) -> InstallKind {
+    let has_uninstaller = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("uninstall.exe")))
+        .is_some_and(|path| path.is_file());
+    install_kind(has_uninstaller, dev)
 }
 
 /// Instalador e assinatura gravados batem com `public_key`.
@@ -303,6 +323,7 @@ mod tests {
             folder: folder.to_owned(),
             current: Version::parse("1.5.0").unwrap(),
             public_key,
+            can_install: true,
             fetch: move |url: &str, limit: u64| server.get(url, limit),
         }
     }
@@ -364,6 +385,20 @@ mod tests {
         let outcome = checker(&server, dir.path(), None).check(&|_| {}).unwrap();
         assert_eq!(
             outcome,
+            Outcome::Available(Version::parse("1.6.0").unwrap())
+        );
+        assert_eq!(*server.asked.borrow(), [API]);
+        assert!(names(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn instalacao_que_nao_se_atualiza_so_avisa_e_nao_baixa_nada() {
+        let dir = folder();
+        let server = server("1.6.0", b"setup", signature(b"setup", "1.6.0"));
+        let mut checker = checker(&server, dir.path(), key());
+        checker.can_install = false;
+        assert_eq!(
+            checker.check(&|_| {}).unwrap(),
             Outcome::Available(Version::parse("1.6.0").unwrap())
         );
         assert_eq!(*server.asked.borrow(), [API]);

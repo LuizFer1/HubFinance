@@ -21,6 +21,21 @@ mod ui_model;
 mod update;
 
 fn main() -> std::process::ExitCode {
+    // Modo auxiliar da atualizacao (copia do hub em %TEMP%): antes de config, log, mutex e
+    // janela, senao subiria um segundo hub de dentro de %TEMP% enquanto o instalador roda.
+    match desktop::args::parse_install_update(std::env::args().skip(1)) {
+        Ok(Some(args)) => {
+            return match update::install::run(&args) {
+                Ok(()) => std::process::ExitCode::SUCCESS,
+                Err(_) => std::process::ExitCode::FAILURE,
+            };
+        }
+        Ok(None) => {}
+        Err(err) => {
+            eprintln!("HubFinance: {err}");
+            return std::process::ExitCode::FAILURE;
+        }
+    }
     // Lido antes de criar qualquer thread: em Unix o `time` so le o fuso com um unico thread
     // vivo. Sem ele, a janela e o arquivo de log mostram horas em UTC.
     let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);

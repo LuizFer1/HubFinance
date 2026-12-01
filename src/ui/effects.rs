@@ -70,6 +70,12 @@ pub(super) fn task(effect: Effect, app: &mut State) -> Task<Msg> {
         // o "Desligar o hub" com a janela fechada so terminava quando o `ForceExit` de 5 s
         // chegasse — e, se o nucleo travasse, nem ai. Uma mensagem qualquer logo depois acorda
         // o laco, que ve a marca e sai.
+        Effect::InstallUpdate { setup, window_open } => {
+            if let Err(err) = crate::update::install::handover(&setup, window_open) {
+                tracing::error!("nao foi possivel passar a atualizacao ao auxiliar: {err}");
+            }
+            Task::none()
+        }
         Effect::Exit => Task::batch([
             iced::exit(),
             Task::perform(delay(Duration::from_millis(50)), |_| Msg::Noop),

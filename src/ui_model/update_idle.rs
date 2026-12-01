@@ -5,12 +5,10 @@ use std::time::{Duration, Instant};
 
 /// Sem sync ha tanto tempo: um celular pode estar no meio de uma rodada e reiniciar o hub
 /// nessa hora o faria falhar e tentar de novo, sem ganho nenhum.
-#[allow(dead_code)] // usado na Tarefa 36b
 pub const SYNC_QUIET: Duration = Duration::from_secs(10 * 60);
 
 /// O que o `ui_model` sabe no instante da decisao.
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // usado na Tarefa 36b
 pub struct Idle {
     /// "Atualizar automaticamente" ligado. Desligado, so o botao "Reiniciar e atualizar" instala.
     pub auto: bool,
@@ -24,7 +22,6 @@ pub struct Idle {
     pub assistant_busy: bool,
 }
 
-#[allow(dead_code)] // usado na Tarefa 36b
 pub fn should_install(idle: Idle, now: Instant) -> bool {
     if !idle.auto || idle.window_open || idle.remove_pending || idle.assistant_busy {
         return false;

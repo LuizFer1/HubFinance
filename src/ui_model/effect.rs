@@ -32,6 +32,12 @@ pub enum Effect {
     FocusNext,
     FocusPrevious,
     ScrollToTop,
+    /// Entrega o instalador ao auxiliar (copia do hub em `%TEMP%`). Sempre antes do `Exit`:
+    /// o auxiliar espera este processo acabar.
+    InstallUpdate {
+        setup: PathBuf,
+        window_open: bool,
+    },
     /// Encerra o processo (e acorda o laco de eventos se nao houver janela).
     Exit,
 }

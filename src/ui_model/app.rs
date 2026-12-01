@@ -24,7 +24,7 @@ use crate::dashboard::view::{
     PAGE_STEP, ReservesView, TransactionsView, build_reserves, build_transactions,
 };
 use crate::desktop::{Desktop, DesktopEvent};
-use crate::hub::snapshot::{DeviceView, Snapshot, Status};
+use crate::hub::snapshot::{ActivityKind, DeviceView, Snapshot, Status, UpdateStatus};
 use crate::hub::{AssistantCommand, Command, HubHandle, UpdateCommand};
 use crate::store::erase::{Area, AreaSet};
 use crate::ui_model::analysis::{self, awaiting_cloud_consent};
@@ -33,6 +33,7 @@ use crate::ui_model::connect::{self, ConnectFlow, ConnectStep, PhoneOs, is_up};
 use crate::ui_model::countdown::Countdown;
 use crate::ui_model::effect::Effect;
 use crate::ui_model::motion::{Motion, Scene, ShownToast};
+use crate::ui_model::update_idle::{Idle, should_install};
 use crate::ui_model::window::{ResizeEdge, Size, WindowId};
 use crate::ui_model::{assistant_setup, keys, shell};
 
@@ -397,6 +398,13 @@ pub struct App {
     /// Aviso curto sem "Desfazer" e o prazo dele. Separado do `pending_removal` de proposito:
     /// aquele vira comando para o nucleo ao vencer, trocar de tela ou fechar.
     pub(crate) notice: Option<(String, Instant)>,
+    /// Instalador a entregar ao auxiliar quando o nucleo parar ("Reiniciar e atualizar" ou hub
+    /// ocioso). `None` = o desligamento e so um desligamento.
+    pub(crate) install_on_exit: Option<std::path::PathBuf>,
+    /// Fim do ultimo sync visto (a atividade mais recente do tipo `Sync`), para a regra de
+    /// ociosidade. `last_sync_entry` e o carimbo da linha vista, para detectar a nova.
+    last_sync: Option<Instant>,
+    last_sync_entry: Option<std::time::SystemTime>,
 }
 
 #[derive(Debug, Clone)]
@@ -419,6 +427,9 @@ pub enum Msg {
     /// Interruptor "Atualizar automaticamente": grava e avisa o nucleo.
     #[allow(dead_code)] // usado na Tarefa 38
     SetAutoUpdate(bool),
+    /// "Reiniciar e atualizar": desliga com ordem e entrega o instalador ao auxiliar.
+    #[allow(dead_code)] // usado na Tarefa 38
+    ApplyUpdate,
     /// "Abrir pasta" de Ajustes > Sobre.
     OpenFolder(crate::ui_model::settings::FolderTarget),
     /// "Reduzir movimento" de Ajustes.
@@ -613,6 +624,9 @@ impl App {
             window: None,
             warned_no_window: false,
             window_hiding: false,
+            install_on_exit: None,
+            last_sync: None,
+            last_sync_entry: None,
             maximized: false,
             title_pressed: false,
             theme: prefs.theme,
@@ -1165,10 +1179,70 @@ fn begin_shutdown(app: &mut App) -> Vec<Effect> {
     app.commit_pending();
     // Nucleo ja parado (ou morto): nao ha por que esperar o snapshot `Stopped`.
     if app.handle.commands.send(Command::Shutdown).is_err() {
-        return vec![Effect::Exit];
+        return exit_effects(app);
     }
     // Garantia: se o nucleo travar, o processo sai mesmo assim em 5 s.
     vec![Effect::After(Duration::from_secs(5), Msg::ForceExit)]
+}
+
+/// Saida do processo; com instalador pendente, entrega-o ao auxiliar antes (o nucleo ja
+/// gravou tudo, e o auxiliar espera este pid acabar). Fora do `ForceExit` de proposito: se o
+/// nucleo travou, instalar por cima de um banco talvez ainda aberto e pior que esperar a
+/// proxima vez.
+fn exit_effects(app: &mut App) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    if let Some(setup) = app.install_on_exit.take() {
+        effects.push(Effect::InstallUpdate {
+            setup,
+            window_open: app.window.is_some() && !app.window_hiding,
+        });
+    }
+    effects.push(Effect::Exit);
+    effects
+}
+
+/// Pede a instalacao: so com a versao pronta e fora de um desligamento ja em curso.
+fn begin_install(app: &mut App) -> Vec<Effect> {
+    if app.closing || !matches!(app.snapshot.update, UpdateStatus::Ready(_)) {
+        return vec![];
+    }
+    let Some(setup) = app.snapshot.update_setup.clone() else {
+        return vec![];
+    };
+    app.install_on_exit = Some(setup);
+    begin_shutdown(app)
+}
+
+impl App {
+    /// Guarda quando o ultimo sync aconteceu: a linha `Sync` mais recente da atividade mudou.
+    fn note_sync(&mut self) {
+        let newest = self
+            .snapshot
+            .activity
+            .iter()
+            .find(|e| e.kind == ActivityKind::Sync)
+            .map(|e| e.at);
+        if newest != self.last_sync_entry {
+            self.last_sync_entry = newest;
+            if newest.is_some() {
+                self.last_sync = Some(Instant::now());
+            }
+        }
+    }
+
+    /// Hub livre para se atualizar sozinho (spec §10.4).
+    fn idle_to_install(&self, now: Instant) -> bool {
+        should_install(
+            Idle {
+                auto: self.auto_update_pref.unwrap_or(config::AUTO_UPDATE_DEFAULT),
+                window_open: self.window.is_some(),
+                last_sync: self.last_sync,
+                remove_pending: self.pending_removal.is_some(),
+                assistant_busy: self.snapshot.assistant.busy,
+            },
+            now,
+        )
+    }
 }
 
 /// O `update` do modelo: a transicao e os efeitos que ela pede. Quem executa os efeitos e o
@@ -1277,6 +1351,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
                 app.deleting.retain(still_there);
             }
             app.snapshot = *s;
+            app.note_sync();
             app.note_boot();
             app.sync_assistant_dialogs();
             if people_changed {
@@ -1285,7 +1360,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             }
             app.sync_tray();
             if stopped && app.closing {
-                return vec![Effect::Exit];
+                return exit_effects(app);
             }
             // Boot por `--autostart` que falhou (porta ocupada, banco): sem janela ninguem
             // veria; o tooltip diz "com erro" e a janela abre sozinha. So na transicao para
@@ -1315,7 +1390,15 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             let _ = app.handle.commands.send(Command::IssuePairingToken);
             vec![]
         }
+        Msg::ApplyUpdate => begin_install(app),
         Msg::Tick => {
+            // Ocioso: instala sozinho. So olha quando ha versao pronta (barato nos outros tiques).
+            if matches!(app.snapshot.update, UpdateStatus::Ready(_))
+                && !app.closing
+                && app.idle_to_install(Instant::now())
+            {
+                return begin_install(app);
+            }
             if app
                 .notice
                 .as_ref()
@@ -3935,6 +4018,84 @@ pub(crate) mod tests {
         };
         // Sem `closing`, um `Stopped` (nucleo caiu) nao encerra a bandeja: a pessoa ve o estado.
         let _ = update(&mut app, Msg::Snapshot(Box::new(stopped)));
+        assert!(!app.closing);
+    }
+
+    fn ready_snapshot() -> Snapshot {
+        Snapshot {
+            update: UpdateStatus::Ready("1.6.0".into()),
+            update_setup: Some(PathBuf::from("C:/u/HubFinance_1.6.0_x64-setup.exe")),
+            ..Snapshot::default()
+        }
+    }
+
+    #[test]
+    fn atualizar_desliga_com_ordem_e_entrega_o_instalador_antes_de_sair() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _fake, mut rx) = with_tray(dir.path());
+        let _ = update(&mut app, Msg::Snapshot(Box::new(ready_snapshot())));
+        app.window = None;
+        let _ = update(&mut app, Msg::ApplyUpdate);
+        assert!(matches!(rx.try_recv(), Ok(Command::Shutdown)));
+        let stopped = Snapshot {
+            status: Status::Stopped,
+            ..ready_snapshot()
+        };
+        let effects = update(&mut app, Msg::Snapshot(Box::new(stopped)));
+        assert!(matches!(
+            effects.as_slice(),
+            [
+                Effect::InstallUpdate {
+                    window_open: false,
+                    ..
+                },
+                Effect::Exit
+            ]
+        ));
+    }
+
+    #[test]
+    fn atualizar_sem_versao_pronta_nao_faz_nada() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _fake, mut rx) = with_tray(dir.path());
+        assert!(update(&mut app, Msg::ApplyUpdate).is_empty());
+        assert!(!app.closing);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn desligar_comum_nao_instala_nada() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _fake, _rx) = with_tray(dir.path());
+        let _ = update(&mut app, Msg::Snapshot(Box::new(ready_snapshot())));
+        let _ = update(&mut app, Msg::Desktop(DesktopEvent::Quit));
+        let stopped = Snapshot {
+            status: Status::Stopped,
+            ..ready_snapshot()
+        };
+        let effects = update(&mut app, Msg::Snapshot(Box::new(stopped)));
+        assert!(matches!(effects.as_slice(), [Effect::Exit]));
+    }
+
+    #[test]
+    fn tique_ocioso_com_versao_pronta_comeca_a_instalar() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _fake, mut rx) = with_tray(dir.path());
+        let _ = update(&mut app, Msg::Snapshot(Box::new(ready_snapshot())));
+        app.window = None;
+        let _ = update(&mut app, Msg::Tick);
+        assert!(app.closing);
+        assert!(app.install_on_exit.is_some());
+        assert!(matches!(rx.try_recv(), Ok(Command::Shutdown)));
+    }
+
+    #[test]
+    fn tique_com_janela_aberta_nao_instala() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _fake, _rx) = with_tray(dir.path());
+        let _ = update(&mut app, Msg::Snapshot(Box::new(ready_snapshot())));
+        app.window = Some(WindowId(1));
+        let _ = update(&mut app, Msg::Tick);
         assert!(!app.closing);
     }
 

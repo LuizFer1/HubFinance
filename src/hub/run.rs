@@ -107,8 +107,7 @@ struct Hub {
     auto_update: bool,
     /// Quando a proxima consulta automatica roda; `None` = nenhuma agendada.
     update_due: Option<tokio::time::Instant>,
-    /// O instalador baixado e conferido, guardado para a instalacao.
-    #[allow(dead_code)] // usado na Tarefa 36b
+    /// O instalador baixado e conferido; o caminho vai ao `Snapshot` (`update_setup`).
     update_ready: Option<Ready>,
     /// Ultimo resultado de uma consulta: a de 6 h so loga quando o resultado muda, senao um
     /// hub sem internet (ou com a mesma versao nova a espera) enche a atividade de repeticoes.
@@ -611,8 +610,6 @@ impl Hub {
                 self.update_due =
                     schedule_after_set(auto, self.updater.dev, self.update_due, self.started);
             }
-            // A instalacao entra na Tarefa 36b.
-            UpdateCommand::Apply => {}
         }
     }
 
@@ -656,6 +653,7 @@ impl Hub {
                 }
                 self.snap.update = status;
                 self.update_ready = ready_after(&self.snap.update, ready);
+                self.snap.update_setup = self.update_ready.as_ref().map(|r| r.installer.clone());
                 // Reagenda a automatica a cada 6 h, so enquanto ela puder rodar.
                 self.update_due = schedule_after_done(
                     self.auto_update,

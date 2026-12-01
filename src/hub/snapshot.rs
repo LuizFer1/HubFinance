@@ -149,6 +149,9 @@ pub struct Snapshot {
     /// telas quando o `dashboard` (por ponteiro) ou os aparelhos mudam, nunca por este campo.
     pub assistant: crate::assistant::view::AssistantView,
     pub update: UpdateStatus,
+    /// O instalador baixado e conferido, quando `update` e `Ready`: a UI o entrega ao auxiliar
+    /// depois do desligamento ordenado.
+    pub update_setup: Option<PathBuf>,
 }
 
 impl Snapshot {

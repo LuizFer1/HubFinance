@@ -53,9 +53,6 @@ pub enum UpdateCommand {
     Check,
     /// Liga/desliga a consulta automatica. Sem `SetAuto(true)` o nucleo nunca consulta sozinho.
     SetAuto(bool),
-    /// Instala a versao baixada.
-    #[allow(dead_code)] // usado na Tarefa 36b
-    Apply,
 }
 
 /// Pedidos da tela Analise. O nucleo executa; o estado volta por `Snapshot.assistant`.
@@ -287,6 +284,7 @@ mod tests {
                 folder: dir.join("updates"),
                 current: crate::update::release::Version::current(),
                 public_key: None,
+                can_install: true,
                 fetch: Box::new(move |_, _| {
                     calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     Ok(br#"{"tag_name":"v0.0.1","assets":[]}"#.to_vec())

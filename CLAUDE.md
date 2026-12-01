@@ -79,7 +79,7 @@ com um hub de verdade por curl.
 `server/` o único com axum; `ui/` o único com iced. `gui/` é o único com gpui (migração em andamento, spec 2026-11-28); `HUBFINANCE_UI=gpui` abre a interface nova. `dashboard/` é puro (sem rusqlite, axum, tokio,
 iced): contrato de campos, dataset e agregações; a UI deriva as telas dele. `advisor/` é puro como
 `dashboard/` (lê só `dashboard/`). `assistant/` é o único módulo além de `store/` com rusqlite, e só
-abre o `assistant.db` (nunca o banco de sync; `store/` nunca abre o dele); é o único com `ureq`.
+abre o `assistant.db` (nunca o banco de sync; `store/` nunca abre o dele). `assistant/` e `update/` são os únicos com `ureq` (o cliente de `update/` entra na Tarefa 35; `update/release.rs` é puro e sem `use crate::`, incluído pelos exemplos).
 `ui/` comanda o assistente só por `Command::Assistant` e lê o estado só de `Snapshot.assistant`;
 pode usar os tipos e as funções puras de `assistant/` (envelope, prompt, settings, view). `hub/`
 liga tudo numa thread com runtime tokio e publica `Snapshot` por `watch`; a UI só renderiza o

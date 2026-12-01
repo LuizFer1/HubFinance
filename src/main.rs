@@ -18,6 +18,8 @@ mod store;
 mod tls;
 mod ui;
 mod ui_model;
+#[allow(dead_code)] // usado na Tarefa 35
+mod update;
 
 fn main() -> std::process::ExitCode {
     // Lido antes de criar qualquer thread: em Unix o `time` so le o fuso com um unico thread

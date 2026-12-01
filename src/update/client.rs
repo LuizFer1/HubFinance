@@ -149,7 +149,13 @@ impl Updater {
                 fetch: Box::new(http_get),
             },
             dev,
-            fail_mark: super::install::read_mark(Version::current()),
+            // Em desenvolvimento (testes, `cargo run`, smoke) nao toca no %TEMP% real: ler a marca
+            // pode apaga-la, e o hub instalado voltaria ao laco que ela impede.
+            fail_mark: if dev {
+                None
+            } else {
+                super::install::read_mark(Version::current())
+            },
         }
     }
 }

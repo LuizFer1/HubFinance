@@ -431,7 +431,7 @@ pub enum Msg {
     /// Interruptor "Atualizar automaticamente": grava e avisa o nucleo.
     #[allow(dead_code)] // usado na Tarefa 38
     SetAutoUpdate(bool),
-    /// "Reiniciar e atualizar": desliga com ordem e entrega o instalador ao auxiliar.
+    /// "Reiniciar e atualizar": entrega o instalador ao auxiliar e so entao desliga com ordem.
     #[allow(dead_code)] // usado na Tarefa 38
     ApplyUpdate,
     /// O auxiliar foi iniciado: agora o hub pode desligar.
@@ -1188,16 +1188,10 @@ fn begin_shutdown(app: &mut App) -> Vec<Effect> {
     app.commit_pending();
     // Nucleo ja parado (ou morto): nao ha por que esperar o snapshot `Stopped`.
     if app.handle.commands.send(Command::Shutdown).is_err() {
-        return exit_effects(app);
+        return vec![Effect::Exit];
     }
     // Garantia: se o nucleo travar, o processo sai mesmo assim em 5 s.
     vec![Effect::After(Duration::from_secs(5), Msg::ForceExit)]
-}
-
-/// Saida do processo. O instalador, quando ha, ja foi entregue ao auxiliar antes do
-/// `Shutdown` (`PrepareInstall`); o auxiliar espera este pid acabar.
-fn exit_effects(_app: &mut App) -> Vec<Effect> {
-    vec![Effect::Exit]
 }
 
 /// Pede a instalacao: so com a versao pronta e fora de um desligamento ou preparo em curso.
@@ -1370,7 +1364,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             }
             app.sync_tray();
             if stopped && app.closing {
-                return exit_effects(app);
+                return vec![Effect::Exit];
             }
             // Boot por `--autostart` que falhou (porta ocupada, banco): sem janela ninguem
             // veria; o tooltip diz "com erro" e a janela abre sozinha. So na transicao para
@@ -1414,7 +1408,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             app.install_preparing = false;
             app.install_blocked = true;
             app.notice = Some((
-                format!("Não foi possível atualizar: {reason}"),
+                format!("Não deu para atualizar: {reason}"),
                 Instant::now() + NOTICE_FOR,
             ));
             vec![]

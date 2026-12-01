@@ -26,13 +26,13 @@ const HELPER_EXE: &str = "hubfinance-updater.exe";
 
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
-    #[error("o hub antigo nao terminou em 60 s")]
+    #[error("o hub antigo não terminou em 60 s")]
     OldStillRunning,
-    #[error("chave de atualizacao nao configurada")]
+    #[error("chave de atualização não configurada")]
     NoKey,
-    #[error("o instalador nao confere com a assinatura")]
+    #[error("o instalador não confere com a assinatura")]
     BadSignature,
-    #[error("nome de instalador sem versao: {0}")]
+    #[error("nome de instalador sem versão: {0}")]
     BadName(String),
     #[error("o instalador terminou com erro ({0})")]
     SetupFailed(String),
@@ -198,10 +198,8 @@ pub fn apply_mark(status: UpdateStatus, mark: Option<&FailMark>) -> UpdateStatus
         (UpdateStatus::Ready(version), Some(mark))
             if Version::parse(version) == Some(mark.version) =>
         {
-            UpdateStatus::Failed(format!(
-                "A instalação da versão {version} falhou: {}",
-                mark.reason
-            ))
+            // Mesma frase da spec §10.6; o motivo ja vem em portugues do auxiliar.
+            UpdateStatus::Failed(format!("Não deu para atualizar: {}", mark.reason))
         }
         _ => status,
     }
@@ -328,7 +326,11 @@ mod imp {
         if status.success() {
             Ok(())
         } else {
-            Err(InstallError::SetupFailed(status.to_string()))
+            // `ExitStatus` em Display sai em ingles ("exit code: 1"): a pessoa le este texto.
+            Err(InstallError::SetupFailed(match status.code() {
+                Some(code) => format!("código {code}"),
+                None => "encerrado sem código".to_owned(),
+            }))
         }
     }
 }
@@ -443,7 +445,7 @@ mod tests {
         let path = dir.path().join("sub").join("failed");
         let mark = FailMark {
             version: version(),
-            reason: "o instalador terminou com erro (exit code: 1)".into(),
+            reason: "o instalador terminou com erro (código 1)".into(),
         };
         write_mark_at(&path, &mark);
         let current = Version::parse("1.5.0").unwrap();
@@ -464,7 +466,7 @@ mod tests {
         let ready = UpdateStatus::Ready("1.6.0".into());
         assert!(matches!(
             apply_mark(ready.clone(), Some(&mark)),
-            UpdateStatus::Failed(m) if m.contains("1.6.0") && m.contains("falhou")
+            UpdateStatus::Failed(m) if m.starts_with("Não deu para atualizar: ") && m.contains("falhou")
         ));
         // Sem marca, ou versao mais nova que a marcada: segue pronta (a nova ainda nao falhou).
         assert_eq!(apply_mark(ready.clone(), None), ready);

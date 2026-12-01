@@ -817,12 +817,9 @@ impl Hub {
                 if !details.is_empty() {
                     text.push_str(&format!(" ({})", details.join(", ")));
                 }
-                let kind = if rejected > 0 {
-                    ActivityKind::Warning
-                } else {
-                    ActivityKind::Sync
-                };
-                self.snap.log(kind, text);
+                // Toda rodada de push e sync, rejeitada ou nao (a rejeicao ja esta no texto):
+                // `note_sync` so olha `Sync`, e a instalacao ociosa espera 10 min sem sync.
+                self.snap.log(ActivityKind::Sync, text);
                 self.reload_devices().await;
                 // Pull nao muda o banco; so push com linha aceita pede refresh.
                 if accepted > 0 {

@@ -17,7 +17,7 @@ pub struct Version {
 }
 
 impl Version {
-    /// `major.minor.patch` with an optional leading `v`; anything else is `None`.
+    /// `major.minor.patch` com um `v` inicial opcional; qualquer outra forma vira `None`.
     pub fn parse(text: &str) -> Option<Version> {
         let text = text.strip_prefix('v').unwrap_or(text);
         let mut parts = text.split('.');
@@ -81,8 +81,8 @@ struct RawAsset {
 }
 
 impl Release {
-    /// The release in a GitHub `releases/latest` answer, when it has both the installer and
-    /// its signature.
+    /// A release de uma resposta `releases/latest` do GitHub, quando traz o instalador e
+    /// a assinatura dele.
     pub fn from_json(bytes: &[u8]) -> Option<Release> {
         let raw: RawRelease = serde_json::from_slice(bytes).ok()?;
         let version = Version::parse(&raw.tag_name)?;
@@ -103,8 +103,8 @@ impl Release {
         })
     }
 
-    /// The version a GitHub `releases/latest` answer names, whatever its assets; `None` when
-    /// the answer is not a release.
+    /// A versao que uma resposta `releases/latest` do GitHub nomeia, quaisquer que sejam os
+    /// assets; `None` quando a resposta nao e uma release.
     pub fn version_in(bytes: &[u8]) -> Option<Version> {
         let raw: RawRelease = serde_json::from_slice(bytes).ok()?;
         Version::parse(&raw.tag_name)
@@ -141,7 +141,7 @@ pub fn verify(
         .is_ok()
 }
 
-/// The 64 signature bytes of a `.sig` file: hex on one line.
+/// Os 64 bytes da assinatura de um arquivo `.sig`: hex em uma linha.
 pub fn parse_signature(bytes: &[u8]) -> Option<[u8; 64]> {
     from_hex(std::str::from_utf8(bytes).ok()?)?.try_into().ok()
 }

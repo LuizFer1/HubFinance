@@ -61,19 +61,21 @@ pub enum InstallArgsError {
 pub fn parse_install_update<I: IntoIterator<Item = String>>(
     args: I,
 ) -> Result<Option<InstallUpdate>, InstallArgsError> {
-    let mut it = args.into_iter();
+    let mut it = args.into_iter().peekable();
     let mut active = false;
     // Erro guardado, nao devolvido na hora: `--wait-pid`/`--relaunch` soltos num boot normal
     // nao podem cair no erro do modo auxiliar. So vale se `--install-update` apareceu.
     let mut first_error = None;
     let (mut setup, mut pid, mut relaunch, mut window) = (None, None, None, false);
-    // Valor que parece outra bandeira e valor faltando (`--install-update --window`).
+    // Valor que parece outra bandeira e valor faltando (`--install-update --window`). Nao
+    // consome a bandeira: o laco principal ainda precisa ve-la (senao um `--install-update`
+    // engolido viraria boot normal a partir de %TEMP%).
     let value =
-        |it: &mut I::IntoIter, flag: &'static str, err: &mut Option<InstallArgsError>| match it
-            .next()
-        {
-            Some(v) if !v.starts_with("--") => Some(v),
-            _ => {
+        |it: &mut std::iter::Peekable<I::IntoIter>,
+         flag: &'static str,
+         err: &mut Option<InstallArgsError>| match it.next_if(|v| !v.starts_with("--")) {
+            Some(v) => Some(v),
+            None => {
                 err.get_or_insert(InstallArgsError::MissingValue(flag));
                 None
             }
@@ -241,6 +243,24 @@ mod tests {
                 "h"
             ]),
             Err(InstallArgsError::MissingValue("--install-update"))
+        );
+    }
+
+    #[test]
+    fn bandeira_nao_e_engolida_como_valor() {
+        assert_eq!(
+            install(&[
+                "--wait-pid",
+                "--install-update",
+                "s.exe",
+                "--relaunch",
+                "h.exe"
+            ]),
+            Err(InstallArgsError::MissingValue("--wait-pid"))
+        );
+        assert_eq!(
+            install(&["--relaunch", "--install-update", "s.exe", "--wait-pid", "1"]),
+            Err(InstallArgsError::MissingValue("--relaunch"))
         );
     }
 

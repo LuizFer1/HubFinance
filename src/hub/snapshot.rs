@@ -152,6 +152,10 @@ pub struct Snapshot {
     /// O instalador baixado e conferido, quando `update` e `Ready` (ou `Failed` com a marca de
     /// uma instalacao anterior): a UI o entrega ao auxiliar ANTES do `Shutdown`.
     pub update_setup: Option<PathBuf>,
+    /// Instante do ultimo push ou pull de um celular, vazio ou nao, rejeitado ou nao. Campo
+    /// proprio e nao dedutivel da atividade: pull vazio nao entra na lista e um push rejeitado
+    /// e `Warning`, mas ambos contam como sync para a instalacao ociosa.
+    pub last_sync_at: Option<SystemTime>,
 }
 
 impl Snapshot {

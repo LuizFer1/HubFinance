@@ -8,6 +8,7 @@ pub mod appearance;
 pub mod args;
 pub mod autostart;
 pub mod instance;
+pub mod process;
 pub mod secret;
 pub mod tray;
 

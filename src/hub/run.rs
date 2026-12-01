@@ -817,9 +817,14 @@ impl Hub {
                 if !details.is_empty() {
                     text.push_str(&format!(" ({})", details.join(", ")));
                 }
-                // Toda rodada de push e sync, rejeitada ou nao (a rejeicao ja esta no texto):
-                // `note_sync` so olha `Sync`, e a instalacao ociosa espera 10 min sem sync.
-                self.snap.log(ActivityKind::Sync, text);
+                // Rejeitada continua aviso (cor e nivel do log); ainda assim e sync.
+                let kind = if rejected > 0 {
+                    ActivityKind::Warning
+                } else {
+                    ActivityKind::Sync
+                };
+                self.snap.log(kind, text);
+                self.snap.last_sync_at = Some(std::time::SystemTime::now());
                 self.reload_devices().await;
                 // Pull nao muda o banco; so push com linha aceita pede refresh.
                 if accepted > 0 {
@@ -827,6 +832,7 @@ impl Hub {
                 }
             }
             ServerEvent::Pulled { name, rows, .. } => {
+                self.snap.last_sync_at = Some(std::time::SystemTime::now());
                 // Pull vazio e o celular so conferindo; registrar cada um afogaria o resto.
                 if rows > 0 {
                     self.snap.log(

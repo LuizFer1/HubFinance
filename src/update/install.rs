@@ -6,13 +6,16 @@
 //! si mesmo para `%TEMP%` (`handover`), sai, e a copia (`run`) espera o pid acabar, confere a
 //! assinatura de novo, roda `setup /S` e reabre o hub instalado.
 
+#[cfg(any(windows, test))]
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::time::Duration;
 
-use super::release::{Version, parse_signature, verify};
+use super::release::Version;
+#[cfg(any(windows, test))]
+use super::release::{parse_signature, verify};
 use crate::desktop::args::InstallUpdate;
 use crate::hub::snapshot::UpdateStatus;
 
@@ -24,6 +27,13 @@ const HELPER_DIR: &str = "HubFinance-update";
 #[cfg(windows)]
 const HELPER_EXE: &str = "hubfinance-updater.exe";
 
+#[cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        reason = "so o auxiliar do Windows constroi estas variantes"
+    )
+)]
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
     #[error("o hub antigo não terminou em 60 s")]
@@ -136,6 +146,7 @@ pub struct FailMark {
 }
 
 impl FailMark {
+    #[cfg(any(windows, test))]
     fn encode(&self) -> String {
         format!("{}\n{}", self.version, self.reason)
     }
@@ -226,11 +237,6 @@ mod imp {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
-    };
-
     use super::*;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -250,21 +256,6 @@ mod imp {
         Ok(())
     }
 
-    /// Espera o processo terminar. Pid que ja nao existe conta como terminado.
-    fn wait_for_exit(pid: u32, limit: Duration) -> bool {
-        // SAFETY: so abre um handle de sincronizacao; NULL (processo ja morto) e tratado.
-        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-        if handle.is_null() {
-            return true;
-        }
-        let millis = u32::try_from(limit.as_millis()).unwrap_or(u32::MAX);
-        // SAFETY: handle valido e nosso.
-        let waited = unsafe { WaitForSingleObject(handle, millis) };
-        // SAFETY: handle valido, nosso, nao usado depois.
-        unsafe { CloseHandle(handle) };
-        waited == WAIT_OBJECT_0
-    }
-
     fn relaunch(exe: &str, window: bool) {
         let started = Command::new(exe)
             .args(relaunch_args(window))
@@ -282,7 +273,7 @@ mod imp {
     }
 
     pub fn run(args: &InstallUpdate, key: Option<[u8; 32]>) -> Result<(), InstallError> {
-        if !wait_for_exit(args.wait_pid, WAIT_OLD) {
+        if !crate::desktop::process::wait_for_exit(args.wait_pid, WAIT_OLD) {
             // O hub antigo ainda vive: reabrir criaria um segundo, instalar mataria o primeiro.
             let err = InstallError::OldStillRunning;
             log(&err.to_string());

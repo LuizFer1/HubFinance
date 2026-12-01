@@ -24,7 +24,7 @@ use crate::dashboard::view::{
     PAGE_STEP, ReservesView, TransactionsView, build_reserves, build_transactions,
 };
 use crate::desktop::{Desktop, DesktopEvent};
-use crate::hub::snapshot::{ActivityKind, DeviceView, Snapshot, Status, UpdateStatus};
+use crate::hub::snapshot::{DeviceView, Snapshot, Status, UpdateStatus};
 use crate::hub::{AssistantCommand, Command, HubHandle, UpdateCommand};
 use crate::store::erase::{Area, AreaSet};
 use crate::ui_model::analysis::{self, awaiting_cloud_consent};
@@ -1218,14 +1218,9 @@ fn begin_install(app: &mut App) -> Vec<Effect> {
 }
 
 impl App {
-    /// Guarda quando o ultimo sync aconteceu: a linha `Sync` mais recente da atividade mudou.
+    /// Guarda quando o ultimo sync aconteceu: o `last_sync_at` do nucleo mudou.
     fn note_sync(&mut self) {
-        let newest = self
-            .snapshot
-            .activity
-            .iter()
-            .find(|e| e.kind == ActivityKind::Sync)
-            .map(|e| e.at);
+        let newest = self.snapshot.last_sync_at;
         if newest != self.last_sync_entry {
             self.last_sync_entry = newest;
             if newest.is_some() {
@@ -4168,20 +4163,12 @@ pub(crate) mod tests {
         assert!(matches!(rx.try_recv(), Ok(Command::Shutdown)));
     }
 
-    fn sync_entry(at: std::time::SystemTime) -> crate::hub::snapshot::ActivityEntry {
-        crate::hub::snapshot::ActivityEntry {
-            at,
-            kind: ActivityKind::Sync,
-            text: "Sync".into(),
-        }
-    }
-
     #[test]
     fn sync_recente_segura_a_instalacao_ociosa_ate_o_silencio() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _fake, _rx) = with_tray(dir.path());
         let snap = Snapshot {
-            activity: vec![sync_entry(std::time::SystemTime::now())],
+            last_sync_at: Some(std::time::SystemTime::now()),
             ..ready_snapshot()
         };
         let _ = update(&mut app, Msg::Snapshot(Box::new(snap)));

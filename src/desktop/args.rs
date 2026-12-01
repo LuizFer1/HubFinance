@@ -34,6 +34,12 @@ const WAIT_PID_FLAG: &str = "--wait-pid";
 const RELAUNCH_FLAG: &str = "--relaunch";
 const WINDOW_FLAG: &str = "--window";
 
+// Fora do Windows o auxiliar nao existe (`install::run` devolve `Unsupported`), entao ninguem
+// le os campos; o parser continua compilando e testado nos tres sistemas.
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "so o auxiliar do Windows le os campos")
+)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstallUpdate {
     pub setup: String,

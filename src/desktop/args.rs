@@ -63,34 +63,38 @@ pub fn parse_install_update<I: IntoIterator<Item = String>>(
 ) -> Result<Option<InstallUpdate>, InstallArgsError> {
     let mut it = args.into_iter();
     let mut active = false;
+    // Erro guardado, nao devolvido na hora: `--wait-pid`/`--relaunch` soltos num boot normal
+    // nao podem cair no erro do modo auxiliar. So vale se `--install-update` apareceu.
+    let mut first_error = None;
     let (mut setup, mut pid, mut relaunch, mut window) = (None, None, None, false);
+    // Valor que parece outra bandeira e valor faltando (`--install-update --window`).
+    let value =
+        |it: &mut I::IntoIter, flag: &'static str, err: &mut Option<InstallArgsError>| match it
+            .next()
+        {
+            Some(v) if !v.starts_with("--") => Some(v),
+            _ => {
+                err.get_or_insert(InstallArgsError::MissingValue(flag));
+                None
+            }
+        };
     while let Some(arg) = it.next() {
         match arg.as_str() {
             INSTALL_UPDATE_FLAG => {
                 active = true;
-                setup = Some(
-                    it.next()
-                        .ok_or(InstallArgsError::MissingValue(INSTALL_UPDATE_FLAG))?,
-                );
+                setup = value(&mut it, INSTALL_UPDATE_FLAG, &mut first_error);
             }
-            WAIT_PID_FLAG => {
-                pid = Some(
-                    it.next()
-                        .ok_or(InstallArgsError::MissingValue(WAIT_PID_FLAG))?,
-                );
-            }
-            RELAUNCH_FLAG => {
-                relaunch = Some(
-                    it.next()
-                        .ok_or(InstallArgsError::MissingValue(RELAUNCH_FLAG))?,
-                );
-            }
+            WAIT_PID_FLAG => pid = value(&mut it, WAIT_PID_FLAG, &mut first_error),
+            RELAUNCH_FLAG => relaunch = value(&mut it, RELAUNCH_FLAG, &mut first_error),
             WINDOW_FLAG => window = true,
             _ => {}
         }
     }
     if !active {
         return Ok(None);
+    }
+    if let Some(e) = first_error {
+        return Err(e);
     }
     let pid = pid.ok_or(InstallArgsError::Missing(WAIT_PID_FLAG))?;
     let wait_pid = pid
@@ -221,6 +225,23 @@ mod tests {
     fn sem_install_update_e_boot_normal() {
         assert_eq!(install(&[]), Ok(None));
         assert_eq!(install(&["--background", "--wait-pid", "1"]), Ok(None));
+        assert_eq!(install(&["--relaunch"]), Ok(None));
+        assert_eq!(install(&["--wait-pid"]), Ok(None));
+    }
+
+    #[test]
+    fn valor_que_parece_bandeira_e_recusado() {
+        assert_eq!(
+            install(&[
+                "--install-update",
+                "--window",
+                "--wait-pid",
+                "1",
+                "--relaunch",
+                "h"
+            ]),
+            Err(InstallArgsError::MissingValue("--install-update"))
+        );
     }
 
     #[test]

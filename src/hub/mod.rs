@@ -296,34 +296,125 @@ mod tests {
         }
     }
 
+    fn count(calls: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> usize {
+        calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     #[test]
-    fn check_explicito_consulta_mesmo_desligado_e_dev_nunca_consulta_sozinho() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+    fn automatica_desligada_nunca_chama_fetch_e_so_o_check_explicito_consulta() {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let dir = tempfile::tempdir().unwrap();
-        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (mut handle, join) = start_with(
+            config(dir.path()),
+            Box::new(FakeSecretStore::default()),
+            fake_updater(dir.path(), false, calls.clone()),
+        );
+        wait_for(&mut handle.snapshot, Duration::from_secs(10), up);
+        // Nunca ligada, e depois desligada de forma explicita: a primeira consulta automatica
+        // (1 s nos testes) passaria bem dentro desta janela.
+        std::thread::sleep(Duration::from_millis(2500));
+        handle
+            .commands
+            .send(Command::Update(UpdateCommand::SetAuto(false)))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
+        assert_eq!(count(&calls), 0);
+        // O pedido explicito funciona mesmo desligada.
+        handle
+            .commands
+            .send(Command::Update(UpdateCommand::Check))
+            .unwrap();
+        wait_for(&mut handle.snapshot, Duration::from_secs(10), |s| {
+            s.update == snapshot::UpdateStatus::UpToDate
+        });
+        assert_eq!(count(&calls), 1);
+        // E depois dele a automatica continua desligada: nada de reagendamento.
+        std::thread::sleep(Duration::from_millis(2500));
+        assert_eq!(count(&calls), 1);
+        handle.commands.send(Command::Shutdown).unwrap();
+        join.join().unwrap();
+    }
+
+    #[test]
+    fn em_desenvolvimento_ligada_nunca_consulta_sozinha() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let dir = tempfile::tempdir().unwrap();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (mut handle, join) = start_with(
             config(dir.path()),
             Box::new(FakeSecretStore::default()),
             fake_updater(dir.path(), true, calls.clone()),
         );
         wait_for(&mut handle.snapshot, Duration::from_secs(10), up);
-        // Ligada, mas em desenvolvimento: nada agendado, nenhuma chamada.
         handle
             .commands
             .send(Command::Update(UpdateCommand::SetAuto(true)))
             .unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        // O pedido explicito funciona sempre.
+        std::thread::sleep(Duration::from_millis(2500));
+        assert_eq!(count(&calls), 0);
         handle
             .commands
             .send(Command::Update(UpdateCommand::Check))
             .unwrap();
-        let snap = wait_for(&mut handle.snapshot, Duration::from_secs(10), |s| {
+        wait_for(&mut handle.snapshot, Duration::from_secs(10), |s| {
             s.update == snapshot::UpdateStatus::UpToDate
         });
-        assert_eq!(snap.update, snapshot::UpdateStatus::UpToDate);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(count(&calls), 1);
+        handle.commands.send(Command::Shutdown).unwrap();
+        join.join().unwrap();
+    }
+
+    #[test]
+    fn automatica_ligada_fora_de_dev_consulta_sozinha() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let dir = tempfile::tempdir().unwrap();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (mut handle, join) = start_with(
+            config(dir.path()),
+            Box::new(FakeSecretStore::default()),
+            fake_updater(dir.path(), false, calls.clone()),
+        );
+        wait_for(&mut handle.snapshot, Duration::from_secs(10), up);
+        handle
+            .commands
+            .send(Command::Update(UpdateCommand::SetAuto(true)))
+            .unwrap();
+        wait_for(&mut handle.snapshot, Duration::from_secs(15), |s| {
+            s.update == snapshot::UpdateStatus::UpToDate
+        });
+        assert_eq!(count(&calls), 1);
+        handle.commands.send(Command::Shutdown).unwrap();
+        join.join().unwrap();
+    }
+
+    #[test]
+    fn setauto_durante_boot_falho_sobrevive_ao_restart() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = config(dir.path());
+        // Um diretorio no lugar do arquivo do banco faz o `Store::open` falhar.
+        std::fs::create_dir_all(cfg.db_path()).unwrap();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (mut handle, join) = start_with(
+            cfg.clone(),
+            Box::new(FakeSecretStore::default()),
+            fake_updater(dir.path(), false, calls.clone()),
+        );
+        wait_for(&mut handle.snapshot, Duration::from_secs(10), |s| {
+            matches!(s.status, Status::Failed(_))
+        });
+        handle
+            .commands
+            .send(Command::Update(UpdateCommand::SetAuto(true)))
+            .unwrap();
+        std::fs::remove_dir_all(cfg.db_path()).unwrap();
+        handle.commands.send(Command::Restart).unwrap();
+        wait_for(&mut handle.snapshot, Duration::from_secs(10), up);
+        wait_for(&mut handle.snapshot, Duration::from_secs(15), |s| {
+            s.update == snapshot::UpdateStatus::UpToDate
+        });
+        assert_eq!(count(&calls), 1);
         handle.commands.send(Command::Shutdown).unwrap();
         join.join().unwrap();
     }

@@ -30,8 +30,38 @@ use crate::tls::server_cert::{ServerCert, needs_reissue};
 use crate::tls::{self, lan};
 use crate::update::client::{Ready, Updater, auto_check_allowed};
 
+/// Quando a proxima consulta automatica roda depois de `SetAuto`/boot. Pura para ser testavel
+/// sem relogio: desligada ou em desenvolvimento nunca agenda; ja agendada, mantem.
+fn schedule_after_set(
+    auto: bool,
+    dev: bool,
+    current: Option<tokio::time::Instant>,
+    started: tokio::time::Instant,
+) -> Option<tokio::time::Instant> {
+    if !auto_check_allowed(auto, dev) {
+        None
+    } else {
+        // 60 s depois do boot; se o boot ja passou disso, na hora.
+        current.or(Some(started + FIRST_UPDATE_CHECK))
+    }
+}
+
+/// Reagendamento depois de uma consulta terminar: 6 h, so enquanto a automatica puder rodar.
+fn schedule_after_done(
+    auto: bool,
+    dev: bool,
+    now: tokio::time::Instant,
+) -> Option<tokio::time::Instant> {
+    auto_check_allowed(auto, dev).then(|| now + UPDATE_EVERY)
+}
+
 /// Primeira consulta automatica depois do boot, e o intervalo entre as seguintes.
-const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(60);
+// Nos testes encurtada para 1 s: os testes de ponta a ponta observam a consulta de verdade.
+const FIRST_UPDATE_CHECK: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(60)
+};
 const UPDATE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// Do `spawn_blocking` da consulta de volta ao laco.
@@ -140,8 +170,11 @@ pub(super) async fn run(
     // O `SecretStore` so e consumido no fim do boot bem-sucedido: um `Restart` depois de `Failed`
     // precisa dele de novo.
     let mut secrets = Some(secrets);
+    // A escolha vive aqui, fora do `Hub`: o `SetAuto` do `main` chega uma vez so, e se o boot
+    // falha o `Restart` cria um `Hub` novo que, sem isso, nasceria desligado pelo resto da sessao.
+    let mut auto_update = false;
     loop {
-        match boot(&config, &mut secrets, &updater, &mut snap).await {
+        match boot(&config, &mut secrets, &updater, &mut snap, auto_update).await {
             Ok(hub) => {
                 hub.serve(&mut commands, &snapshot).await;
                 return;
@@ -157,6 +190,7 @@ pub(super) async fn run(
                     match commands.recv().await {
                         Some(Command::Restart | Command::StartServer) => break true,
                         None | Some(Command::Shutdown) => break false,
+                        Some(Command::Update(UpdateCommand::SetAuto(auto))) => auto_update = auto,
                         Some(_) => {}
                     }
                 };
@@ -177,6 +211,7 @@ async fn boot(
     secrets: &mut Option<Box<dyn SecretStore>>,
     updater: &Arc<Updater>,
     snap: &mut Snapshot,
+    auto_update: bool,
 ) -> Result<Hub, String> {
     let store = Store::open(&config.db_path()).map_err(|e| {
         format!(
@@ -214,6 +249,7 @@ async fn boot(
     snap.status = network_status(&snap.addresses);
     let (assistant_tx, assistant_rx) = mpsc::unbounded_channel();
     let (update_tx, update_rx) = mpsc::unbounded_channel();
+    let started = tokio::time::Instant::now();
     let mut hub = Hub {
         store,
         tokens,
@@ -242,9 +278,9 @@ async fn boot(
         updater: updater.clone(),
         update_tx,
         update_rx,
-        started: tokio::time::Instant::now(),
-        auto_update: false,
-        update_due: None,
+        started,
+        auto_update,
+        update_due: schedule_after_set(auto_update, updater.dev, None, started),
         update_ready: None,
     };
     hub.snap.assistant = hub.assistant.view().clone();
@@ -553,12 +589,8 @@ impl Hub {
             UpdateCommand::Check => self.start_update_check(),
             UpdateCommand::SetAuto(auto) => {
                 self.auto_update = auto;
-                if !auto_check_allowed(auto, self.updater.dev) {
-                    self.update_due = None;
-                } else if self.update_due.is_none() {
-                    // 60 s depois do boot; se o boot ja passou disso, na hora.
-                    self.update_due = Some(self.started + FIRST_UPDATE_CHECK);
-                }
+                self.update_due =
+                    schedule_after_set(auto, self.updater.dev, self.update_due, self.started);
             }
             // A instalacao entra na Tarefa 36b.
             UpdateCommand::Apply => {}
@@ -603,8 +635,11 @@ impl Hub {
                 self.snap.update = status;
                 self.update_ready = ready;
                 // Reagenda a automatica a cada 6 h, so enquanto ela puder rodar.
-                self.update_due = auto_check_allowed(self.auto_update, self.updater.dev)
-                    .then(|| tokio::time::Instant::now() + UPDATE_EVERY);
+                self.update_due = schedule_after_done(
+                    self.auto_update,
+                    self.updater.dev,
+                    tokio::time::Instant::now(),
+                );
             }
         }
     }
@@ -991,6 +1026,32 @@ impl Hub {
 mod tests {
     use super::*;
     use crate::assistant::provider::{CancelFlag, ChatRequest, Provider};
+
+    #[test]
+    fn agendamento_da_automatica_e_pura_e_respeita_desligado_e_dev() {
+        let t0 = tokio::time::Instant::now();
+        let later = t0 + Duration::from_secs(500);
+        // Desligada ou em dev: nunca agenda, mesmo com algo agendado antes.
+        assert_eq!(schedule_after_set(false, false, Some(later), t0), None);
+        assert_eq!(schedule_after_set(true, true, None, t0), None);
+        assert_eq!(schedule_after_set(false, true, Some(later), t0), None);
+        // Ligada: 60 s depois do boot; se ja havia agendamento, mantem.
+        assert_eq!(
+            schedule_after_set(true, false, None, t0),
+            Some(t0 + Duration::from_secs(if cfg!(test) { 1 } else { 60 }))
+        );
+        assert_eq!(
+            schedule_after_set(true, false, Some(later), t0),
+            Some(later)
+        );
+        // Depois do Done: 6 h so se puder rodar.
+        assert_eq!(
+            schedule_after_done(true, false, t0),
+            Some(t0 + UPDATE_EVERY)
+        );
+        assert_eq!(schedule_after_done(false, false, t0), None);
+        assert_eq!(schedule_after_done(true, true, t0), None);
+    }
 
     #[test]
     fn relogio_do_historico_tem_milissegundos_em_utc() {

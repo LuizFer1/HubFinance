@@ -4,6 +4,7 @@
 
 use crate::assistant::envelope::Counts;
 use crate::assistant::settings::{ProviderChoice, Settings};
+use crate::dashboard::contract::Book;
 use crate::dashboard::periods::month_label;
 use crate::ui_model::shell::plural;
 
@@ -12,14 +13,20 @@ pub const TITLE: &str = "O que o assistente vê";
 pub const WENT_ALONG_TITLE: &str = "Vai junto";
 pub const NEVER_TITLE: &str = "Nunca vai";
 
-/// O que nunca sai, no tom do artboard. Fixo: e a regra do envelope (`assistant::envelope`),
-/// que o teste de sentinela de la garante.
-pub const NEVER_GOES: [&str; 4] = [
-    "Lançamentos um a um e suas descrições",
-    "Aparelhos, endereço e certificado do hub",
-    "Nomes de pessoas e fotos",
-    "Dados da outra conta (Negócio na visão Pessoal)",
-];
+/// O que nunca sai, no tom do artboard. Fixo (regra do envelope em `assistant::envelope`, que o
+/// teste de sentinela garante), salvo o ultimo item: a "outra conta" depende da visao aberta.
+pub fn never_goes(book: Book) -> [&'static str; 4] {
+    let other = match book {
+        Book::Personal => "Dados da outra conta (Negócio na visão Pessoal)",
+        Book::Business => "Dados da outra conta (Pessoal na visão Negócio)",
+    };
+    [
+        "Lançamentos um a um e suas descrições",
+        "Aparelhos, endereço e certificado do hub",
+        "Nomes de pessoas e fotos",
+        other,
+    ]
+}
 
 /// Subtitulo conforme para onde o texto iria. Nuvem escolhida com o interruptor desligado conta
 /// como nuvem: e o que sairia se a pessoa ligasse, e o dialogo so olha.
@@ -103,5 +110,20 @@ mod tests {
         );
         assert_eq!(count_label("Metas", 1), "Metas, 1 item");
         assert_eq!(count_label("Metas", 4), "Metas, 4 itens");
+    }
+}
+
+#[cfg(test)]
+mod never_goes_tests {
+    use super::*;
+
+    #[test]
+    fn outra_conta_segue_a_visao() {
+        assert!(never_goes(Book::Personal)[3].contains("Negócio na visão Pessoal"));
+        assert!(never_goes(Book::Business)[3].contains("Pessoal na visão Negócio"));
+        assert_eq!(
+            never_goes(Book::Personal)[..3],
+            never_goes(Book::Business)[..3]
+        );
     }
 }

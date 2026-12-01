@@ -795,7 +795,7 @@ pub fn envelope_dialog(
         .flex()
         .flex_col()
         .child(column_title(t, env_text::NEVER_TITLE));
-    for (i, text) in env_text::NEVER_GOES.into_iter().enumerate() {
+    for (i, text) in env_text::never_goes(app.book).into_iter().enumerate() {
         never = never.child(list_row(
             t,
             format!("envelope-nunca-{i}"),

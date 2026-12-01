@@ -4479,6 +4479,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn gerar_de_novo_nao_passa_pela_previa_mesmo_com_interruptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = Settings {
+            provider: ProviderChoice::Cloud,
+            ..Settings::default()
+        };
+        st.cloud.enabled = true;
+        st.cloud.preview_every_message = true;
+        let (mut app, mut rx) = assistant_app(dir.path(), st);
+        let mut snap = app.snapshot.clone();
+        snap.assistant.open = Some(OpenConversation {
+            id: "C1".into(),
+            book: app.book,
+            envelope: "e".into(),
+            messages: vec![msg(MessageRole::User, "oi")],
+            needs_cloud_consent: false,
+        });
+        let _ = update(&mut app, Msg::Snapshot(Box::new(snap)));
+        let _ = update(&mut app, Msg::ChatRetry);
+        assert!(app.preview_next.is_none());
+        assert_eq!(
+            drain(&mut rx),
+            vec![Command::Assistant(AssistantCommand::Resend)]
+        );
+    }
+
+    #[test]
     fn segunda_mensagem_na_nuvem_com_interruptor_abre_a_previa_quando_voltar() {
         let dir = tempfile::tempdir().unwrap();
         let mut st = Settings {

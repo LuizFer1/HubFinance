@@ -10,7 +10,7 @@
 use gpui::{Hsla, Pixels, Styled as _, Svg, svg};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // usado na Tarefa 21 a 31 (cada tela usa as suas variantes; a 39a remove as que sobrarem)
+#[allow(dead_code)] // variantes ainda sem tela (Gift, Heart, Plane...); a Tarefa 39a remove as que sobrarem
 pub enum Icon {
     /// Traco 2 px; 2 uso(s) no design, p.ex. Sistema, SistemaClaro.
     AlertCircle,

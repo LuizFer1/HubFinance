@@ -4,6 +4,10 @@
 //! `assets/update.pub`. Recusa sobrescrever qualquer um dos dois: trocar a publica depois faz
 //! todo hub instalado recusar atualizacoes.
 
+#[allow(dead_code)] // cada exemplo usa so parte do arquivo
+#[path = "../src/update/release.rs"]
+mod release;
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};

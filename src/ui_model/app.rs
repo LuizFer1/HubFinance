@@ -1427,8 +1427,18 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
         Msg::Desktop(DesktopEvent::StartServer) => step(app, Msg::StartHub),
         // O sistema e a fonte da verdade (a pessoa pode ter mudado o registro por fora).
         Msg::Desktop(DesktopEvent::ToggleAutostart) => {
-            let now = app.desktop.autostart().or(app.autostart).unwrap_or(false);
-            step(app, Msg::SetAutostart(!now))
+            let system = app.desktop.autostart();
+            if system.is_some() {
+                app.autostart = system;
+            }
+            let now = system.or(app.autostart).unwrap_or(false);
+            let effects = step(app, Msg::SetAutostart(!now));
+            // O muda inverte a marca do item a cada clique, aconteca o que acontecer: se o
+            // registro recusou ou ja estava assim, o modelo nao muda e o cache esconderia a
+            // divergencia. Invalidar forca reenviar o menu com o valor real do sistema.
+            app.tray_menu.clear();
+            app.sync_tray();
+            effects
         }
         Msg::Desktop(DesktopEvent::OpenWindow) => open_or_focus(app),
         Msg::Desktop(DesktopEvent::ConnectPhone) => {
@@ -6430,6 +6440,28 @@ pub(crate) mod tests {
         assert_eq!(fake.autostart.get(), Some(true));
         let _ = update(&mut app, Msg::Desktop(DesktopEvent::ToggleAutostart));
         assert_eq!(fake.autostart.get(), Some(false));
+    }
+
+    #[test]
+    fn alternar_autostart_recusado_reenvia_o_menu_com_a_marca_do_sistema() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, fake, _rx) = with_tray(dir.path());
+        fake.autostart.set(Some(false));
+        fake.fail_autostart.set(true);
+        let before = fake.menus.borrow().len();
+        let _ = update(&mut app, Msg::Desktop(DesktopEvent::ToggleAutostart));
+        let menus = fake.menus.borrow();
+        assert_eq!(menus.len(), before + 1, "menu reenviado apesar da falha");
+        let last = menus.last().unwrap();
+        let checked = last.iter().find_map(|e| match e {
+            crate::desktop::tray::MenuEntry::Item {
+                id: crate::desktop::tray::MENU_AUTOSTART,
+                checked,
+                ..
+            } => Some(*checked),
+            _ => None,
+        });
+        assert_eq!(checked, Some(Some(false)));
     }
 
     #[test]

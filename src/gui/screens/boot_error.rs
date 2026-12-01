@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use crate::gui::components::button::{Button, Size, Variant};
+use crate::gui::components::text_field::MONO;
 use crate::gui::fonts;
 use crate::gui::icons::{Icon, icon};
 use crate::gui::root::{HubState, dispatch_later, key_press};
@@ -91,6 +92,7 @@ pub fn render(
                 .child(
                     div()
                         .mt(px(2.0))
+                        .font_family(MONO)
                         .text_size(px(12.0))
                         .overflow_hidden()
                         .whitespace_nowrap()

@@ -71,7 +71,10 @@ pub fn menu_entries(status: &Status, autostart: Option<bool>) -> Vec<MenuEntry> 
             entries.push(MenuEntry::Separator);
             entries.push(item(MENU_START, "Ligar hub"));
             entries.push(item(MENU_OPEN, "Abrir HubFinance"));
-            entries.extend(autostart_item);
+            if let Some(a) = autostart_item {
+                entries.push(MenuEntry::Separator);
+                entries.push(a);
+            }
             entries.push(MenuEntry::Separator);
             entries.push(item(MENU_QUIT, "Sair"));
         }
@@ -86,7 +89,10 @@ pub fn menu_entries(status: &Status, autostart: Option<bool>) -> Vec<MenuEntry> 
             entries.push(MenuEntry::Separator);
             entries.push(item(MENU_OPEN, "Abrir HubFinance"));
             entries.push(item(MENU_STOP, "Desligar hub\tfica na bandeja"));
-            entries.extend(autostart_item);
+            if let Some(a) = autostart_item {
+                entries.push(MenuEntry::Separator);
+                entries.push(a);
+            }
             entries.push(MenuEntry::Separator);
             entries.push(item(MENU_QUIT, "Sair\tdesliga o hub"));
         }
@@ -600,6 +606,7 @@ mod tests {
                 "---",
                 "Abrir HubFinance",
                 "Desligar hub\tfica na bandeja",
+                "---",
                 "Iniciar com o Windows",
                 "---",
                 "Sair\tdesliga o hub",

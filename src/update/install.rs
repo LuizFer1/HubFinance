@@ -196,9 +196,23 @@ fn write_mark(mark: &FailMark) {
     write_mark_at(&mark_path(), mark);
 }
 
-#[cfg(windows)]
-fn clear_mark() {
-    let _ = std::fs::remove_file(mark_path());
+/// O que fica na marca depois do resultado do `setup /S`. Falha: grava versao + motivo (troca a
+/// marca provisoria de `install`). Sucesso: nao mexe, de proposito. A marca provisoria diz "o
+/// instalador terminou sem atualizar o hub"; quem a apaga e `read_mark_at`, so quando o hub
+/// reaberto ja alcancou a versao marcada. Apagar aqui reabriria o laco de reinstalar a cada
+/// minuto quando um setup sai 0 sem trocar o executavel (ex.: instalou em outra pasta).
+#[cfg(any(windows, test))]
+fn mark_after_result(
+    version: Option<Version>,
+    result: &Result<(), InstallError>,
+) -> Option<FailMark> {
+    match (result, version) {
+        (Err(err), Some(version)) => Some(FailMark {
+            version,
+            reason: err.to_string(),
+        }),
+        _ => None,
+    }
 }
 
 /// O estado que a janela mostra: a versao pronta que ja falhou ao instalar vira `Failed(motivo)`.
@@ -280,17 +294,12 @@ mod imp {
             return Err(err);
         }
         let result = install(args, key);
-        match &result {
-            Err(err) => {
-                log(&err.to_string());
-                if let Ok(version) = version_from_setup(Path::new(&args.setup)) {
-                    write_mark(&FailMark {
-                        version,
-                        reason: err.to_string(),
-                    });
-                }
-            }
-            Ok(()) => clear_mark(),
+        if let Err(err) = &result {
+            log(&err.to_string());
+        }
+        let version = version_from_setup(Path::new(&args.setup)).ok();
+        if let Some(mark) = mark_after_result(version, &result) {
+            write_mark(&mark);
         }
         relaunch(&args.relaunch, args.window);
         result
@@ -311,7 +320,7 @@ mod imp {
         check_signature(setup, &installer, &signature, &key)?;
         // Marca ANTES de rodar: um setup /S que sai 0 sem trocar o executavel deixaria o hub
         // `Ready` e o laco de instalar para sempre. `read_mark_at` descarta a marca quando a
-        // versao em execucao ja alcancou a marcada; no fim bom `clear_mark` a apaga.
+        // versao em execucao ja alcancou a marcada; no fim bom ela fica, e quem a descarta e `read_mark_at`.
         if let Ok(version) = version_from_setup(setup) {
             write_mark(&FailMark {
                 version,
@@ -455,6 +464,34 @@ mod tests {
         assert!(!path.exists());
         std::fs::write(&path, "lixo").unwrap();
         assert_eq!(read_mark_at(&path, current), None);
+    }
+
+    #[test]
+    fn sucesso_do_setup_deixa_a_marca_para_o_hub_reaberto_decidir() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("failed");
+        let provisional = FailMark {
+            version: version(),
+            reason: "o instalador terminou sem atualizar o hub".into(),
+        };
+        write_mark_at(&path, &provisional);
+        // Setup saiu 0: nada a gravar nem apagar.
+        assert_eq!(mark_after_result(Some(version()), &Ok(())), None);
+        // Hub antigo reaberto (ainda 1.5.0): a marca segue valendo e bloqueia o laco.
+        let old = Version::parse("1.5.0").unwrap();
+        assert_eq!(read_mark_at(&path, old), Some(provisional));
+        // Hub novo (1.6.0): a marca e descartada.
+        assert_eq!(read_mark_at(&path, version()), None);
+    }
+
+    #[test]
+    fn falha_do_setup_grava_versao_e_motivo() {
+        let err = Err(InstallError::SetupFailed("código 1".into()));
+        let mark = mark_after_result(Some(version()), &err).unwrap();
+        assert_eq!(mark.version, version());
+        assert_eq!(mark.reason, "o instalador terminou com erro (código 1)");
+        // Sem versao legivel no nome nao ha o que marcar.
+        assert_eq!(mark_after_result(None, &err), None);
     }
 
     #[test]

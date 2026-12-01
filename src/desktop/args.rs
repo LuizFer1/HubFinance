@@ -26,6 +26,84 @@ impl Launch {
     }
 }
 
+/// Modo auxiliar da atualizacao: o hub copiado em `%TEMP%` espera o antigo acabar, confere a
+/// assinatura e roda o instalador. Existe porque o instalador nao pode sobrescrever o
+/// executavel que esta rodando.
+const INSTALL_UPDATE_FLAG: &str = "--install-update";
+const WAIT_PID_FLAG: &str = "--wait-pid";
+const RELAUNCH_FLAG: &str = "--relaunch";
+const WINDOW_FLAG: &str = "--window";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // usado na Tarefa 36b
+pub struct InstallUpdate {
+    pub setup: String,
+    pub wait_pid: u32,
+    pub relaunch: String,
+    /// A janela estava aberta: o hub volta com ela. Sem isso volta so na bandeja.
+    pub window: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[allow(dead_code)] // usado na Tarefa 36b
+pub enum InstallArgsError {
+    #[error("falta o valor de {0}")]
+    MissingValue(&'static str),
+    #[error("falta {0}")]
+    Missing(&'static str),
+    #[error("pid invalido: {0}")]
+    BadPid(String),
+}
+
+/// `Ok(None)` = nao e o modo auxiliar (boot normal). Um `--install-update` incompleto e erro,
+/// nunca boot normal: subir o hub inteiro de dentro de `%TEMP%` duplicaria a instancia.
+#[allow(dead_code)] // usado na Tarefa 36b
+pub fn parse_install_update<I: IntoIterator<Item = String>>(
+    args: I,
+) -> Result<Option<InstallUpdate>, InstallArgsError> {
+    let mut it = args.into_iter();
+    let mut active = false;
+    let (mut setup, mut pid, mut relaunch, mut window) = (None, None, None, false);
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            INSTALL_UPDATE_FLAG => {
+                active = true;
+                setup = Some(
+                    it.next()
+                        .ok_or(InstallArgsError::MissingValue(INSTALL_UPDATE_FLAG))?,
+                );
+            }
+            WAIT_PID_FLAG => {
+                pid = Some(
+                    it.next()
+                        .ok_or(InstallArgsError::MissingValue(WAIT_PID_FLAG))?,
+                );
+            }
+            RELAUNCH_FLAG => {
+                relaunch = Some(
+                    it.next()
+                        .ok_or(InstallArgsError::MissingValue(RELAUNCH_FLAG))?,
+                );
+            }
+            WINDOW_FLAG => window = true,
+            _ => {}
+        }
+    }
+    if !active {
+        return Ok(None);
+    }
+    let pid = pid.ok_or(InstallArgsError::Missing(WAIT_PID_FLAG))?;
+    let wait_pid = pid
+        .parse::<u32>()
+        .map_err(|_| InstallArgsError::BadPid(pid))?;
+    Ok(Some(InstallUpdate {
+        setup: setup.ok_or(InstallArgsError::Missing(INSTALL_UPDATE_FLAG))?,
+        wait_pid,
+        relaunch: relaunch.ok_or(InstallArgsError::Missing(RELAUNCH_FLAG))?,
+        window,
+    }))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootMode {
     /// `--autostart` com a opcao desligada: sai antes de log, mutex, banco ou janela. E o que
@@ -99,6 +177,92 @@ mod tests {
         // Sem bandeja nao ha como voltar: a janela abre.
         assert!(opens_window(boot_mode(bg, None), false));
         assert!(!opens_window(boot_mode(bg, None), true));
+    }
+
+    fn install(list: &[&str]) -> Result<Option<InstallUpdate>, InstallArgsError> {
+        parse_install_update(list.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn install_update_forma_valida() {
+        let ok = install(&[
+            "--install-update",
+            "s.exe",
+            "--wait-pid",
+            "42",
+            "--relaunch",
+            "h.exe",
+        ]);
+        assert_eq!(
+            ok,
+            Ok(Some(InstallUpdate {
+                setup: "s.exe".into(),
+                wait_pid: 42,
+                relaunch: "h.exe".into(),
+                window: false,
+            }))
+        );
+        let with_window = install(&[
+            "--window",
+            "--relaunch",
+            "h",
+            "--wait-pid",
+            "1",
+            "--install-update",
+            "s",
+        ]);
+        assert!(matches!(
+            with_window,
+            Ok(Some(InstallUpdate { window: true, .. }))
+        ));
+    }
+
+    #[test]
+    fn sem_install_update_e_boot_normal() {
+        assert_eq!(install(&[]), Ok(None));
+        assert_eq!(install(&["--background", "--wait-pid", "1"]), Ok(None));
+    }
+
+    #[test]
+    fn install_update_invalido() {
+        assert_eq!(
+            install(&["--install-update"]),
+            Err(InstallArgsError::MissingValue("--install-update"))
+        );
+        assert_eq!(
+            install(&["--install-update", "s", "--relaunch", "h"]),
+            Err(InstallArgsError::Missing("--wait-pid"))
+        );
+        assert_eq!(
+            install(&[
+                "--install-update",
+                "s",
+                "--wait-pid",
+                "abc",
+                "--relaunch",
+                "h"
+            ]),
+            Err(InstallArgsError::BadPid("abc".into()))
+        );
+        assert_eq!(
+            install(&[
+                "--install-update",
+                "s",
+                "--wait-pid",
+                "-1",
+                "--relaunch",
+                "h"
+            ]),
+            Err(InstallArgsError::BadPid("-1".into()))
+        );
+        assert_eq!(
+            install(&["--install-update", "s", "--wait-pid", "1"]),
+            Err(InstallArgsError::Missing("--relaunch"))
+        );
+        assert_eq!(
+            install(&["--wait-pid", "1", "--relaunch", "h", "--install-update"]),
+            Err(InstallArgsError::MissingValue("--install-update"))
+        );
     }
 
     #[test]

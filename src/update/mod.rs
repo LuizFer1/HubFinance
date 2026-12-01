@@ -2,6 +2,7 @@
 //! (`release`) e a consulta com download verificado (`client`).
 
 pub mod client;
+pub mod install;
 pub mod release;
 
 /// Chave publica que assina as atualizacoes. Sem ela o hub so avisa da versao nova e nunca baixa

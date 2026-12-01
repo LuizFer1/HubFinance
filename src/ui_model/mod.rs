@@ -22,4 +22,5 @@ pub mod settings;
 pub mod shell;
 pub mod time;
 pub mod transactions;
+pub mod update_idle;
 pub mod window;

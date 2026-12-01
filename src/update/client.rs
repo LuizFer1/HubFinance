@@ -129,6 +129,9 @@ pub type BoxFetch = Box<dyn Fn(&str, u64) -> io::Result<Vec<u8>> + Send + Sync>;
 pub struct Updater {
     pub checker: Checker<BoxFetch>,
     pub dev: bool,
+    /// Instalacao anterior que falhou (marca do auxiliar): a versao marcada nao se instala
+    /// sozinha de novo.
+    pub fail_mark: Option<super::install::FailMark>,
 }
 
 impl Updater {
@@ -146,6 +149,7 @@ impl Updater {
                 fetch: Box::new(http_get),
             },
             dev,
+            fail_mark: super::install::read_mark(Version::current()),
         }
     }
 }

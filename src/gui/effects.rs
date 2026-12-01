@@ -87,12 +87,16 @@ pub fn run(effect: Effect, state: &Entity<HubState>, cx: &mut App) {
             .read(cx)
             .scroll
             .set_offset(gpui::point(px(0.0), px(0.0))),
-        Effect::InstallUpdate { setup, window_open } => {
-            // Falhar aqui deixa so o hub fechado (o nucleo ja parou): a versao nova fica
-            // baixada e a proxima abertura tenta de novo.
-            if let Err(err) = crate::update::install::handover(&setup, window_open) {
-                tracing::error!("nao foi possivel passar a atualizacao ao auxiliar: {err}");
-            }
+        Effect::PrepareInstall { setup, window_open } => {
+            // Falha aqui cancela o desligamento: o hub segue de pe e mostra o motivo.
+            let msg = match crate::update::install::handover(&setup, window_open) {
+                Ok(()) => Msg::InstallPrepared,
+                Err(err) => {
+                    tracing::error!("nao foi possivel passar a atualizacao ao auxiliar: {err}");
+                    Msg::InstallFailed(err.to_string())
+                }
+            };
+            dispatch_later(state, msg, cx);
         }
         Effect::Exit => cx.quit(),
     }

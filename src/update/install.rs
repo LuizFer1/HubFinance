@@ -14,12 +14,12 @@ use std::time::Duration;
 
 use super::release::{Version, parse_signature, verify};
 use crate::desktop::args::InstallUpdate;
+use crate::hub::snapshot::UpdateStatus;
 
 /// Quanto o auxiliar espera o hub antigo acabar. Passou disso, nada e instalado: `setup /S`
 /// mataria um processo ainda gravando.
 #[cfg(windows)]
 const WAIT_OLD: Duration = Duration::from_secs(60);
-#[cfg(windows)]
 const HELPER_DIR: &str = "HubFinance-update";
 #[cfg(windows)]
 const HELPER_EXE: &str = "hubfinance-updater.exe";
@@ -125,6 +125,88 @@ fn relaunch_args(window: bool) -> Vec<&'static str> {
     if window { vec![] } else { vec!["--background"] }
 }
 
+/// Marca que o auxiliar deixa quando a instalacao falha depois da espera: versao + motivo. O
+/// auxiliar roda antes de config e log e reabre o hub antigo, que de outro modo reaproveitaria o
+/// download conferido, ficaria `Ready` e, ocioso, tentaria de novo para sempre (um `setup /S`
+/// que sempre falha reiniciaria o hub a cada minuto e deixaria os celulares sem hub).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailMark {
+    pub version: Version,
+    pub reason: String,
+}
+
+impl FailMark {
+    fn encode(&self) -> String {
+        format!("{}\n{}", self.version, self.reason)
+    }
+
+    fn decode(text: &str) -> Option<FailMark> {
+        let (version, reason) = text.split_once('\n')?;
+        Some(FailMark {
+            version: Version::parse(version.trim())?,
+            reason: reason.trim().to_owned(),
+        })
+    }
+}
+
+fn mark_path() -> PathBuf {
+    std::env::temp_dir().join(HELPER_DIR).join("failed")
+}
+
+#[cfg(any(windows, test))]
+fn write_mark_at(path: &Path, mark: &FailMark) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, mark.encode());
+}
+
+/// Marca lida do disco. De uma versao que este hub ja alcancou (instalou depois, ou o
+/// executavel foi trocado a mao) ela e lixo: apaga e devolve `None`.
+fn read_mark_at(path: &Path, current: Version) -> Option<FailMark> {
+    let mark = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| FailMark::decode(&text));
+    match mark {
+        Some(mark) if mark.version > current => Some(mark),
+        _ => {
+            let _ = std::fs::remove_file(path);
+            None
+        }
+    }
+}
+
+pub fn read_mark(current: Version) -> Option<FailMark> {
+    read_mark_at(&mark_path(), current)
+}
+
+#[cfg(windows)]
+fn write_mark(mark: &FailMark) {
+    write_mark_at(&mark_path(), mark);
+}
+
+#[cfg(windows)]
+fn clear_mark() {
+    let _ = std::fs::remove_file(mark_path());
+}
+
+/// O estado que a janela mostra: a versao pronta que ja falhou ao instalar vira `Failed(motivo)`.
+/// O instalador continua guardado (o botao "Reiniciar e atualizar" tenta de novo), mas, como o
+/// estado deixa de ser `Ready`, a instalacao ociosa nao dispara sozinha.
+pub fn apply_mark(status: UpdateStatus, mark: Option<&FailMark>) -> UpdateStatus {
+    match (&status, mark) {
+        (UpdateStatus::Ready(version), Some(mark))
+            if Version::parse(version) == Some(mark.version) =>
+        {
+            UpdateStatus::Failed(format!(
+                "A instalação da versão {version} falhou: {}",
+                mark.reason
+            ))
+        }
+        _ => status,
+    }
+}
+
 /// Passa o bastao ao auxiliar: copia o proprio executavel para `%TEMP%` e o inicia. Quem chama
 /// sai logo depois (o auxiliar espera este pid acabar).
 pub fn handover(setup: &Path, window_open: bool) -> Result<(), InstallError> {
@@ -209,8 +291,17 @@ mod imp {
             return Err(err);
         }
         let result = install(args, key);
-        if let Err(err) = &result {
-            log(&err.to_string());
+        match &result {
+            Err(err) => {
+                log(&err.to_string());
+                if let Ok(version) = version_from_setup(Path::new(&args.setup)) {
+                    write_mark(&FailMark {
+                        version,
+                        reason: err.to_string(),
+                    });
+                }
+            }
+            Ok(()) => clear_mark(),
         }
         relaunch(&args.relaunch, args.window);
         result
@@ -344,5 +435,44 @@ mod tests {
     fn hub_volta_na_bandeja_ou_com_a_janela_que_tinha() {
         assert_eq!(relaunch_args(false), ["--background"]);
         assert!(relaunch_args(true).is_empty());
+    }
+
+    #[test]
+    fn marca_de_falha_vai_e_volta_do_disco() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub").join("failed");
+        let mark = FailMark {
+            version: version(),
+            reason: "o instalador terminou com erro (exit code: 1)".into(),
+        };
+        write_mark_at(&path, &mark);
+        let current = Version::parse("1.5.0").unwrap();
+        assert_eq!(read_mark_at(&path, current), Some(mark));
+        // Marca de uma versao que o hub ja tem (ou lixo) some e nao bloqueia nada.
+        assert_eq!(read_mark_at(&path, version()), None);
+        assert!(!path.exists());
+        std::fs::write(&path, "lixo").unwrap();
+        assert_eq!(read_mark_at(&path, current), None);
+    }
+
+    #[test]
+    fn versao_que_ja_falhou_nao_fica_pronta_para_instalar_sozinha() {
+        let mark = FailMark {
+            version: version(),
+            reason: "falhou".into(),
+        };
+        let ready = UpdateStatus::Ready("1.6.0".into());
+        assert!(matches!(
+            apply_mark(ready.clone(), Some(&mark)),
+            UpdateStatus::Failed(m) if m.contains("1.6.0") && m.contains("falhou")
+        ));
+        // Sem marca, ou versao mais nova que a marcada: segue pronta (a nova ainda nao falhou).
+        assert_eq!(apply_mark(ready.clone(), None), ready);
+        let newer = UpdateStatus::Ready("1.7.0".into());
+        assert_eq!(apply_mark(newer.clone(), Some(&mark)), newer);
+        assert_eq!(
+            apply_mark(UpdateStatus::UpToDate, Some(&mark)),
+            UpdateStatus::UpToDate
+        );
     }
 }

@@ -32,9 +32,10 @@ pub enum Effect {
     FocusNext,
     FocusPrevious,
     ScrollToTop,
-    /// Entrega o instalador ao auxiliar (copia do hub em `%TEMP%`). Sempre antes do `Exit`:
-    /// o auxiliar espera este processo acabar.
-    InstallUpdate {
+    /// Entrega o instalador ao auxiliar (copia do hub em `%TEMP%`) ANTES de desligar o nucleo.
+    /// Quem executa devolve `Msg::InstallPrepared` ou `Msg::InstallFailed(motivo)`; o auxiliar
+    /// espera este processo acabar.
+    PrepareInstall {
         setup: PathBuf,
         window_open: bool,
     },

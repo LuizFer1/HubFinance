@@ -398,9 +398,13 @@ pub struct App {
     /// Aviso curto sem "Desfazer" e o prazo dele. Separado do `pending_removal` de proposito:
     /// aquele vira comando para o nucleo ao vencer, trocar de tela ou fechar.
     pub(crate) notice: Option<(String, Instant)>,
-    /// Instalador a entregar ao auxiliar quando o nucleo parar ("Reiniciar e atualizar" ou hub
-    /// ocioso). `None` = o desligamento e so um desligamento.
-    pub(crate) install_on_exit: Option<std::path::PathBuf>,
+    /// O auxiliar esta sendo preparado (copia + inicio, fora do `update`): o hub so desliga
+    /// depois de `InstallPrepared`. Preparar antes do `Shutdown` e o que deixa uma falha
+    /// cancelavel; depois dele o hub ja estaria parado e sumiria sem aviso.
+    pub(crate) install_preparing: bool,
+    /// A ultima preparacao falhou: o hub ocioso nao tenta de novo sozinho (seria um laco a
+    /// cada tique); so o botao "Reiniciar e atualizar" tenta.
+    pub(crate) install_blocked: bool,
     /// Fim do ultimo sync visto (a atividade mais recente do tipo `Sync`), para a regra de
     /// ociosidade. `last_sync_entry` e o carimbo da linha vista, para detectar a nova.
     last_sync: Option<Instant>,
@@ -430,6 +434,10 @@ pub enum Msg {
     /// "Reiniciar e atualizar": desliga com ordem e entrega o instalador ao auxiliar.
     #[allow(dead_code)] // usado na Tarefa 38
     ApplyUpdate,
+    /// O auxiliar foi iniciado: agora o hub pode desligar.
+    InstallPrepared,
+    /// Nao foi possivel preparar o auxiliar: o hub segue ligado e a pessoa ve o motivo.
+    InstallFailed(String),
     /// "Abrir pasta" de Ajustes > Sobre.
     OpenFolder(crate::ui_model::settings::FolderTarget),
     /// "Reduzir movimento" de Ajustes.
@@ -624,7 +632,8 @@ impl App {
             window: None,
             warned_no_window: false,
             window_hiding: false,
-            install_on_exit: None,
+            install_preparing: false,
+            install_blocked: false,
             last_sync: None,
             last_sync_entry: None,
             maximized: false,
@@ -1185,32 +1194,33 @@ fn begin_shutdown(app: &mut App) -> Vec<Effect> {
     vec![Effect::After(Duration::from_secs(5), Msg::ForceExit)]
 }
 
-/// Saida do processo; com instalador pendente, entrega-o ao auxiliar antes (o nucleo ja
-/// gravou tudo, e o auxiliar espera este pid acabar). Fora do `ForceExit` de proposito: se o
-/// nucleo travou, instalar por cima de um banco talvez ainda aberto e pior que esperar a
-/// proxima vez.
-fn exit_effects(app: &mut App) -> Vec<Effect> {
-    let mut effects = Vec::new();
-    if let Some(setup) = app.install_on_exit.take() {
-        effects.push(Effect::InstallUpdate {
-            setup,
-            window_open: app.window.is_some() && !app.window_hiding,
-        });
-    }
-    effects.push(Effect::Exit);
-    effects
+/// Saida do processo. O instalador, quando ha, ja foi entregue ao auxiliar antes do
+/// `Shutdown` (`PrepareInstall`); o auxiliar espera este pid acabar.
+fn exit_effects(_app: &mut App) -> Vec<Effect> {
+    vec![Effect::Exit]
 }
 
-/// Pede a instalacao: so com a versao pronta e fora de um desligamento ja em curso.
+/// Pede a instalacao: so com a versao pronta e fora de um desligamento ou preparo em curso.
+/// Nao desliga ainda: o auxiliar nasce primeiro, e so `InstallPrepared` segue para o
+/// `Shutdown`. Uma falha ali deixa o hub de pe.
 fn begin_install(app: &mut App) -> Vec<Effect> {
-    if app.closing || !matches!(app.snapshot.update, UpdateStatus::Ready(_)) {
+    if app.closing
+        || app.install_preparing
+        || !matches!(
+            app.snapshot.update,
+            UpdateStatus::Ready(_) | UpdateStatus::Failed(_)
+        )
+    {
         return vec![];
     }
     let Some(setup) = app.snapshot.update_setup.clone() else {
         return vec![];
     };
-    app.install_on_exit = Some(setup);
-    begin_shutdown(app)
+    app.install_preparing = true;
+    vec![Effect::PrepareInstall {
+        setup,
+        window_open: app.window.is_some() && !app.window_hiding,
+    }]
 }
 
 impl App {
@@ -1390,11 +1400,30 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             let _ = app.handle.commands.send(Command::IssuePairingToken);
             vec![]
         }
-        Msg::ApplyUpdate => begin_install(app),
+        Msg::ApplyUpdate => {
+            // O botao e uma ordem da pessoa: vale mesmo depois de uma falha que bloqueou o
+            // automatico.
+            app.install_blocked = false;
+            begin_install(app)
+        }
+        Msg::InstallPrepared => {
+            app.install_preparing = false;
+            begin_shutdown(app)
+        }
+        Msg::InstallFailed(reason) => {
+            app.install_preparing = false;
+            app.install_blocked = true;
+            app.notice = Some((
+                format!("Não foi possível atualizar: {reason}"),
+                Instant::now() + NOTICE_FOR,
+            ));
+            vec![]
+        }
         Msg::Tick => {
             // Ocioso: instala sozinho. So olha quando ha versao pronta (barato nos outros tiques).
             if matches!(app.snapshot.update, UpdateStatus::Ready(_))
                 && !app.closing
+                && !app.install_blocked
                 && app.idle_to_install(Instant::now())
             {
                 return begin_install(app);
@@ -4030,27 +4059,77 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn atualizar_desliga_com_ordem_e_entrega_o_instalador_antes_de_sair() {
+    fn atualizar_prepara_o_auxiliar_antes_de_desligar_o_nucleo() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _fake, mut rx) = with_tray(dir.path());
         let _ = update(&mut app, Msg::Snapshot(Box::new(ready_snapshot())));
         app.window = None;
-        let _ = update(&mut app, Msg::ApplyUpdate);
+        let effects = update(&mut app, Msg::ApplyUpdate);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::PrepareInstall {
+                window_open: false,
+                ..
+            }]
+        ));
+        // Ainda nao desligou: se o auxiliar nao nascer, o hub tem de continuar de pe.
+        assert!(!app.closing);
+        assert!(rx.try_recv().is_err());
+        let _ = update(&mut app, Msg::InstallPrepared);
+        assert!(app.closing);
         assert!(matches!(rx.try_recv(), Ok(Command::Shutdown)));
         let stopped = Snapshot {
             status: Status::Stopped,
             ..ready_snapshot()
         };
         let effects = update(&mut app, Msg::Snapshot(Box::new(stopped)));
+        assert!(matches!(effects.as_slice(), [Effect::Exit]));
+    }
+
+    #[test]
+    fn auxiliar_que_nao_nasceu_cancela_o_desligamento_e_trava_o_automatico() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _fake, mut rx) = with_tray(dir.path());
+        let _ = update(&mut app, Msg::Snapshot(Box::new(ready_snapshot())));
+        app.window = None;
+        let _ = update(&mut app, Msg::Tick);
+        assert!(app.install_preparing);
+        let effects = update(&mut app, Msg::InstallFailed("disco cheio".into()));
+        assert!(effects.is_empty());
+        assert!(!app.closing && !app.install_preparing);
+        assert!(rx.try_recv().is_err(), "o nucleo nao pode receber Shutdown");
+        assert!(
+            app.notice
+                .as_ref()
+                .is_some_and(|(text, _)| text.contains("disco cheio"))
+        );
+        // Ocioso, nao tenta de novo a cada tique...
+        assert!(update(&mut app, Msg::Tick).is_empty());
+        assert!(!app.install_preparing);
+        // ...mas o botao e uma ordem da pessoa e tenta.
+        let effects = update(&mut app, Msg::ApplyUpdate);
         assert!(matches!(
             effects.as_slice(),
-            [
-                Effect::InstallUpdate {
-                    window_open: false,
-                    ..
-                },
-                Effect::Exit
-            ]
+            [Effect::PrepareInstall { .. }]
+        ));
+    }
+
+    #[test]
+    fn versao_que_ja_falhou_no_auxiliar_so_instala_pelo_botao() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _fake, _rx) = with_tray(dir.path());
+        let failed = Snapshot {
+            update: UpdateStatus::Failed("A instalação da versão 1.6.0 falhou: x".into()),
+            ..ready_snapshot()
+        };
+        let _ = update(&mut app, Msg::Snapshot(Box::new(failed)));
+        app.window = None;
+        assert!(update(&mut app, Msg::Tick).is_empty());
+        assert!(!app.install_preparing);
+        let effects = update(&mut app, Msg::ApplyUpdate);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::PrepareInstall { .. }]
         ));
     }
 
@@ -4083,10 +4162,80 @@ pub(crate) mod tests {
         let (mut app, _fake, mut rx) = with_tray(dir.path());
         let _ = update(&mut app, Msg::Snapshot(Box::new(ready_snapshot())));
         app.window = None;
-        let _ = update(&mut app, Msg::Tick);
+        let effects = update(&mut app, Msg::Tick);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::PrepareInstall { .. }]
+        ));
+        assert!(app.install_preparing);
+        assert!(rx.try_recv().is_err());
+        let _ = update(&mut app, Msg::InstallPrepared);
         assert!(app.closing);
-        assert!(app.install_on_exit.is_some());
         assert!(matches!(rx.try_recv(), Ok(Command::Shutdown)));
+    }
+
+    fn sync_entry(at: std::time::SystemTime) -> crate::hub::snapshot::ActivityEntry {
+        crate::hub::snapshot::ActivityEntry {
+            at,
+            kind: ActivityKind::Sync,
+            text: "Sync".into(),
+        }
+    }
+
+    #[test]
+    fn sync_recente_segura_a_instalacao_ociosa_ate_o_silencio() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _fake, _rx) = with_tray(dir.path());
+        let snap = Snapshot {
+            activity: vec![sync_entry(std::time::SystemTime::now())],
+            ..ready_snapshot()
+        };
+        let _ = update(&mut app, Msg::Snapshot(Box::new(snap)));
+        app.window = None;
+        assert!(app.last_sync.is_some(), "a linha Sync deve ser notada");
+        assert!(update(&mut app, Msg::Tick).is_empty());
+        assert!(!app.closing && !app.install_preparing);
+        // Passados os 10 min de silencio, instala.
+        app.last_sync = Instant::now().checked_sub(Duration::from_secs(11 * 60));
+        assert!(app.last_sync.is_some());
+        assert!(matches!(
+            update(&mut app, Msg::Tick).as_slice(),
+            [Effect::PrepareInstall { .. }]
+        ));
+    }
+
+    #[test]
+    fn pull_vazio_sem_linha_sync_nao_conta_como_atividade() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _fake, _rx) = with_tray(dir.path());
+        let _ = update(&mut app, Msg::Snapshot(Box::new(ready_snapshot())));
+        assert_eq!(app.last_sync, None);
+    }
+
+    #[test]
+    fn remocao_pendente_segura_a_instalacao_ociosa() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx, _tx) = app_with_two_people(dir.path());
+        let _ = update(&mut app, Msg::AskRemove("D1".into()));
+        let _ = update(&mut app, Msg::ConfirmRemove);
+        assert!(app.pending_removal.is_some());
+        app.snapshot.update = UpdateStatus::Ready("1.6.0".into());
+        app.snapshot.update_setup = ready_snapshot().update_setup;
+        app.window = None;
+        assert!(update(&mut app, Msg::Tick).is_empty());
+        assert!(!app.closing && !app.install_preparing);
+    }
+
+    #[test]
+    fn assistente_respondendo_segura_a_instalacao_ociosa() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _fake, _rx) = with_tray(dir.path());
+        let mut snap = ready_snapshot();
+        snap.assistant.busy = true;
+        let _ = update(&mut app, Msg::Snapshot(Box::new(snap)));
+        app.window = None;
+        assert!(update(&mut app, Msg::Tick).is_empty());
+        assert!(!app.closing && !app.install_preparing);
     }
 
     #[test]

@@ -29,6 +29,7 @@ use crate::store::{Store, StoreError};
 use crate::tls::server_cert::{ServerCert, needs_reissue};
 use crate::tls::{self, lan};
 use crate::update::client::{Ready, Updater, auto_check_allowed};
+use crate::update::install::apply_mark;
 
 /// Quando a proxima consulta automatica roda depois de `SetAuto`/boot. Pura para ser testavel
 /// sem relogio: desligada ou em desenvolvimento nunca agenda; ja agendada, mantem.
@@ -302,6 +303,11 @@ async fn boot(
         last_update_result: None,
     };
     hub.snap.assistant = hub.assistant.view().clone();
+    // O auxiliar da atualizacao anterior falhou e reabriu este hub: mostra o motivo desde o boot.
+    if let Some(mark) = &updater.fail_mark {
+        let marked = UpdateStatus::Ready(mark.version.to_string());
+        hub.snap.update = apply_mark(marked, Some(mark));
+    }
     hub.reload_devices().await;
     // Falha aqui vira linha de erro na atividade; o hub sobe mesmo assim, com dataset vazio.
     hub.refresh_dashboard().await;
@@ -651,8 +657,10 @@ impl Hub {
                         .log(ActivityKind::Info, format!("Versão {v} disponível")),
                     _ => {}
                 }
-                self.snap.update = status;
-                self.update_ready = ready_after(&self.snap.update, ready);
+                // O instalador e decidido pelo resultado real da consulta; so o estado mostrado
+                // leva a marca de uma instalacao que ja falhou (ver `apply_mark`).
+                self.update_ready = ready_after(&status, ready);
+                self.snap.update = apply_mark(status, self.updater.fail_mark.as_ref());
                 self.snap.update_setup = self.update_ready.as_ref().map(|r| r.installer.clone());
                 // Reagenda a automatica a cada 6 h, so enquanto ela puder rodar.
                 self.update_due = schedule_after_done(

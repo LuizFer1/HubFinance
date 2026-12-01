@@ -291,6 +291,7 @@ mod tests {
                 }),
             },
             dev,
+            fail_mark: None,
         }
     }
 

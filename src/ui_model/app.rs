@@ -405,8 +405,9 @@ pub struct App {
     /// A ultima preparacao falhou: o hub ocioso nao tenta de novo sozinho (seria um laco a
     /// cada tique); so o botao "Reiniciar e atualizar" tenta.
     pub(crate) install_blocked: bool,
-    /// Fim do ultimo sync visto (a atividade mais recente do tipo `Sync`), para a regra de
-    /// ociosidade. `last_sync_entry` e o carimbo da linha vista, para detectar a nova.
+    /// Quando a janela viu o ultimo sync mudar, para a regra de ociosidade. A fonte e
+    /// `Snapshot.last_sync_at` (todo push e pull, vazio ou rejeitado, nao so as linhas da
+    /// atividade); `last_sync_entry` guarda o carimbo visto, para detectar o novo.
     last_sync: Option<Instant>,
     last_sync_entry: Option<std::time::SystemTime>,
 }
@@ -1194,6 +1195,12 @@ fn begin_shutdown(app: &mut App) -> Vec<Effect> {
     vec![Effect::After(Duration::from_secs(5), Msg::ForceExit)]
 }
 
+/// A frase da spec §10.6 para uma falha de atualizacao. `UpdateStatus::Failed` carrega so o
+/// motivo; o prefixo e da view.
+pub(crate) fn update_failed_line(reason: &str) -> String {
+    format!("Não deu para atualizar: {reason}")
+}
+
 /// Pede a instalacao: so com a versao pronta e fora de um desligamento ou preparo em curso.
 /// Nao desliga ainda: o auxiliar nasce primeiro, e so `InstallPrepared` segue para o
 /// `Shutdown`. Uma falha ali deixa o hub de pe.
@@ -1402,10 +1409,15 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
         Msg::InstallFailed(reason) => {
             app.install_preparing = false;
             app.install_blocked = true;
-            app.notice = Some((
-                format!("Não deu para atualizar: {reason}"),
-                Instant::now() + NOTICE_FOR,
-            ));
+            // O nucleo publica o `Failed(motivo)` e a linha da atividade (spec §10.4 item 6):
+            // sem isso o estado seguiria `Ready` enquanto a instalacao automatica esta travada.
+            let _ = app
+                .handle
+                .commands
+                .send(Command::Update(UpdateCommand::InstallFailed(
+                    reason.clone(),
+                )));
+            app.notice = Some((update_failed_line(&reason), Instant::now() + NOTICE_FOR));
             vec![]
         }
         Msg::Tick => {
@@ -4086,12 +4098,17 @@ pub(crate) mod tests {
         let effects = update(&mut app, Msg::InstallFailed("disco cheio".into()));
         assert!(effects.is_empty());
         assert!(!app.closing && !app.install_preparing);
-        assert!(rx.try_recv().is_err(), "o nucleo nao pode receber Shutdown");
         assert!(
             app.notice
                 .as_ref()
-                .is_some_and(|(text, _)| text.contains("disco cheio"))
+                .is_some_and(|(text, _)| text == "Não deu para atualizar: disco cheio")
         );
+        // O nucleo recebe o motivo cru (sem prefixo) para publicar `Failed` e logar.
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Command::Update(UpdateCommand::InstallFailed(r))) if r == "disco cheio"
+        ));
+        assert!(rx.try_recv().is_err(), "o nucleo nao pode receber Shutdown");
         // Ocioso, nao tenta de novo a cada tique...
         assert!(update(&mut app, Msg::Tick).is_empty());
         assert!(!app.install_preparing);
@@ -4108,7 +4125,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _fake, _rx) = with_tray(dir.path());
         let failed = Snapshot {
-            update: UpdateStatus::Failed("A instalação da versão 1.6.0 falhou: x".into()),
+            update: UpdateStatus::Failed("o instalador terminou com erro (código 1)".into()),
             ..ready_snapshot()
         };
         let _ = update(&mut app, Msg::Snapshot(Box::new(failed)));
@@ -4176,17 +4193,14 @@ pub(crate) mod tests {
         assert!(app.last_sync.is_some(), "a linha Sync deve ser notada");
         assert!(update(&mut app, Msg::Tick).is_empty());
         assert!(!app.closing && !app.install_preparing);
-        // Passados os 10 min de silencio, instala.
-        app.last_sync = Instant::now().checked_sub(Duration::from_secs(11 * 60));
-        assert!(app.last_sync.is_some());
-        assert!(matches!(
-            update(&mut app, Msg::Tick).as_slice(),
-            [Effect::PrepareInstall { .. }]
-        ));
+        // Passados os 10 min de silencio, instala. Instante no futuro: `checked_sub` do
+        // relogio daria `None` num runner recem-ligado.
+        assert!(!app.idle_to_install(Instant::now()));
+        assert!(app.idle_to_install(Instant::now() + Duration::from_secs(11 * 60)));
     }
 
     #[test]
-    fn pull_vazio_sem_linha_sync_nao_conta_como_atividade() {
+    fn sem_sync_visto_o_ultimo_sync_fica_vazio() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _fake, _rx) = with_tray(dir.path());
         let _ = update(&mut app, Msg::Snapshot(Box::new(ready_snapshot())));

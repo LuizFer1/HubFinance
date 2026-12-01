@@ -113,9 +113,11 @@ struct Hub {
     /// Ultimo resultado de uma consulta: a de 6 h so loga quando o resultado muda, senao um
     /// hub sem internet (ou com a mesma versao nova a espera) enche a atividade de repeticoes.
     last_update_result: Option<UpdateStatus>,
+    /// Versao e motivo de uma entrega ao auxiliar que falhou nesta execucao: enquanto a mesma
+    /// versao seguir pronta, o estado mostrado e `Failed`, nao `Ready`.
+    install_failure: Option<(String, String)>,
 }
 
-/// Se o resultado de uma consulta merece linha na atividade: so quando difere do anterior.
 /// So guarda o instalador se a consulta terminou em `Ready`: uma consulta
 /// seguinte que falha esquece o anterior, para "Instalar" nunca rodar um
 /// instalador de uma verificacao ja superada.
@@ -126,6 +128,7 @@ fn ready_after(status: &UpdateStatus, ready: Option<Ready>) -> Option<Ready> {
     }
 }
 
+/// Se o resultado de uma consulta merece linha na atividade: so quando difere do anterior.
 fn update_result_changed(last: &Option<UpdateStatus>, new: &UpdateStatus) -> bool {
     last.as_ref() != Some(new)
 }
@@ -301,6 +304,7 @@ async fn boot(
         update_due: schedule_after_set(auto_update, updater.dev, None, started),
         update_ready: None,
         last_update_result: None,
+        install_failure: None,
     };
     hub.snap.assistant = hub.assistant.view().clone();
     // O auxiliar da atualizacao anterior falhou e reabriu este hub: mostra o motivo desde o boot.
@@ -381,6 +385,43 @@ fn network_status(ips: &[Ipv4Addr]) -> Status {
 fn qr_url(primary: Option<Ipv4Addr>, http_port: u16, token: &str) -> String {
     let host = primary.map_or_else(|| "127.0.0.1".to_string(), |ip| ip.to_string());
     format!("http://{host}:{http_port}/p/{token}")
+}
+
+/// Um push vira linha na atividade e conta como sync (`last_sync_at`), mesmo rejeitado: o
+/// celular esteve ali e a instalacao ociosa nao pode reiniciar o hub no meio disso.
+fn note_pushed(snap: &mut Snapshot, name: &str, accepted: usize, ignored: usize, rejected: usize) {
+    let total = accepted + ignored + rejected;
+    let mut details = Vec::new();
+    if ignored > 0 {
+        details.push(plural(ignored, "ignorada", "ignoradas"));
+    }
+    if rejected > 0 {
+        details.push(plural(rejected, "rejeitada", "rejeitadas"));
+    }
+    let mut text = format!("{name} enviou {}", plural(total, "linha", "linhas"));
+    if !details.is_empty() {
+        text.push_str(&format!(" ({})", details.join(", ")));
+    }
+    // Rejeitada continua aviso (cor e nivel do log); ainda assim e sync.
+    let kind = if rejected > 0 {
+        ActivityKind::Warning
+    } else {
+        ActivityKind::Sync
+    };
+    snap.log(kind, text);
+    snap.last_sync_at = Some(std::time::SystemTime::now());
+}
+
+/// Um pull conta como sync mesmo vazio (e o celular conferindo), mas so loga quando trouxe
+/// linhas: registrar cada conferencia afogaria o resto da atividade.
+fn note_pulled(snap: &mut Snapshot, name: &str, rows: usize) {
+    snap.last_sync_at = Some(std::time::SystemTime::now());
+    if rows > 0 {
+        snap.log(
+            ActivityKind::Sync,
+            format!("{name} recebeu {}", plural(rows, "linha", "linhas")),
+        );
+    }
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -616,6 +657,16 @@ impl Hub {
                 self.update_due =
                     schedule_after_set(auto, self.updater.dev, self.update_due, self.started);
             }
+            UpdateCommand::InstallFailed(reason) => {
+                if let UpdateStatus::Ready(version) = &self.snap.update {
+                    self.install_failure = Some((version.clone(), reason.clone()));
+                }
+                self.snap.update = UpdateStatus::Failed(reason.clone());
+                self.snap.log(
+                    ActivityKind::Warning,
+                    format!("Não foi possível instalar a atualização: {reason}"),
+                );
+            }
         }
     }
 
@@ -661,6 +712,12 @@ impl Hub {
                 // leva a marca de uma instalacao que ja falhou (ver `apply_mark`).
                 self.update_ready = ready_after(&status, ready);
                 self.snap.update = apply_mark(status, self.updater.fail_mark.as_ref());
+                if let (UpdateStatus::Ready(v), Some((failed, reason))) =
+                    (&self.snap.update, &self.install_failure)
+                    && v == failed
+                {
+                    self.snap.update = UpdateStatus::Failed(reason.clone());
+                }
                 self.snap.update_setup = self.update_ready.as_ref().map(|r| r.installer.clone());
                 // Reagenda a automatica a cada 6 h, so enquanto ela puder rodar.
                 self.update_due = schedule_after_done(
@@ -805,26 +862,7 @@ impl Hub {
                 rejected,
                 ..
             } => {
-                let total = accepted + ignored + rejected;
-                let mut details = Vec::new();
-                if ignored > 0 {
-                    details.push(plural(ignored, "ignorada", "ignoradas"));
-                }
-                if rejected > 0 {
-                    details.push(plural(rejected, "rejeitada", "rejeitadas"));
-                }
-                let mut text = format!("{name} enviou {}", plural(total, "linha", "linhas"));
-                if !details.is_empty() {
-                    text.push_str(&format!(" ({})", details.join(", ")));
-                }
-                // Rejeitada continua aviso (cor e nivel do log); ainda assim e sync.
-                let kind = if rejected > 0 {
-                    ActivityKind::Warning
-                } else {
-                    ActivityKind::Sync
-                };
-                self.snap.log(kind, text);
-                self.snap.last_sync_at = Some(std::time::SystemTime::now());
+                note_pushed(&mut self.snap, &name, accepted, ignored, rejected);
                 self.reload_devices().await;
                 // Pull nao muda o banco; so push com linha aceita pede refresh.
                 if accepted > 0 {
@@ -832,14 +870,7 @@ impl Hub {
                 }
             }
             ServerEvent::Pulled { name, rows, .. } => {
-                self.snap.last_sync_at = Some(std::time::SystemTime::now());
-                // Pull vazio e o celular so conferindo; registrar cada um afogaria o resto.
-                if rows > 0 {
-                    self.snap.log(
-                        ActivityKind::Sync,
-                        format!("{name} recebeu {}", plural(rows, "linha", "linhas")),
-                    );
-                }
+                note_pulled(&mut self.snap, &name, rows);
                 self.reload_devices_keeping_counts().await;
             }
             ServerEvent::TokenExhausted => {
@@ -1066,6 +1097,19 @@ mod tests {
         assert!(!changed(&Some(failed.clone()), &failed));
         // Voltou a falhar depois de um intervalo em dia: e uma passagem nova.
         assert!(changed(&Some(UpdateStatus::UpToDate), &failed));
+    }
+
+    #[test]
+    fn pull_vazio_e_push_rejeitado_contam_como_sync() {
+        let mut snap = Snapshot::default();
+        note_pulled(&mut snap, "Pixel", 0);
+        assert!(snap.last_sync_at.is_some(), "pull vazio e sync");
+        assert!(snap.activity.is_empty(), "pull vazio nao enche a atividade");
+        let mut snap = Snapshot::default();
+        note_pushed(&mut snap, "Pixel", 0, 0, 2);
+        assert!(snap.last_sync_at.is_some(), "push rejeitado e sync");
+        assert_eq!(snap.activity.len(), 1);
+        assert_eq!(snap.activity[0].kind, ActivityKind::Warning);
     }
 
     #[test]

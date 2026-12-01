@@ -46,13 +46,17 @@ pub enum Command {
 }
 
 /// Pedidos da atualizacao. O estado volta por `Snapshot.update`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateCommand {
     /// Consulta agora, mesmo com a opcao desligada (acao explicita da pessoa).
     #[allow(dead_code)] // usado na Tarefa 38
     Check,
     /// Liga/desliga a consulta automatica. Sem `SetAuto(true)` o nucleo nunca consulta sozinho.
     SetAuto(bool),
+    /// A janela nao conseguiu entregar o instalador ao auxiliar (motivo ja em portugues): o
+    /// nucleo mostra `Failed(motivo)`, escreve na atividade e nao volta a `Ready` por essa
+    /// versao ate uma consulta nova trazer outra. So o nucleo publica o estado de atualizacao.
+    InstallFailed(String),
 }
 
 /// Pedidos da tela Analise. O nucleo executa; o estado volta por `Snapshot.assistant`.

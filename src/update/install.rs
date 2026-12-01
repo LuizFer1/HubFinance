@@ -209,8 +209,8 @@ pub fn apply_mark(status: UpdateStatus, mark: Option<&FailMark>) -> UpdateStatus
         (UpdateStatus::Ready(version), Some(mark))
             if Version::parse(version) == Some(mark.version) =>
         {
-            // Mesma frase da spec §10.6; o motivo ja vem em portugues do auxiliar.
-            UpdateStatus::Failed(format!("Não deu para atualizar: {}", mark.reason))
+            // So o motivo (ja em portugues, do auxiliar): o prefixo "Não deu para atualizar:" e da view.
+            UpdateStatus::Failed(mark.reason.clone())
         }
         _ => status,
     }
@@ -309,6 +309,15 @@ mod imp {
         file.read_to_end(&mut installer)?;
         let signature = std::fs::read(signature_path(setup))?;
         check_signature(setup, &installer, &signature, &key)?;
+        // Marca ANTES de rodar: um setup /S que sai 0 sem trocar o executavel deixaria o hub
+        // `Ready` e o laco de instalar para sempre. `read_mark_at` descarta a marca quando a
+        // versao em execucao ja alcancou a marcada; no fim bom `clear_mark` a apaga.
+        if let Ok(version) = version_from_setup(setup) {
+            write_mark(&FailMark {
+                version,
+                reason: "o instalador terminou sem atualizar o hub".to_owned(),
+            });
+        }
         let status = Command::new(setup)
             .arg("/S")
             .creation_flags(CREATE_NO_WINDOW)
@@ -457,7 +466,7 @@ mod tests {
         let ready = UpdateStatus::Ready("1.6.0".into());
         assert!(matches!(
             apply_mark(ready.clone(), Some(&mark)),
-            UpdateStatus::Failed(m) if m.starts_with("Não deu para atualizar: ") && m.contains("falhou")
+            UpdateStatus::Failed(m) if m == "falhou"
         ));
         // Sem marca, ou versao mais nova que a marcada: segue pronta (a nova ainda nao falhou).
         assert_eq!(apply_mark(ready.clone(), None), ready);

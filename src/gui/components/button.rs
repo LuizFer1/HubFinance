@@ -146,6 +146,7 @@ pub struct Button {
     size: Size,
     icon: Option<Icon>,
     icon_px: Option<f32>,
+    text_px: Option<f32>,
     disabled: bool,
     full_width: bool,
     tokens: &'static Tokens,
@@ -175,6 +176,7 @@ impl Button {
             },
             icon: None,
             icon_px: None,
+            text_px: None,
             disabled: false,
             full_width: false,
             tokens,
@@ -212,6 +214,13 @@ impl Button {
     /// Tamanho do icone; sem isso acompanha o `Size` (Small 14, demais 18).
     pub fn icon_size(mut self, px: f32) -> Button {
         self.icon_px = Some(px);
+        self
+    }
+
+    /// Corpo do texto; sem isso vem do variante/`Size` (outline a 44 px usa 14, mas o design do
+    /// "Abrir pasta de logs" combina 44 px com 13).
+    pub fn text_size(mut self, px: f32) -> Button {
+        self.text_px = Some(px);
         self
     }
 
@@ -258,6 +267,7 @@ impl RenderOnce for Button {
         } else {
             (16.0, 6.0, 13.0)
         };
+        let font = self.text_px.unwrap_or(font);
         let icon_px = self
             .icon_px
             .unwrap_or(if self.size == Size::Small { 14.0 } else { 18.0 });

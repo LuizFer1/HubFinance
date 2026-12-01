@@ -189,6 +189,8 @@ pub fn render(
                                 t,
                             )
                             .size(Size::Large)
+                            // Design: .out com 44 px de altura e texto de 13 (outline nao usa os 14 do cheio).
+                            .text_size(13.0)
                             .focus(&focus.logs)
                             .on_click(move |_, cx: &mut App| {
                                 dispatch_later(&logs_state, Msg::OpenFolder(FolderTarget::Logs), cx)
@@ -210,5 +212,66 @@ mod tests {
             retry_label(&Status::Failed("x".into())),
             ("Tentar de novo", false)
         );
+    }
+
+    // ---- montagem ----
+
+    use gpui::{Render, TestAppContext, Window};
+
+    use crate::hub::snapshot::Snapshot;
+    use crate::ui_model::app::tests::app_with;
+
+    struct Probe {
+        state: Entity<HubState>,
+        focus: BootErrorFocus,
+        root: FocusHandle,
+        dark: bool,
+    }
+
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let app = &self.state.read(cx).app;
+            div().w(px(640.0)).h(px(560.0)).child(render(
+                Tokens::of(self.dark),
+                app,
+                &self.state,
+                &self.focus,
+                &self.root,
+            ))
+        }
+    }
+
+    fn mount(status: Status, copied: bool, dark: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let snap = Snapshot {
+            status,
+            ..Snapshot::default()
+        };
+        let (mut app, _rx, _tx) = app_with(snap, dir.path().to_path_buf());
+        if copied {
+            app.copied = Some((
+                CopyTarget::DataDir,
+                std::time::Instant::now() + std::time::Duration::from_secs(5),
+            ));
+        }
+        let mut cx = TestAppContext::single();
+        let state = cx.new(|_| HubState::new(app));
+        let (_view, window) = cx.add_window_view(|_, cx| Probe {
+            state,
+            focus: BootErrorFocus::new(cx),
+            root: cx.focus_handle(),
+            dark,
+        });
+        window.update(|w, cx| w.draw(cx).clear(cx));
+    }
+
+    #[test]
+    fn monta_o_erro_de_boot_nos_dois_temas_e_estados() {
+        // Escuro (Sistema) e claro (SistemaClaro).
+        for dark in [true, false] {
+            mount(Status::Failed("x".into()), false, dark);
+            mount(Status::Starting, false, dark);
+            mount(Status::Failed("x".into()), true, dark);
+        }
     }
 }

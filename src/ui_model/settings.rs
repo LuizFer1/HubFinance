@@ -165,6 +165,7 @@ pub enum UpdateAction {
 pub fn update_row(
     status: &UpdateStatus,
     auto: bool,
+    has_installer: bool,
 ) -> (String, Option<(&'static str, UpdateAction)>) {
     let check = Some(("Procurar agora", UpdateAction::Check));
     match status {
@@ -184,9 +185,19 @@ pub fn update_row(
             format!("A versão {v} está disponível"),
             Some(("Abrir página da versão", UpdateAction::OpenPage)),
         ),
+        // Com instalador em maos (falha na entrega ou marca do auxiliar) o nucleo transforma toda
+        // nova checagem da mesma versao em `Failed` de novo: "Tentar de novo" so consultaria e
+        // voltaria aqui. O botao manual instala (`begin_install`), entao e ele que se oferece.
         UpdateStatus::Failed(reason) => (
             crate::ui_model::app::update_failed_line(reason),
-            Some(("Tentar de novo", UpdateAction::Check)),
+            Some((
+                "Tentar de novo",
+                if has_installer {
+                    UpdateAction::Apply
+                } else {
+                    UpdateAction::Check
+                },
+            )),
         ),
     }
 }
@@ -331,7 +342,7 @@ mod tests {
     #[test]
     fn linha_de_atualizacao_tem_um_caso_por_estado() {
         use UpdateAction::*;
-        let row = |s: UpdateStatus, auto| update_row(&s, auto);
+        let row = |s: UpdateStatus, auto| update_row(&s, auto, false);
         assert_eq!(
             row(UpdateStatus::Idle, true),
             (
@@ -380,6 +391,12 @@ mod tests {
                 Some(("Tentar de novo", Check))
             )
         );
+    }
+
+    #[test]
+    fn falha_com_instalador_tenta_de_novo_instalando() {
+        let r = update_row(&UpdateStatus::Failed("x".into()), true, true);
+        assert_eq!(r.1, Some(("Tentar de novo", UpdateAction::Apply)));
     }
 
     #[test]

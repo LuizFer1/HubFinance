@@ -26,7 +26,7 @@ pub enum Effect {
     SavePrefs(UiPrefs),
     CopyToClipboard(String),
     /// Abre a URL no navegador; se o sistema recusar, volta `Msg::OpenUrlFailed`.
-    OpenUrl(&'static str),
+    OpenUrl(String),
     /// Abre a pasta no gerenciador de arquivos ("Abrir pasta" de Ajustes).
     OpenFolder(PathBuf),
     FocusNext,

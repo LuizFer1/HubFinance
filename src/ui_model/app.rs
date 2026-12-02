@@ -500,6 +500,8 @@ pub enum Msg {
     AskAboutFinding(usize),
     /// "Versoes no GitHub" de Ajustes > Sobre.
     OpenReleases,
+    /// "Abrir página da versão": a página da release dessa versão (spec §10.5).
+    OpenReleasePage(String),
     /// O sistema recusou abrir o navegador (devolvida por `Effect::OpenUrl`).
     OpenUrlFailed,
     HoverRow(String),
@@ -1914,7 +1916,13 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
         Msg::OpenReleases => {
             // O navegador do usuario vai ao GitHub por um clique dele; este processo nao abre
             // socket. A falha volta como `OpenUrlFailed` para virar estado na tela.
-            vec![Effect::OpenUrl(config::RELEASES_URL)]
+            vec![Effect::OpenUrl(config::RELEASES_URL.to_string())]
+        }
+        Msg::OpenReleasePage(version) => {
+            // Versao fora do formato (veio de fora) cai na lista de releases, que e fixa.
+            let url = config::release_page_url(&version)
+                .unwrap_or_else(|| config::RELEASES_URL.to_string());
+            vec![Effect::OpenUrl(url)]
         }
         Msg::OpenUrlFailed => {
             app.releases_open_failed = true;
@@ -2766,6 +2774,33 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (app, _rx, _tx) = app_with(Snapshot::default(), dir.path().to_path_buf());
         assert!(!app.releases_open_failed);
+    }
+
+    #[test]
+    fn checar_atualizacao_envia_o_comando_de_checagem() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut rx, _tx) = app_with(Snapshot::default(), dir.path().to_path_buf());
+        let _ = update(&mut app, Msg::CheckUpdate);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Command::Update(UpdateCommand::Check))
+        ));
+    }
+
+    #[test]
+    fn pagina_da_versao_abre_a_tag_da_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx, _tx) = app_with(Snapshot::default(), dir.path().to_path_buf());
+        let fx = update(&mut app, Msg::OpenReleasePage("1.6.0".into()));
+        assert!(matches!(
+            fx.as_slice(),
+            [Effect::OpenUrl(u)] if u == "https://github.com/LuizFer1/HubFinance/releases/tag/v1.6.0"
+        ));
+        let fx = update(&mut app, Msg::OpenReleasePage("1.6 &x".into()));
+        assert!(matches!(
+            fx.as_slice(),
+            [Effect::OpenUrl(u)] if u == config::RELEASES_URL
+        ));
     }
 
     #[test]

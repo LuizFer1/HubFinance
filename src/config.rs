@@ -154,6 +154,18 @@ pub fn update_latest_url(repo: Option<&OsStr>) -> String {
     }
 }
 
+/// Pagina da release de uma versao (`.../releases/tag/v<versao>`). So aceita o formato de uma
+/// versao (digitos, letras, `.`, `-`, `+`): o texto vem do GitHub e vai para o `start` do
+/// sistema, entao esquema e host ficam fixos em `RELEASES_URL` e nada alem disso entra na URL.
+pub fn release_page_url(version: &str) -> Option<String> {
+    let v = version.strip_prefix('v').unwrap_or(version);
+    let ok = !v.is_empty()
+        && v.len() <= 40
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'));
+    ok.then(|| format!("{RELEASES_URL}/tag/v{v}"))
+}
+
 /// Tema da janela, em memoria. Escuro e o padrao do design.
 ///
 /// `System` e so a preferencia: quem decide escuro ou claro e o sistema, lido pela UI. No
@@ -393,6 +405,21 @@ mod tests {
         assert!(RELEASES_URL.starts_with("https://github.com/LuizFer1/HubFinance/"));
         for c in [' ', '&', '^', '"', '%'] {
             assert!(!RELEASES_URL.contains(c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn pagina_da_release_so_aceita_versao_valida() {
+        assert_eq!(
+            release_page_url("1.6.0").as_deref(),
+            Some("https://github.com/LuizFer1/HubFinance/releases/tag/v1.6.0")
+        );
+        assert_eq!(
+            release_page_url("v1.6.0-rc.1"),
+            release_page_url("1.6.0-rc.1")
+        );
+        for bad in ["", "1.6 0", "1&x", "../x", "1.6\"", "1%41"] {
+            assert_eq!(release_page_url(bad), None, "{bad:?}");
         }
     }
 

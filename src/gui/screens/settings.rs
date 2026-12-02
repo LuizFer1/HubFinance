@@ -711,12 +711,19 @@ fn updates(
     focus: &SettingsFocus,
 ) -> Card {
     let auto = app.auto_update_pref.unwrap_or(config::AUTO_UPDATE_DEFAULT);
-    let (text, action) = update_row(&app.snapshot.update, auto);
+    let (text, action) = update_row(
+        &app.snapshot.update,
+        auto,
+        app.snapshot.update_setup.is_some(),
+    );
     let control = action.map(|(label, act)| {
         let msg = match act {
             UpdateAction::Check => Msg::CheckUpdate,
             UpdateAction::Apply => Msg::ApplyUpdate,
-            UpdateAction::OpenPage => Msg::OpenReleases,
+            UpdateAction::OpenPage => match &app.snapshot.update {
+                crate::hub::snapshot::UpdateStatus::Available(v) => Msg::OpenReleasePage(v.clone()),
+                _ => Msg::OpenReleases,
+            },
         };
         let variant = if act == UpdateAction::Apply {
             Variant::Primary

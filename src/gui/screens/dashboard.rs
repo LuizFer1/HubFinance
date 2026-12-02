@@ -666,8 +666,6 @@ fn rise_sentence(t: &Tokens, rise: &DeskRise) -> StyledText {
     StyledText::new(text).with_highlights(marks)
 }
 
-/// Linha de "O que vem" (Main): padding 10/0 com `border-top divider`, tile 44x44. Só o tile da
-/// primeira linha (a mais próxima) é dourado; a fatura do cartão é `surface_2` como as outras.
 /// Marca um elemento para o teste de medida; fora de teste não faz nada.
 #[cfg(test)]
 fn mark<E: gpui::InteractiveElement>(e: E, name: &'static str) -> E {
@@ -679,6 +677,8 @@ fn mark<E>(e: E, _name: &'static str) -> E {
     e
 }
 
+/// Linha de "O que vem" (Main): padding 10/0 com `border-top divider`, tile 44x44. Só o tile da
+/// primeira linha (a mais próxima) é dourado; a fatura do cartão é `surface_2` como as outras.
 fn due_row(t: &'static Tokens, i: usize, d: &DeskDue) -> Div {
     let next = i == 0;
     let (tile_bg, tile_fg, month_fg) = if next {
@@ -2020,7 +2020,7 @@ mod tests {
         assert!(renders.get() > 0, "a tela nao chegou a ser montada");
     }
 
-    /// Só o card "O que vem" numa coluna da largura que ele tem na grade de 1180px.
+    /// Só o card "O que vem", num card estreito o bastante para apertar a coluna de texto.
     struct CardProbe {
         up: DeskUpcoming,
         width: f32,
@@ -2092,6 +2092,39 @@ mod tests {
             f32::from(rec.size.height) > 19.5 * 1.5,
             "nao quebrou: {rec:?}"
         );
+    }
+
+    /// Caso feliz: forma curta e coluna larga, a forma e a parcela dividem a mesma linha.
+    #[test]
+    fn parcela_fica_ao_lado_da_forma_quando_cabe() {
+        let texto = "parcela 2 de 10";
+        let up = DeskUpcoming {
+            title: "O que vem".into(),
+            window: "Próximos 15 dias".into(),
+            caption: "previstos em 1 conta".into(),
+            items: vec![DeskDue {
+                day: "27".into(),
+                month: "dez".into(),
+                title: "Notebook".into(),
+                detail: "Pix".into(),
+                recurrence: Some(texto.into()),
+                installment: true,
+                amount: "R$ 100,00".into(),
+                in_days: "em 3 dias".into(),
+                invoice: false,
+            }],
+            ..DeskUpcoming::default()
+        };
+        let mut cx = TestAppContext::single();
+        let (_view, window) = cx.add_window_view(|_, _| CardProbe { up, width: 600.0 });
+        window.update(|w, cx| w.draw(cx).clear(cx));
+        let rec = window.debug_bounds("vem-recorrencia").expect("recorrencia");
+        let forma = window.debug_bounds("vem-forma").expect("forma");
+        let col = window.debug_bounds("vem-coluna").expect("coluna");
+        assert_eq!(rec.origin.y, forma.origin.y, "desceu sem precisar");
+        assert!(rec.origin.x >= forma.origin.x + forma.size.width);
+        assert!(f32::from(rec.size.width) >= texto.chars().count() as f32 * 7.2 - 0.5);
+        assert!(rec.origin.x + rec.size.width <= col.origin.x + col.size.width + px(0.5));
     }
 
     const WIDTHS: [f32; 3] = [760.0, 1100.0, 1440.0];

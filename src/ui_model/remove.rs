@@ -104,12 +104,22 @@ pub fn erase_lines(d: &DeviceData) -> (Vec<Line>, usize) {
     reserves_note.extend(area_notes(Area::Reserves, d));
     let adjustments_note = (d.adjustments > 0)
         .then(|| format!("e {}", plural(d.adjustments, "reajuste", "reajustes")));
+    let payments_note = (d.invoice_payments > 0).then(|| {
+        format!(
+            "e {}",
+            plural(
+                d.invoice_payments,
+                "pagamento de fatura",
+                "pagamentos de fatura"
+            )
+        )
+    });
     let join = |notes: Vec<String>| (!notes.is_empty()).then(|| notes.join(". "));
     let all = [
         Line {
             label: "Lançamentos",
             count: d.transactions.saturating_sub(d.internal_transfers),
-            note: None,
+            note: payments_note,
         },
         Line {
             label: "Recorrências",
@@ -155,6 +165,13 @@ pub fn erase_summary(d: &DeviceData) -> String {
             "Recorrências" => {
                 (d.adjustments > 0).then(|| plural(d.adjustments, "reajuste", "reajustes"))
             }
+            "Lançamentos" => (d.invoice_payments > 0).then(|| {
+                plural(
+                    d.invoice_payments,
+                    "pagamento de fatura",
+                    "pagamentos de fatura",
+                )
+            }),
             _ => None,
         }
     };
@@ -329,6 +346,7 @@ mod tests {
             budgets: 3,
             transactions: 128,
             internal_transfers: 4,
+            invoice_payments: 0,
             reserves: 2,
             reserve_movements: 14,
             reserves_kept: 1,
@@ -351,6 +369,27 @@ mod tests {
             last_seen_at: None,
             user_known: known,
         }
+    }
+
+    #[test]
+    fn pagamentos_de_fatura_aparecem_em_lancamentos() {
+        let d = DeviceData {
+            transactions: 2,
+            invoice_payments: 1,
+            ..DeviceData::default()
+        };
+        let (lines, total) = erase_lines(&d);
+        assert_eq!(lines[0].label, "Lançamentos");
+        assert_eq!(lines[0].count, 2);
+        assert_eq!(lines[0].note.as_deref(), Some("e 1 pagamento de fatura"));
+        assert_eq!(total, 3);
+        assert_eq!(erase_summary(&d), "2 lançamentos e 1 pagamento de fatura");
+        let so = DeviceData {
+            invoice_payments: 1,
+            ..DeviceData::default()
+        };
+        assert_eq!(erase_lines(&so).0.len(), 1);
+        assert_eq!(erase_summary(&so), "1 pagamento de fatura");
     }
 
     #[test]

@@ -484,6 +484,11 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 fn erased_summary(report: &DeviceData) -> String {
     let parts = [
         (report.transactions, "lançamento", "lançamentos"),
+        (
+            report.invoice_payments,
+            "pagamento de fatura",
+            "pagamentos de fatura",
+        ),
         (report.budgets, "meta", "metas"),
         (report.reserves, "reserva", "reservas"),
         (
@@ -1347,6 +1352,19 @@ mod tests {
             "128 lançamentos, 1 meta, 2 reservas, 14 movimentos de reserva"
         );
         assert_eq!(erased_summary(&DeviceData::default()), "");
+    }
+
+    #[test]
+    fn resumo_do_que_foi_apagado_conta_pagamentos_de_fatura() {
+        let report = DeviceData {
+            transactions: 2,
+            invoice_payments: 3,
+            ..DeviceData::default()
+        };
+        assert_eq!(
+            erased_summary(&report),
+            "2 lançamentos, 3 pagamentos de fatura"
+        );
     }
 
     #[test]

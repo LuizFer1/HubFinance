@@ -10,6 +10,10 @@ Todas as mudanças relevantes do HubFinance ficam aqui. O formato segue o
 
 - O painel lê os campos novos do app da Fase 8: parcelas das séries (`installments`), retirada que virou despesa (`expenseId`) e a tabela `invoicePayments` (pagamentos de fatura). Nenhum total muda.
 
+### Alterado
+
+- Remover um aparelho com a área Lançamentos marcada apaga também os pagamentos de fatura que ele registrou.
+
 ## [1.6.0] - 2026-12-01
 
 Nenhuma mudança no protocolo `/v1`, no banco de sync nem no `assistant.db`.

@@ -93,6 +93,14 @@ def parse(svg):
     return attrs.get("stroke-width", "2"), body
 
 
+# Arquivos que o design tem mas nenhuma tela usa: nao entram em `assets/icons` (o teste de
+# orfaos exige uma variante em `Icon` para cada arquivo). Tirar daqui para trazer de volta.
+SKIP = {
+    "arrow-down-left-w1_8", "car", "cart", "check-w2_6", "chevron-down-w2_4", "close-w4",
+    "credit-card", "gift", "heart", "hub", "plane", "repeat-w2", "shield-w2", "sparkle-w1_8",
+}
+
+
 def name_of(body):
     # Prefixos mais longos primeiro: "shield" e prefixo de "shield-check".
     for prefix in sorted(NAMES, key=len, reverse=True):
@@ -136,6 +144,8 @@ def main(folder, out, manifest=None):
     written = set()
     for (name, width), body in shapes.items():
         file = name if width == default[name] else f"{name}-w{width.replace('.', '_')}"
+        if file in SKIP:
+            continue
         body = re.sub(r'(stroke|fill)="var\(--[\w-]+\)"', r'\1="currentColor"', body)
         svg = (
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
@@ -157,6 +167,7 @@ def main(folder, out, manifest=None):
                 "where": [a for a, _ in where[(n, w)].most_common(3)],
             }
             for (n, w) in shapes
+            if (n if w == default[n] else f"{n}-w{w.replace('.', '_')}") not in SKIP
         }
         pathlib.Path(manifest).write_text(json.dumps(rows, indent=1), encoding="utf-8")
     print(f"{len(written)} icones em {out}")

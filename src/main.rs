@@ -104,7 +104,7 @@ fn main() -> std::process::ExitCode {
     if let Some(instance) = &instance {
         instance.watch(events_tx.clone());
     }
-    // Bandeja na thread principal, antes do laco do winit (que bombeia as mensagens dela).
+    // Bandeja na thread principal, antes do laco de mensagens da thread principal (que entrega as mensagens dela).
     let desktop = desktop::install(events_tx);
     let open_window = desktop::args::opens_window(mode, desktop.has_tray());
     let prefs_dir = config.data_dir.clone();

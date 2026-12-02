@@ -260,8 +260,8 @@ mod win {
     }
 
     /// Chamar na thread principal, antes de o laco de eventos da janela subir: a crate cria um HWND
-    /// oculto na thread chamadora e as mensagens dele sao entregues pelo laco do winit, que
-    /// roda nessa mesma thread. Os handlers rodam dentro desse laco e so empurram no canal.
+    /// oculto na thread chamadora e as mensagens dele sao entregues pelo laco de mensagens
+    /// da thread principal, que roda nessa mesma thread. Os handlers rodam dentro desse laco e so empurram no canal.
     pub fn install(tx: EventSender, taskbar_dark: Option<bool>) -> Result<Tray, String> {
         let icons = PNGS
             .iter()

@@ -34,7 +34,7 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      # Cabecalhos de x11/wayland (tiny-xlib, wayland-sys) e as bibliotecas que o GPUI
+      # Cabecalhos de x11/wayland (x11, wayland-sys) e as bibliotecas que o GPUI
       # liga de verdade (fontconfig, freetype, xcb, vulkan). A lista do GPUI e ajustada pelo
       # primeiro CI verde.
       - name: Dependencias de sistema (Linux)

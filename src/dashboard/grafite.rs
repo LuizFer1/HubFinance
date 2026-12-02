@@ -83,8 +83,6 @@ pub struct GrafiteView {
     pub people: Option<People>,
 }
 
-impl GrafiteView {}
-
 /// O que a lateral tira do dataset. Status, endereco e ultimo sync vem do `Snapshot` (shell),
 /// nao daqui: `dashboard/` nao conhece o hub.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

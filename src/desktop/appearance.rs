@@ -1,11 +1,10 @@
 //! Tema do sistema (escuro ou claro), para a preferencia "Sistema" da janela.
 //!
-//! Lido do registro, e nao do aviso de tema do toolkit. No Windows o winit 0.30 decide o
-//! tema por `ShouldAppsUseDarkMode` (uxtheme, ordinal 132, nao documentado) sem chamar antes
-//! `RefreshImmersiveColorPolicyState`, entao o `ThemeChanged` que vira `theme_changes` nao chega
-//! ou chega com o valor anterior. O `AppsUseLightTheme` do registro e o que o proprio Windows
-//! grava ao trocar o tema: e a fonte confiavel, e a UI o consulta a cada tique. Onde o registro
-//! nao responde (fora do Windows), vale o aviso do toolkit.
+//! Lido do registro, nao de uma API de tema nao documentada (`ShouldAppsUseDarkMode`, uxtheme
+//! ordinal 132), que sem `RefreshImmersiveColorPolicyState` antes devolve o valor anterior. O
+//! `AppsUseLightTheme` do registro e o que o proprio Windows grava ao trocar o tema: e a fonte
+//! confiavel, e a UI o consulta a cada tique. Fora do Windows ninguem escuta o sistema: `None`
+//! e o tema fica no que o usuario escolheu.
 
 /// `true` = escuro; `None` = o sistema nao diz (fora do Windows, ou valor ausente).
 #[cfg(all(windows, not(test)))]

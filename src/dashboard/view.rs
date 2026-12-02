@@ -23,7 +23,7 @@ use super::periods::{
 use super::reserves::{
     EmergencyEta, EmergencyView, MovementRow, PotRow, ReserveSeries, ReserveShare, ReserveTotals,
     div_round, emergency_goal, emergency_view, month_movements_alive, movements, ordered, pot_row,
-    pots_note, reserve_axis_top, series, shares, total_until, totals, withdrawals_note,
+    reserve_axis_top, series, shares, total_until, totals, withdrawals_note,
 };
 
 /// Um chip de autor: perfil vivo.
@@ -318,9 +318,8 @@ pub struct ReservesView {
     /// esse tipo tem literais em varios testes.
     pub emergency_surplus: Option<String>,
     pub pots: Vec<PotRow>,
-    pub pots_note: String,
     /// "4 caixinhas · R$ 11.480,00": cabecalho do card Caixinhas no design (quantas e quanto
-    /// guardado nelas). `pots_note` (com objetivo / sem meta) segue como texto proprio.
+    /// guardado nelas).
     pub pots_summary: String,
     /// Rodape de cada caixinha como o artboard Reservas, na mesma ordem de `pots`.
     pub pot_foots: Vec<PotFoot>,
@@ -349,7 +348,7 @@ pub struct ReservesView {
 }
 
 /// Rodape da caixinha no design: "51,7% de R$ 12.000,00" a esquerda e "faltam R$ 5.800,00" a
-/// direita; sem meta, so "Sem meta". `PotRow.meta_left/meta_right` seguem como texto proprio.
+/// direita; sem meta, so "Sem meta".
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PotFoot {
     pub left: String,
@@ -507,7 +506,6 @@ pub fn build_reserves(dataset: &Dataset, today: &str, month: &str, hidden: bool)
             .as_ref()
             .and_then(|e| emergency_surplus(e, m)),
         emergency: emergency_view_of,
-        pots_note: pots_note(&pots),
         pots_summary: pots_summary(&pots, m),
         emergency_cost_label,
         pot_foots: pots.iter().map(|p| pot_foot(p, m)).collect(),
@@ -739,10 +737,6 @@ mod tests {
         assert_eq!((g.date.as_str(), g.rows.len()), ("2026-11-18", 3));
         assert_eq!((g.net_minor, g.net.as_str()), (-20_526, "−R$ 205,26"));
         assert_eq!(g.day_label, "Ontem · qua, 18 nov");
-        assert_eq!(
-            g.heading, "Qua, 18 de novembro",
-            "o heading continua o do dia por extenso"
-        );
         assert_eq!(v.list.groups[1].day_label, "Ter, 17 nov");
         // 20 linhas cabem no passo de 50: a fixture nao chega a 50 (o corte esta no teste abaixo).
         assert_eq!((v.shown_count(), v.has_more()), (20, false));
@@ -939,8 +933,6 @@ mod tests {
             goal_minor: g,
             due_month: None,
             progress: None,
-            meta_left: String::new(),
-            meta_right: None,
             pace: crate::dashboard::reserves::Pace::NoGoal,
             pace_label: None,
         };
@@ -975,8 +967,6 @@ mod tests {
             goal_minor: None,
             due_month: None,
             progress: None,
-            meta_left: String::new(),
-            meta_right: None,
             pace: crate::dashboard::reserves::Pace::NoGoal,
             pace_label: None,
         };
@@ -1032,7 +1022,6 @@ mod tests {
         assert_eq!(v.emergency.as_ref().map(|e| e.goal_minor), Some(390_000));
         let pots: Vec<&str> = v.pots.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(pots, vec!["RP1", "RP2", "RP3", "RP4", "RP6"]);
-        assert_eq!(v.pots_note, "4 com objetivo · 1 sem meta");
         assert_eq!(v.series.len(), 6);
         assert_eq!(v.axis_top, 1_200_000);
         // So setembro (reservas vivas): M12, M15, M11, M04, M14, M05 (data desc). A janela de 12
@@ -1173,7 +1162,6 @@ mod tests {
         assert_eq!(e.eta_label, "Sem custo essencial para projetar a meta");
         let pot = |id: &str| v.pots.iter().find(|p| p.id == id).unwrap();
         assert_eq!(pot("RP1").balance_minor, 180_000);
-        assert_eq!(pot("RP1").meta_left, "até jul 2027 · faltam R$ 3.200");
         assert_eq!(
             pot("RP1").pace_label.as_deref(),
             Some("No ritmo · guarda R$ 300/mês, precisa de R$ 267")
@@ -1318,22 +1306,23 @@ mod tests {
         assert!(cost.parts.iter().all(|p| p.average_label == MASK));
         // Caixinhas: saldo, "faltam", "de R$ X · 47%" e o ritmo.
         assert!(v.pots.iter().all(|p| p.balance == MASK));
-        let with_goal = v
-            .pots
+        let foot = v
+            .pot_foots
             .iter()
-            .find(|p| p.meta_right.is_some())
+            .find(|f| f.right.is_some())
             .expect("meta");
-        let right = with_goal.meta_right.as_deref().unwrap_or_default();
-        // A porcentagem fica visivel: so o "de R$ X" vira a mascara.
-        let shown_right = shown
-            .pots
+        let shown_foot = shown
+            .pot_foots
             .iter()
-            .find(|p| p.id == with_goal.id)
-            .and_then(|p| p.meta_right.clone())
-            .unwrap_or_default();
-        let pct = shown_right.rsplit(" · ").next().unwrap_or_default();
+            .find(|f| {
+                f.left
+                    .starts_with(foot.left.split(" de ").next().unwrap_or_default())
+            })
+            .expect("mesma caixinha");
+        // A porcentagem fica visivel: so o "de R$ X" vira a mascara.
+        let pct = shown_foot.left.split(" de ").next().unwrap_or_default();
         assert!(pct.ends_with('%'), "{pct}");
-        assert_eq!(right, format!("de {MASK} · {pct}"));
+        assert_eq!(foot.left, format!("{pct} de {MASK}"));
         // Grafico e movimentos.
         assert_eq!(v.y_labels, [AXIS_MASK; 3]);
         assert_eq!(v.y_labels_plain, [AXIS_MASK; 3]);

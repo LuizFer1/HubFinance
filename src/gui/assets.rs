@@ -20,10 +20,6 @@ pub const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/icons/arrow-down-left.svg"),
     ),
     (
-        "icons/arrow-down-left-w1_8.svg",
-        include_bytes!("../../assets/icons/arrow-down-left-w1_8.svg"),
-    ),
-    (
         "icons/arrow-up-right.svg",
         include_bytes!("../../assets/icons/arrow-up-right.svg"),
     ),
@@ -52,24 +48,12 @@ pub const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/icons/calendar.svg"),
     ),
     (
-        "icons/car.svg",
-        include_bytes!("../../assets/icons/car.svg"),
-    ),
-    (
-        "icons/cart.svg",
-        include_bytes!("../../assets/icons/cart.svg"),
-    ),
-    (
         "icons/chart-bars.svg",
         include_bytes!("../../assets/icons/chart-bars.svg"),
     ),
     (
         "icons/check.svg",
         include_bytes!("../../assets/icons/check.svg"),
-    ),
-    (
-        "icons/check-w2_6.svg",
-        include_bytes!("../../assets/icons/check-w2_6.svg"),
     ),
     (
         "icons/check-w3.svg",
@@ -84,10 +68,6 @@ pub const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/icons/chevron-down.svg"),
     ),
     (
-        "icons/chevron-down-w2_4.svg",
-        include_bytes!("../../assets/icons/chevron-down-w2_4.svg"),
-    ),
-    (
         "icons/chevron-left.svg",
         include_bytes!("../../assets/icons/chevron-left.svg"),
     ),
@@ -100,20 +80,12 @@ pub const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/icons/close.svg"),
     ),
     (
-        "icons/close-w4.svg",
-        include_bytes!("../../assets/icons/close-w4.svg"),
-    ),
-    (
         "icons/copy.svg",
         include_bytes!("../../assets/icons/copy.svg"),
     ),
     (
         "icons/copy-w2.svg",
         include_bytes!("../../assets/icons/copy-w2.svg"),
-    ),
-    (
-        "icons/credit-card.svg",
-        include_bytes!("../../assets/icons/credit-card.svg"),
     ),
     (
         "icons/dashboard.svg",
@@ -140,24 +112,12 @@ pub const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/icons/folder.svg"),
     ),
     (
-        "icons/gift.svg",
-        include_bytes!("../../assets/icons/gift.svg"),
-    ),
-    (
         "icons/globe.svg",
         include_bytes!("../../assets/icons/globe.svg"),
     ),
     (
         "icons/half-circle-warning.svg",
         include_bytes!("../../assets/icons/half-circle-warning.svg"),
-    ),
-    (
-        "icons/heart.svg",
-        include_bytes!("../../assets/icons/heart.svg"),
-    ),
-    (
-        "icons/hub.svg",
-        include_bytes!("../../assets/icons/hub.svg"),
     ),
     (
         "icons/info.svg",
@@ -192,10 +152,6 @@ pub const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/icons/pie.svg"),
     ),
     (
-        "icons/plane.svg",
-        include_bytes!("../../assets/icons/plane.svg"),
-    ),
-    (
         "icons/plus.svg",
         include_bytes!("../../assets/icons/plus.svg"),
     ),
@@ -220,10 +176,6 @@ pub const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/icons/repeat.svg"),
     ),
     (
-        "icons/repeat-w2.svg",
-        include_bytes!("../../assets/icons/repeat-w2.svg"),
-    ),
-    (
         "icons/scale.svg",
         include_bytes!("../../assets/icons/scale.svg"),
     ),
@@ -240,16 +192,8 @@ pub const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/icons/shield-check.svg"),
     ),
     (
-        "icons/shield-w2.svg",
-        include_bytes!("../../assets/icons/shield-w2.svg"),
-    ),
-    (
         "icons/sparkle.svg",
         include_bytes!("../../assets/icons/sparkle.svg"),
-    ),
-    (
-        "icons/sparkle-w1_8.svg",
-        include_bytes!("../../assets/icons/sparkle-w1_8.svg"),
     ),
     (
         "icons/status-arc.svg",

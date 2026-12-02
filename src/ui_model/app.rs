@@ -237,8 +237,6 @@ pub struct App {
     pub(crate) avatars: HashMap<String, Avatar>,
     /// Qual campo mostra "Copiado" e ate quando.
     pub(crate) copied: Option<(CopyTarget, Instant)>,
-    /// Linha sob o mouse em "Usuarios conectados" (hover de 4 %).
-    pub(crate) hover_row: Option<String>,
     /// Modal "Remover ...?" (ou "Dados de ...", para aparelho ja removido) aberto.
     pub(crate) confirm_remove: Option<RemoveDialog>,
     pub(crate) pending_removal: Option<PendingRemoval>,
@@ -270,9 +268,6 @@ pub struct App {
     /// O Dashboard do redesenho (`dashboard::desk`), recalculado junto com `dashboard`: a tela
     /// so le este modelo, nunca o dataset.
     pub(crate) desk: DeskView,
-    /// "Ver todas as N" de "Próximas saídas" abriu a lista no lugar. Volta a fechar ao trocar
-    /// de mes ou de conta, nao a cada sync (fecharia na cara de quem esta lendo).
-    pub(crate) upcoming_expanded: bool,
     pub(crate) transactions: TransactionsView,
     /// Tela Reservas: sem mes escolhido (saldos sao acumulados), so depende de dados e "hoje".
     pub(crate) reserves: ReservesView,
@@ -612,7 +607,6 @@ impl App {
             people: Vec::new(),
             avatars: HashMap::new(),
             copied: None,
-            hover_row: None,
             confirm_remove: None,
             pending_removal: None,
             orphans_postponed: false,
@@ -625,7 +619,6 @@ impl App {
             filters: Filters::default(),
             dashboard: GrafiteView::default(),
             desk: DeskView::default(),
-            upcoming_expanded: false,
             transactions: TransactionsView::default(),
             reserves: ReservesView::default(),
             analysis: crate::advisor::Analysis::default(),
@@ -998,7 +991,6 @@ impl App {
         // volta automatica a Pessoal feita por `rebuild`).
         self.visible_rows = PAGE_STEP;
         self.cat_menu_open = false;
-        self.upcoming_expanded = false;
     }
 
     /// Muda os filtros e recalcula so se mudaram de fato.
@@ -1421,7 +1413,6 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             if app.month_idx > 0 {
                 app.month_idx -= 1;
                 app.visible_rows = PAGE_STEP;
-                app.upcoming_expanded = false;
                 app.rebuild();
             }
             vec![]
@@ -1430,7 +1421,6 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             if app.month_idx + 1 < app.months.len() {
                 app.month_idx += 1;
                 app.visible_rows = PAGE_STEP;
-                app.upcoming_expanded = false;
                 app.rebuild();
             }
             vec![]
@@ -1440,7 +1430,6 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             if app.month_idx != last {
                 app.month_idx = last;
                 app.visible_rows = PAGE_STEP;
-                app.upcoming_expanded = false;
                 app.rebuild();
             }
             vec![]
@@ -2085,9 +2074,6 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             // So um "Desfazer" por vez: o anterior (de conversa ou de aparelho) vai agora, e o
             // toast passa a ser desta.
             app.commit_pending();
-            if app.hover_row.as_deref() == Some(id.as_str()) {
-                app.hover_row = None;
-            }
             app.pending_removal = Some(PendingRemoval {
                 target_id: id,
                 toast: "Conversa apagada".to_string(),
@@ -3402,20 +3388,16 @@ pub(crate) mod tests {
         let last = app.months.len() - 1;
         // Ja no ultimo mes: nao mexe em nada (nem no que o usuario carregou).
         app.visible_rows = 100;
-        app.upcoming_expanded = true;
         let _ = update(&mut app, Msg::CurrentMonth);
         assert_eq!(app.month_idx, last);
         assert_eq!(app.visible_rows, 100);
-        assert!(app.upcoming_expanded);
-        // Longe do ultimo: vai a ele, zera a paginacao e recolhe "Proximas saidas".
+        // Longe do ultimo: vai a ele, zera a paginacao.
         let _ = update(&mut app, Msg::PrevMonth);
         let _ = update(&mut app, Msg::PrevMonth);
         app.visible_rows = 150;
-        app.upcoming_expanded = true;
         let _ = update(&mut app, Msg::CurrentMonth);
         assert_eq!(app.month_idx, last);
         assert_eq!(app.visible_rows, PAGE_STEP);
-        assert!(!app.upcoming_expanded);
     }
 
     #[test]
@@ -5135,15 +5117,6 @@ pub(crate) mod tests {
             app.pending_removal.as_ref().unwrap().device_id(),
             Some("D1")
         );
-    }
-
-    #[test]
-    fn esconder_a_conversa_limpa_o_hover_da_linha() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut app, _rx) = assistant_app(dir.path(), local_settings(Some("m")));
-        app.hover_row = Some("C1".into());
-        let _ = update(&mut app, Msg::AskDeleteConversation("C1".into()));
-        assert_eq!(app.hover_row, None);
     }
 
     #[test]

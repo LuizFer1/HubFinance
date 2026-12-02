@@ -132,19 +132,6 @@ fn weekday(date: Date) -> &'static str {
     WEEKDAY_SHORT[usize::from(date.weekday().number_days_from_sunday())]
 }
 
-/// "Qui, 24 de setembro": cabecalho do grupo do dia.
-pub fn day_heading(date: &str) -> String {
-    match parse_date(date) {
-        Some(d) => format!(
-            "{}, {} de {}",
-            weekday(d),
-            d.day(),
-            LONG[usize::from(u8::from(d.month())) - 1]
-        ),
-        None => date.to_string(),
-    }
-}
-
 /// Cabecalho do grupo do dia na tabela de Lancamentos: "Hoje · sex, 27 nov", "Ontem · qui, 26
 /// nov" e, nos demais, "Qua, 25 nov". Data invalida volta crua. `today` entra por parametro
 /// (nunca o relogio): e o mesmo "hoje" que o resto do modelo usa.
@@ -380,8 +367,6 @@ mod tests {
     #[test]
     fn cabecalho_do_dia_e_data_curta() {
         // 2026-09-24 e quinta.
-        assert_eq!(day_heading("2026-09-24"), "Qui, 24 de setembro");
-        assert_eq!(day_heading("2026-02-31"), "2026-02-31");
         assert_eq!(short_date("2026-09-24"), "Qui, 24 set");
         assert_eq!(short_date("2026-01-04"), "Dom, 4 jan");
         assert_eq!(short_date("2026-08-01"), "Sáb, 1 ago");

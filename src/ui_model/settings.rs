@@ -299,6 +299,41 @@ mod tests {
     }
 
     #[test]
+    fn resumo_do_assistente_por_escolha() {
+        let parts = |s: &Settings| {
+            let (head, model, tail) = assistant_parts(s);
+            (head, model, tail)
+        };
+        let mut s = Settings::default();
+        assert_eq!(
+            parts(&s),
+            ("Desligado · só os achados, sem conversa".into(), None, "")
+        );
+        s.provider = ProviderChoice::Local;
+        assert_eq!(
+            parts(&s),
+            ("Ollama local · nenhum modelo escolhido".into(), None, "")
+        );
+        s.local.model = Some("llama3.1:8b".into());
+        assert_eq!(
+            parts(&s),
+            ("Ollama local".into(), Some("llama3.1:8b".into()), "")
+        );
+        s.provider = ProviderChoice::Cloud;
+        s.cloud.model = "x/y".into();
+        assert_eq!(
+            parts(&s),
+            (
+                "OpenRouter".into(),
+                Some("x/y".into()),
+                " · envio desligado"
+            )
+        );
+        s.cloud.enabled = true;
+        assert_eq!(parts(&s), ("OpenRouter".into(), Some("x/y".into()), ""));
+    }
+
+    #[test]
     fn o_que_sai_so_diz_nuvem_quando_a_nuvem_e_o_destino() {
         let mut s = Settings::default();
         let off = leave_lines(&s);

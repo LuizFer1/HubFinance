@@ -7,7 +7,6 @@ use super::aggregate::{NO_CATEGORY_COLOR, NO_CATEGORY_NAME, Totals, in_month, so
 use super::contract::{Kind, ReportState};
 use super::dataset::{Dataset, Transaction};
 use super::money::Money;
-use super::periods::day_heading;
 
 /// Chave de "Sem categoria" no filtro e de "Sem autor" nos chips: string vazia, que nenhum
 /// id de 26 caracteres colide.
@@ -102,8 +101,6 @@ pub struct ListRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DayGroup {
     pub date: String,
-    /// "Qui, 24 de setembro".
-    pub heading: String,
     /// "Hoje · sex, 27 nov" / "Ontem · qui, 26 nov" / "Qua, 25 nov" (o cabecalho da GUI nova).
     /// `list_month` nao conhece "hoje": quem monta a tela (`build_transactions`) preenche.
     pub day_label: String,
@@ -183,7 +180,6 @@ pub fn list_month(dataset: &Dataset, month: &str, filters: &Filters, m: Money) -
             }
             _ => groups.push(DayGroup {
                 date: tx.occurred_on.clone(),
-                heading: day_heading(&tx.occurred_on),
                 day_label: String::new(),
                 net_minor: signed,
                 net: String::new(),
@@ -452,7 +448,6 @@ mod tests {
                 "2026-09-05"
             ]
         );
-        assert_eq!(view.groups[0].heading, "Qui, 24 de setembro");
         assert_eq!(view.groups[0].net_minor, -47_000);
         assert_eq!(view.groups[4].net_minor, 650_000);
         assert_eq!(view.totals.income_minor, 650_000);
@@ -485,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn filtro_de_autor_e_tipo() {
+    fn filtro_de_autor() {
         let ds = fixtures();
         let ana = list_month(&ds, "2026-09", &filters(None, &["U1"]), Money::SHOWN);
         assert_eq!(ids(&ana), vec!["T10", "T08", "T06"]);

@@ -620,10 +620,6 @@ pub struct PotRow {
     pub due_month: Option<String>,
     /// Preenchimento da barra (0..=1); `None` sem meta (sem barra).
     pub progress: Option<f32>,
-    /// "até jul 2027 · faltam R$ 2.650", "faltam R$ 300", "até nov 2026" ou "sem meta".
-    pub meta_left: String,
-    /// "de R$ 5.000,00 · 47%"; so com meta.
-    pub meta_right: Option<String>,
     pub pace: Pace,
     /// `pace_label(pace)`; `None` = sem linha de ritmo.
     pub pace_label: Option<String>,
@@ -652,15 +648,6 @@ pub fn pot_row(
         r.recurring_amount_minor,
         current,
     );
-    let remaining = goal.map(|g| g.saturating_sub(balance)).filter(|v| *v > 0);
-    let faltam = remaining.map(|v| format!("faltam {}", m.whole(v)));
-    let meta_left = match (due.as_deref(), faltam) {
-        (Some(d), Some(f)) => format!("até {} · {f}", month_short_year(d)),
-        (Some(d), None) => format!("até {}", month_short_year(d)),
-        (None, Some(f)) => f,
-        (None, None) if goal.is_some() => "sem prazo".to_string(),
-        (None, None) => "sem meta".to_string(),
-    };
     PotRow {
         id: r.id.clone(),
         name: r.name.clone(),
@@ -670,30 +657,9 @@ pub fn pot_row(
         balance: m.brl(balance),
         goal_minor: goal,
         progress: goal.map(|g| (balance as f64 / g as f64).clamp(0.0, 1.0) as f32),
-        meta_right: goal.map(|g| {
-            format!(
-                "de {} · {}%",
-                m.brl(g),
-                // Piso, como o `percent` de reserve-detail.tsx: 100% so quando a meta fecha de
-                // fato.
-                (balance as f64 / g as f64 * 100.0).floor() as i64
-            )
-        }),
-        meta_left,
         pace_label: pace_label(&pace, m),
         pace,
         due_month: due,
-    }
-}
-
-/// "3 com objetivo" ou "3 com objetivo · 1 sem meta".
-pub fn pots_note(pots: &[PotRow]) -> String {
-    let with = pots.iter().filter(|p| p.goal_minor.is_some()).count();
-    let without = pots.len() - with;
-    if without == 0 {
-        format!("{with} com objetivo")
-    } else {
-        format!("{with} com objetivo · {without} sem meta")
     }
 }
 
@@ -1658,24 +1624,13 @@ mod tests {
         let p1 = row("RP1");
         assert_eq!(p1.balance_minor, 235_000);
         assert!((p1.progress.unwrap() - 0.47).abs() < 1e-6);
-        assert_eq!(p1.meta_left, "até jul 2027 · faltam R$ 2.650");
-        assert_eq!(p1.meta_right.as_deref(), Some("de R$ 5.000,00 · 47%"));
         assert_eq!(p1.icon, "plane");
         assert_eq!(p1.color, ReserveColor::Token("sky".into()));
-        assert_eq!(
-            row("RP2").meta_right.as_deref(),
-            Some("de R$ 2.400,00 · 16%")
-        );
-        assert_eq!(row("RP3").meta_right.as_deref(), Some("de R$ 800,00 · 47%"));
         let p4 = row("RP4");
-        assert_eq!(p4.meta_left, "sem meta");
-        assert_eq!(p4.meta_right, None);
         assert_eq!(p4.progress, None);
         assert_eq!(pace_label(&p4.pace, Money::SHOWN), None);
         let p6 = row("RP6");
-        assert_eq!(p6.meta_left, "até nov 2026");
         assert_eq!(p6.progress, Some(1.0));
-        assert_eq!(p6.meta_right.as_deref(), Some("de R$ 500,00 · 100%"));
         assert_eq!(
             pace_label(&p6.pace, Money::SHOWN).as_deref(),
             Some("Meta alcançada")
@@ -1692,11 +1647,12 @@ mod tests {
         add_reserve(&mut ds, "RP7", pot(json!(30_000), json!(null)));
         add_reserve(&mut ds, "RP8", pot(json!(null), json!("2027-03")));
         let only_goal = pot_row(&ds, &ds.reserves["RP7"], NOW, None, Money::SHOWN);
-        assert_eq!(only_goal.meta_left, "faltam R$ 300");
-        assert_eq!(only_goal.meta_right.as_deref(), Some("de R$ 300,00 · 0%"));
+        assert_eq!(only_goal.goal_minor, Some(30_000));
+        assert_eq!(only_goal.due_month, None);
+        assert_eq!(only_goal.progress, Some(0.0));
         let only_due = pot_row(&ds, &ds.reserves["RP8"], NOW, None, Money::SHOWN);
-        assert_eq!(only_due.meta_left, "até mar 2027");
-        assert_eq!(only_due.meta_right, None);
+        assert_eq!(only_due.goal_minor, None);
+        assert_eq!(only_due.due_month.as_deref(), Some("2027-03"));
         assert_eq!(only_due.progress, None);
     }
 
@@ -1717,7 +1673,6 @@ mod tests {
         assert_eq!(p.icon, "lifebuoy");
         assert_eq!(p.color, ReserveColor::Accent);
         assert_eq!(p.due_month, None);
-        assert_eq!(p.meta_left, "faltam R$ 3.900");
     }
 
     fn informed_json(
@@ -1837,25 +1792,6 @@ mod tests {
             assert_eq!(e.eta, EmergencyEta::NoGoal);
             assert_eq!(emergency_goal(&ds, &ds.reserves["RE1"], NOW), 0);
         }
-    }
-
-    #[test]
-    fn nota_das_caixinhas() {
-        let ds = fixtures_with_reserves();
-        let (_, rest) = ordered(&ds);
-        let rows: Vec<PotRow> = rest
-            .iter()
-            .map(|r| pot_row(&ds, r, NOW, None, Money::SHOWN))
-            .collect();
-        assert_eq!(pots_note(&rows), "4 com objetivo · 1 sem meta");
-        let with_goal: Vec<PotRow> = rows
-            .iter()
-            .filter(|p| p.goal_minor.is_some())
-            .take(3)
-            .cloned()
-            .collect();
-        assert_eq!(pots_note(&with_goal), "3 com objetivo");
-        assert_eq!(pots_note(&[]), "0 com objetivo");
     }
 
     #[test]

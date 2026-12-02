@@ -6,7 +6,7 @@
 //! sem janela, sobre funcoes puras.
 //!
 //! Sem `#![allow(dead_code)]` no modulo: o que ainda nao tem uso numa tela leva a marca por
-//! item, apontando a tarefa que o usa (ou a 39a, que remove o que sobrar).
+//! item, com o motivo.
 
 pub mod avatar;
 pub mod badge;

@@ -2107,6 +2107,11 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(f.installment_plan(), None);
+        // Chave ausente (e nao so nula): linha de app antigo.
+        let sem_chave = r#"{ "frequency": "monthly", "scheduleType": "dayOfMonth",
+            "scheduleN": 27, "amountMinor": 100, "installments": 4 }"#;
+        let f = parse_recurrence(sem_chave).unwrap();
+        assert_eq!(f.installment_plan(), None);
     }
 
     #[test]

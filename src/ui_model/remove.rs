@@ -91,7 +91,7 @@ pub struct Line {
 }
 
 /// As linhas do design e o total. O total e a soma de **tudo** o que a escrita apaga (metas,
-/// lancamentos, reservas e seus movimentos, series e seus reajustes): contar so as cinco linhas
+/// lancamentos e seus pagamentos de fatura, reservas e seus movimentos, series e seus reajustes): contar so as cinco linhas
 /// mostradas faria o numero do botao divergir do que some de fato.
 pub fn erase_lines(d: &DeviceData) -> (Vec<Line>, usize) {
     let mut reserves_note = Vec::new();
@@ -155,7 +155,7 @@ pub fn erase_lines(d: &DeviceData) -> (Vec<Line>, usize) {
 /// movimentos").
 pub fn erase_summary(d: &DeviceData) -> String {
     let (lines, _) = erase_lines(d);
-    // Movimentos e reajustes entram no total do titulo ("Apagar N itens"); sem eles o detalhe
+    // Movimentos, reajustes e pagamentos de fatura entram no total do titulo ("Apagar N itens"); sem eles o detalhe
     // somaria menos que o numero. Uma reserva mantida (count 0) ainda apaga os movimentos do
     // aparelho, entao a linha so com nota segue contando.
     let extra = |label: &str| -> Option<String> {
@@ -697,6 +697,13 @@ mod tests {
             &id("MV", 2),
             json!({ "reserveId": id("RE", 1) }),
         );
+        put_row(
+            &store,
+            A,
+            "invoicePayments",
+            &id("PG", 1),
+            json!({ "paymentMethodId": id("PM", 1) }),
+        );
         put_row(&store, A, "recurrences", &id("RC", 1), json!({}));
         put_row(
             &store,
@@ -733,7 +740,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(usize::try_from(after - before).unwrap(), total);
-        assert_eq!(total, 9);
+        assert_eq!(total, 10);
     }
 
     fn person(name: &str, known: bool) -> Person {

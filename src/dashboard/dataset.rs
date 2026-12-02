@@ -1210,8 +1210,14 @@ mod tests {
 
     /// Serie parcelada do `installments.test.ts` do app: 10 parcelas mensais a partir de 27/nov.
     fn serie_parcelada(start: &str, n: i64) -> Value {
+        // `endOn` = mes da ultima parcela, no mesmo dia da primeira (como o fixture do app).
+        let end = format!(
+            "{}{}",
+            crate::dashboard::periods::shift_month(&start[..7], (n - 1) as i32),
+            &start[7..]
+        );
         json!({ "frequency": "monthly", "startOn": start, "installments": n,
-                "scheduleType": "dayOfMonth", "scheduleN": 27, "endOn": "2027-08-27" })
+                "scheduleType": "dayOfMonth", "scheduleN": 27, "endOn": end })
     }
 
     fn lancamento(recurrence: &str, key: Option<&str>, on: &str) -> Value {

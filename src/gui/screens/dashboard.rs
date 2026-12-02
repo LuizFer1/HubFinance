@@ -684,17 +684,29 @@ fn due_row(t: &'static Tokens, i: usize, d: &DeskDue) -> Div {
         .text_color(t.muted)
         .overflow_hidden()
         .whitespace_nowrap();
-    match (d.detail.is_empty(), &d.recurrence) {
-        (false, Some(_)) => detail = detail.child(SharedString::from(format!("{} ·", d.detail))),
-        (false, None) => detail = detail.child(SharedString::from(d.detail.clone())),
-        (true, _) => {}
+    // Só a forma de pagamento encolhe (com reticências); a recorrência vai inteira, porque
+    // "parcela 2 de 10" cortado em "parcela 2 de 1" seria um número errado. O `overflow_hidden`
+    // da linha é só rede de segurança.
+    if !d.detail.is_empty() {
+        let text = match d.recurrence {
+            Some(_) => format!("{} ·", d.detail),
+            None => d.detail.clone(),
+        };
+        detail = detail.child(
+            div()
+                .min_w_0()
+                .flex_shrink_1()
+                .truncate()
+                .child(SharedString::from(text)),
+        );
     }
     if let Some(r) = &d.recurrence {
-        // Parcela fica sem o icone de repeticao, como no app.
+        // Parcela fica sem o ícone de repetição, como no app.
+        let mut rec = div().flex_none().flex().items_center().gap(px(5.0));
         if !d.installment {
-            detail = detail.child(icon(Icon::Repeat, px(12.0), t.muted));
+            rec = rec.child(icon(Icon::Repeat, px(12.0), t.muted));
         }
-        detail = detail.child(SharedString::from(r.clone()));
+        detail = detail.child(rec.child(SharedString::from(r.clone())));
     }
     div()
         .flex()

@@ -26,12 +26,12 @@ use crate::gui::theme::Tokens;
 use crate::ui_model::analysis::delete_all_label;
 use crate::ui_model::app::{App as Model, CopyTarget, Msg, Screen};
 use crate::ui_model::settings::{
-    FolderTarget, about_lines, assistant_parts, conversations_line, installed_on, leave_lines,
-    path_segments, saved_conversations, sent_line, version_label,
+    FolderTarget, UpdateAction, about_lines, assistant_parts, conversations_line, installed_on,
+    leave_lines, path_segments, saved_conversations, sent_line, update_row, version_label,
 };
 
 /// Handles de foco, na ordem de leitura. Um por controle: o Tab percorre a tela.
-const HANDLES: usize = 16;
+const HANDLES: usize = 18;
 
 pub struct SettingsFocus {
     h: Vec<FocusHandle>,
@@ -62,6 +62,8 @@ const H_COPY_LOGS: usize = 12;
 const H_OPEN_LOGS: usize = 13;
 const H_COPY_URL: usize = 14;
 const H_ENVELOPE: usize = 15;
+const H_AUTO_UPDATE: usize = 16;
+const H_UPDATE_ACTION: usize = 17;
 
 /// `(coluna inicial, final, linha)` da grade: com 3 colunas os cards de preferência ocupam duas
 /// e a pilha Sobre + Saída a terceira; com menos, tudo empilha.
@@ -120,6 +122,7 @@ pub fn render(
         .flex_col()
         .gap(px(20.0))
         .child(about(t, app, state, focus))
+        .child(updates(t, app, state, focus))
         .child(leaves(t, app, state, focus))
         .into_any_element();
     div()
@@ -699,6 +702,85 @@ fn about(t: &'static Tokens, app: &Model, state: &Entity<HubState>, focus: &Sett
         ))
 }
 
+/// Seção "Atualizações" (spec §10.6): o interruptor e a linha de estado com o botão. O texto e o
+/// botão vêm de `update_row`; aqui só se traduz a ação para a `Msg`.
+fn updates(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &SettingsFocus,
+) -> Card {
+    let auto = app.auto_update_pref.unwrap_or(config::AUTO_UPDATE_DEFAULT);
+    let (text, action) = update_row(&app.snapshot.update, auto);
+    let control = action.map(|(label, act)| {
+        let msg = match act {
+            UpdateAction::Check => Msg::CheckUpdate,
+            UpdateAction::Apply => Msg::ApplyUpdate,
+            UpdateAction::OpenPage => Msg::OpenReleases,
+        };
+        let variant = if act == UpdateAction::Apply {
+            Variant::Primary
+        } else {
+            Variant::Outline
+        };
+        let s = state.clone();
+        Button::new("ajustes-atualizacao-acao", label, variant, t)
+            .focus(&focus.h[H_UPDATE_ACTION])
+            .ring_gap(t.surface)
+            .on_click(move |_, cx: &mut App| dispatch_later(&s, msg.clone(), cx))
+            .into_any_element()
+    });
+    let status = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(24.0))
+        .gap_y(px(12.0))
+        .py(px(16.0))
+        .border_t_1()
+        .border_color(t.divider)
+        .child(
+            div()
+                .flex_grow(1.0)
+                .flex_basis(px(260.0))
+                .min_w_0()
+                .text_color(t.muted)
+                .text_size(px(13.0))
+                .line_height(relative(1.5))
+                .child(SharedString::from(text)),
+        )
+        .children(control)
+        .into_any_element();
+    section(
+        t,
+        Icon::Info,
+        "Atualizações",
+        vec![
+            setting_row(
+                t,
+                true,
+                "Atualizar automaticamente",
+                Some(
+                    muted_text(
+                        t,
+                        "Procura versões novas no GitHub e instala quando o hub estiver livre.                          Desligado, o hub não consulta a internet para isso.",
+                    )
+                    .into_any_element(),
+                ),
+                switch(
+                    t,
+                    "ajustes-atualizar-auto",
+                    auto,
+                    &focus.h[H_AUTO_UPDATE],
+                    state,
+                    Msg::SetAutoUpdate,
+                ),
+            ),
+            status,
+        ],
+    )
+}
+
 fn leaves(
     t: &'static Tokens,
     app: &Model,
@@ -880,6 +962,14 @@ mod tests {
                 app.autostart_failed = true;
                 app.releases_open_failed = true;
                 app.confirm_delete_all = Some(Instant::now() + Duration::from_secs(5));
+                mount(app, dark, width);
+                // Atualização pronta, com a opção desligada, e uma que falhou.
+                let mut app = base(dir.path(), 0);
+                app.auto_update_pref = Some(false);
+                app.snapshot.update = crate::hub::snapshot::UpdateStatus::Ready("1.6.0".into());
+                mount(app, dark, width);
+                let mut app = base(dir.path(), 0);
+                app.snapshot.update = crate::hub::snapshot::UpdateStatus::Failed("sem rede".into());
                 mount(app, dark, width);
             }
         }

@@ -8,7 +8,7 @@ use time::{OffsetDateTime, UtcOffset};
 
 use crate::assistant::settings::{ProviderChoice, Settings};
 use crate::config;
-use crate::hub::snapshot::Snapshot;
+use crate::hub::snapshot::{Snapshot, UpdateStatus};
 use crate::ui_model::app::App;
 use crate::ui_model::shell::plural;
 
@@ -101,9 +101,9 @@ pub struct LeaveLine {
     pub leaves: bool,
 }
 
-/// As tres linhas do design. A do assistente so conta como "sai" quando a nuvem e mesmo o
+/// As quatro linhas (tres do design e "Atualizações", spec §10.6). A do assistente so conta como "sai" quando a nuvem e mesmo o
 /// destino: com o assistente desligado ou local, dizer que resumos saem seria mentira.
-pub fn leave_lines(settings: &Settings) -> [LeaveLine; 3] {
+pub fn leave_lines(settings: &Settings) -> [LeaveLine; 4] {
     let cloud = settings.destination().is_some_and(|d| d.is_cloud());
     [
         LeaveLine {
@@ -124,6 +124,12 @@ pub fn leave_lines(settings: &Settings) -> [LeaveLine; 3] {
                 leaves: false,
             }
         },
+        // Sai de verdade (so a consulta e o download); por isso a marca verde, como o sync.
+        LeaveLine {
+            title: "Atualizações",
+            text: "Só a consulta às versões no GitHub e o download da versão nova, e só com a opção ligada ou quando você pede.",
+            leaves: true,
+        },
         LeaveLine {
             title: "Nada mais",
             text: "Lançamentos um a um, descrições, aparelhos e o endereço do hub nunca saem.",
@@ -138,6 +144,50 @@ pub fn sent_line(settings: &Settings) -> &'static str {
         Some(d) if d.is_cloud() => "Só resumos e totais, e só quando você envia uma mensagem.",
         Some(_) => "Nada sai deste computador: o modelo roda aqui.",
         None => "Nada: o assistente está desligado.",
+    }
+}
+
+/// O que o botao da linha de estado da atualizacao faz. Um enum fechado: a tela traduz para a
+/// `Msg` e nunca monta a acao a partir de texto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateAction {
+    /// "Procurar agora" / "Tentar de novo": consulta mesmo com a opcao desligada.
+    Check,
+    /// "Reiniciar e atualizar": entrega o instalador ao auxiliar.
+    Apply,
+    /// "Abrir página da versão": instalacao que so avisa (sem autoinstalacao).
+    OpenPage,
+}
+
+/// Texto e botao da linha de estado (spec §10.6). Sem botao enquanto procura ou baixa: um
+/// segundo pedido no meio so reiniciaria o que ja anda. `auto` so muda o "pronta": com a opcao
+/// desligada o hub nao instala sozinho, e prometer "instala quando estiver livre" seria falso.
+pub fn update_row(
+    status: &UpdateStatus,
+    auto: bool,
+) -> (String, Option<(&'static str, UpdateAction)>) {
+    let check = Some(("Procurar agora", UpdateAction::Check));
+    match status {
+        UpdateStatus::Idle => ("Ainda não procurou atualizações".to_string(), check),
+        UpdateStatus::Checking => ("Procurando…".to_string(), None),
+        UpdateStatus::UpToDate => ("Você tem a versão mais recente".to_string(), check),
+        UpdateStatus::Downloading(v) => (format!("Baixando a versão {v}…"), None),
+        UpdateStatus::Ready(v) => {
+            let text = if auto {
+                format!("A versão {v} está pronta e instala quando o hub estiver livre")
+            } else {
+                format!("A versão {v} está pronta")
+            };
+            (text, Some(("Reiniciar e atualizar", UpdateAction::Apply)))
+        }
+        UpdateStatus::Available(v) => (
+            format!("A versão {v} está disponível"),
+            Some(("Abrir página da versão", UpdateAction::OpenPage)),
+        ),
+        UpdateStatus::Failed(reason) => (
+            crate::ui_model::app::update_failed_line(reason),
+            Some(("Tentar de novo", UpdateAction::Check)),
+        ),
     }
 }
 
@@ -263,7 +313,7 @@ mod tests {
         let off = leave_lines(&s);
         assert!(off[0].leaves);
         assert!(!off[1].leaves);
-        assert!(!off[2].leaves);
+        assert!(!off[3].leaves);
         assert_eq!(sent_line(&s), "Nada: o assistente está desligado.");
         s.provider = ProviderChoice::Local;
         assert!(!leave_lines(&s)[1].leaves);
@@ -276,6 +326,67 @@ mod tests {
         let on = leave_lines(&s);
         assert!(on[1].leaves);
         assert!(sent_line(&s).starts_with("Só resumos e totais"));
+    }
+
+    #[test]
+    fn linha_de_atualizacao_tem_um_caso_por_estado() {
+        use UpdateAction::*;
+        let row = |s: UpdateStatus, auto| update_row(&s, auto);
+        assert_eq!(
+            row(UpdateStatus::Idle, true),
+            (
+                "Ainda não procurou atualizações".into(),
+                Some(("Procurar agora", Check))
+            )
+        );
+        assert_eq!(
+            row(UpdateStatus::Checking, true),
+            ("Procurando…".into(), None)
+        );
+        assert_eq!(
+            row(UpdateStatus::UpToDate, false),
+            (
+                "Você tem a versão mais recente".into(),
+                Some(("Procurar agora", Check))
+            )
+        );
+        assert_eq!(
+            row(UpdateStatus::Downloading("1.6.0".into()), true),
+            ("Baixando a versão 1.6.0…".into(), None)
+        );
+        assert_eq!(
+            row(UpdateStatus::Ready("1.6.0".into()), true),
+            (
+                "A versão 1.6.0 está pronta e instala quando o hub estiver livre".into(),
+                Some(("Reiniciar e atualizar", Apply))
+            )
+        );
+        // Desligado, nada instala sozinho: a frase nao pode prometer isso.
+        assert_eq!(
+            row(UpdateStatus::Ready("1.6.0".into()), false).0,
+            "A versão 1.6.0 está pronta"
+        );
+        assert_eq!(
+            row(UpdateStatus::Available("1.6.0".into()), true),
+            (
+                "A versão 1.6.0 está disponível".into(),
+                Some(("Abrir página da versão", OpenPage))
+            )
+        );
+        assert_eq!(
+            row(UpdateStatus::Failed("sem conexão".into()), true),
+            (
+                "Não deu para atualizar: sem conexão".into(),
+                Some(("Tentar de novo", Check))
+            )
+        );
+    }
+
+    #[test]
+    fn o_que_sai_lista_a_atualizacao() {
+        let lines = leave_lines(&Settings::default());
+        assert_eq!(lines[2].title, "Atualizações");
+        assert!(lines[2].leaves);
     }
 
     #[test]

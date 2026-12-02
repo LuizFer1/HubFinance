@@ -430,11 +430,11 @@ pub enum Msg {
     /// Interruptor "Ocultar valores ao abrir" de Ajustes: unico que grava a preferencia.
     SetHideOnOpen(bool),
     /// Interruptor "Atualizar automaticamente": grava e avisa o nucleo.
-    #[allow(dead_code)] // usado na Tarefa 38
     SetAutoUpdate(bool),
     /// "Reiniciar e atualizar": entrega o instalador ao auxiliar e so entao desliga com ordem.
-    #[allow(dead_code)] // usado na Tarefa 38
     ApplyUpdate,
+    /// "Procurar agora" / "Tentar de novo": acao explicita, vale com a opcao desligada.
+    CheckUpdate,
     /// O auxiliar foi iniciado: agora o hub pode desligar.
     InstallPrepared,
     /// Nao foi possivel preparar o auxiliar: o hub segue ligado e a pessoa ve o motivo.
@@ -1394,6 +1394,13 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
                 app.pairing_seen = true;
             }
             let _ = app.handle.commands.send(Command::IssuePairingToken);
+            vec![]
+        }
+        Msg::CheckUpdate => {
+            let _ = app
+                .handle
+                .commands
+                .send(Command::Update(UpdateCommand::Check));
             vec![]
         }
         Msg::ApplyUpdate => {

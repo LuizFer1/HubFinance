@@ -35,11 +35,17 @@ com um hub de verdade por curl.
   (`meta.hub_device_id`) e `seq` novo; nunca `DELETE`, nunca categorias, formas de pagamento nem
   perfil, nunca por conta própria. O critério de "linha do aparelho" é **provisório, não
   confirmado pelo dono**, e vive numa função só (`owned_by`).
-- **Nada fora da LAN.** Nenhuma dependência que telefone para casa, nenhum relay, nenhuma
-  checagem de versão **pelo processo do hub**: abrir o navegador numa URL fixa é ação do
-  usuário executada pelo sistema. A bandeja, o mutex de instância única e a chave `Run` são
-  Win32 local.
-  **Única exceção: o assistente de análise** (spec 2026-11-25). É o usuário quem decide ligar ou
+- **Nada fora da LAN.** Nenhuma dependência que telefone para casa, nenhum relay. Abrir o
+  navegador numa URL fixa é ação do usuário executada pelo sistema. A bandeja, o mutex de
+  instância única e a chave `Run` são Win32 local. O sync continua só na LAN.
+  **Duas exceções: o assistente de análise e a atualização automática.**
+  **Atualização automática** (spec 2026-11-28, seção 10): o módulo `update/` consulta a API de
+  releases e baixa o instalador do GitHub, só no destino fixo de `config.rs`, e só com a opção
+  "Atualizar automaticamente" ligada (padrão `config::AUTO_UPDATE_DEFAULT`) ou quando o usuário
+  aperta "Procurar agora". O instalador só roda depois de conferida a assinatura ed25519 contra
+  a chave pública embutida (`assets/update.pub`). Em desenvolvimento a consulta automática
+  nunca roda.
+  **Assistente de análise** (spec 2026-11-25). É o usuário quem decide ligar ou
   não a nuvem: ela vem desligada e só envia algo depois que ele liga o interruptor e informa a
   própria chave do OpenRouter. O que sai é o envelope de achados e agregados
   (`assistant::envelope::render`), visto na prévia antes do primeiro envio de cada conversa —

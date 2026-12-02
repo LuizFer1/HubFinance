@@ -49,7 +49,6 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateCommand {
     /// Consulta agora, mesmo com a opcao desligada (acao explicita da pessoa).
-    #[allow(dead_code)] // usado na Tarefa 38
     Check,
     /// Liga/desliga a consulta automatica. Sem `SetAuto(true)` o nucleo nunca consulta sozinho.
     SetAuto(bool),

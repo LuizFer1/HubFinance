@@ -11,8 +11,8 @@ use gpui::{
     relative,
 };
 
-use super::dashboard::mark;
 use super::dashboard::{big_text, card_header, columns};
+use super::mark;
 use crate::dashboard::contract::MovementKind;
 use crate::dashboard::periods::{
     month_label, month_label_capitalized, month_long, month_short, month_short_year,
@@ -201,16 +201,16 @@ pub fn movement_date(occurred_on: &str) -> String {
     }
 }
 
-/// "Guardou · Ana · 25 nov"; sem autor o nome some.
+/// "Guardou · Ana"; sem autor o nome some. A data vai embaixo do valor (como no app): aqui ela
+/// seria a primeira a sumir quando a linha trunca, e no hub ela só aparece nesta linha.
 pub fn movement_meta(row: &MovementRow) -> String {
     let verb = match row.kind {
         MovementKind::Deposit => "Guardou",
         MovementKind::Withdrawal => "Retirou",
     };
-    let date = movement_date(&row.occurred_on);
     match &row.author {
-        Some(a) => format!("{verb} · {} · {date}", a.name),
-        None => format!("{verb} · {date}"),
+        Some(a) => format!("{verb} · {}", a.name),
+        None => verb.to_string(),
     }
 }
 
@@ -1142,68 +1142,17 @@ fn movements_card(t: &'static Tokens, v: &ReservesView) -> AnyElement {
     card.into_any_element()
 }
 
-/// Largura mínima da coluna de texto quando há chip: o "Virou despesa" inteiro (22px de altura,
-/// 10px de padding, 12px semibold) com folga.
-const CHIP_COLUMN_MIN: f32 = 120.0;
-
 fn movement_row(t: &'static Tokens, i: usize, r: &MovementRow) -> Div {
     let (glyph, color, amount_color) = match r.kind {
         MovementKind::Deposit => (Icon::ArrowDownLeft, t.income, t.income),
         MovementKind::Withdrawal => (Icon::ArrowUpRight, t.expense, t.text),
     };
-    // Título e chip na mesma linha, como no app: com `flex_wrap` o chip desce inteiro quando
-    // não cabe ao lado, e quem encolhe (com reticências) são os textos. Sem isso o chip, que
-    // não encolhe, vazava da coluna e passava por cima do valor nas larguras reais.
-    let mut title = div()
+    // Sem `flex_wrap`: o valor nunca muda de lugar. Quem encolhe (com reticências) são o nome
+    // e a meta; o que se perde é o autor, nunca o valor nem a data.
+    let line = div()
         .flex()
-        .flex_wrap()
         .items_center()
-        .gap_x(px(8.0))
-        .gap_y(px(4.0))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .font_weight(fonts::weight(500))
-                .child(SharedString::from(r.reserve_name.clone())),
-        );
-    if let Some(tag) = movement_tag(r) {
-        // Cor só de token neutro: o chip é rótulo, não alerta.
-        title = title.child(mark(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .h(px(22.0))
-                .px(px(10.0))
-                .rounded_full()
-                .border_1()
-                .border_color(t.divider)
-                .text_size(px(12.0))
-                .font_weight(fonts::weight(600))
-                .text_color(t.muted)
-                .child(tag),
-            "mov-chip",
-        ));
-    }
-    // Com chip, a coluna de texto não encolhe abaixo dele: quando ícone, chip e valor não cabem
-    // numa linha só (cartão estreito), o valor desce para a linha de baixo (`flex_wrap`, à
-    // direita com `ml_auto`) em vez de o chip vazar e passar por cima dele.
-    let column = div().flex_1().min_w_0();
-    let column = if r.became_expense {
-        column.min_w(px(CHIP_COLUMN_MIN))
-    } else {
-        column
-    };
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_x(px(12.0))
-        .gap_y(px(4.0))
-        .py(px(11.0))
-        .border_t_1()
-        .border_color(t.divider)
+        .gap(px(12.0))
         .child(
             div()
                 .flex()
@@ -1216,29 +1165,85 @@ fn movement_row(t: &'static Tokens, i: usize, r: &MovementRow) -> Div {
                 .child(icon(glyph, px(16.0), color)),
         )
         .child(mark(
-            column.child(title).child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .mt(px(2.0))
-                    .text_size(px(12.0))
-                    .text_color(t.muted)
-                    .child(SharedString::from(movement_meta(r))),
-            ),
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(fonts::weight(500))
+                        .child(SharedString::from(r.reserve_name.clone())),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .mt(px(2.0))
+                        .text_size(px(12.0))
+                        .text_color(t.muted)
+                        .child(SharedString::from(movement_meta(r))),
+                ),
             "mov-coluna",
         ))
-        .child(mark(
-            div().flex_none().ml_auto().child(
-                Money::new(
-                    SharedString::from(format!("res-mov-{i}")),
-                    r.amount.clone(),
-                    14.0,
-                    t,
-                )
-                .color(amount_color),
-            ),
-            "mov-valor",
-        ))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .flex_none()
+                .child(mark(
+                    div().child(
+                        Money::new(
+                            SharedString::from(format!("res-mov-{i}")),
+                            r.amount.clone(),
+                            14.0,
+                            t,
+                        )
+                        .color(amount_color),
+                    ),
+                    "mov-valor",
+                ))
+                .child(mark(
+                    div()
+                        .mt(px(2.0))
+                        .text_size(px(12.0))
+                        .text_color(t.muted)
+                        .child(SharedString::from(movement_date(&r.occurred_on))),
+                    "mov-data",
+                )),
+        );
+    let row = div()
+        .flex()
+        .flex_col()
+        .py(px(11.0))
+        .border_t_1()
+        .border_color(t.divider)
+        .child(line);
+    match movement_tag(r) {
+        // Linha própria embaixo, alinhada ao texto (ícone 36 + gap 12): ao lado do título o chip
+        // apertava a coluna até vazar sobre o valor nos cartões estreitos. Cor só de token
+        // neutro: o chip é rótulo, não alerta.
+        Some(tag) => row.child(
+            div().flex().w_full().pl(px(48.0)).mt(px(6.0)).child(mark(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .h(px(22.0))
+                    .px(px(10.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(t.divider)
+                    .text_size(px(12.0))
+                    .font_weight(fonts::weight(600))
+                    .text_color(t.muted)
+                    .child(tag),
+                "mov-chip",
+            )),
+        ),
+        None => row,
+    }
 }
 
 #[cfg(test)]
@@ -1343,10 +1348,10 @@ mod tests {
             recurring: false,
             became_expense: false,
         };
-        assert_eq!(movement_meta(&row), "Guardou · Ana · 25 nov");
+        assert_eq!(movement_meta(&row), "Guardou · Ana");
         row.kind = MovementKind::Withdrawal;
         row.author = None;
-        assert_eq!(movement_meta(&row), "Retirou · 25 nov");
+        assert_eq!(movement_meta(&row), "Retirou");
     }
 
     /// Uma linha de movimentação numa largura dada.
@@ -1363,11 +1368,8 @@ mod tests {
         }
     }
 
-    /// O chip "Virou despesa" com autor longo e valor grande, nas larguras reais da linha: fica
-    /// inteiro, dentro da coluna de texto e sem passar por cima do valor.
-    #[test]
-    fn chip_inteiro_e_longe_do_valor() {
-        let row = MovementRow {
+    fn maria() -> MovementRow {
+        MovementRow {
             id: "m".into(),
             occurred_on: "2026-11-25".into(),
             description: "Retirado".into(),
@@ -1383,36 +1385,75 @@ mod tests {
             }),
             recurring: false,
             became_expense: true,
-        };
+        }
+    }
+
+    fn medir(width: f32, names: &[&'static str]) -> Vec<gpui::Bounds<gpui::Pixels>> {
+        let mut cx = TestAppContext::single();
+        let row = maria();
+        let (_view, window) = cx.add_window_view(|_, _| MovementProbe { row, width });
+        window.update(|w, cx| w.draw(cx).clear(cx));
+        names
+            .iter()
+            .map(|n| window.debug_bounds(n).expect(n))
+            .collect()
+    }
+
+    /// O chip "Virou despesa" com autor longo e valor grande, nas larguras reais da linha: fica
+    /// inteiro numa linha própria dentro do card, e o valor fica na linha do título.
+    #[test]
+    fn chip_inteiro_e_longe_do_valor() {
         // NoopTextSystem: 0,6em por caractere, 7,2px a 12px; mais padding e borda.
         let inteiro = "Virou despesa".chars().count() as f32 * 7.2 + 20.0;
         for width in [180.0, 260.0, 360.0] {
-            let mut cx = TestAppContext::single();
-            let row = row.clone();
-            let (_view, window) = cx.add_window_view(|_, _| MovementProbe { row, width });
-            window.update(|w, cx| w.draw(cx).clear(cx));
-            let chip = window.debug_bounds("mov-chip").expect("chip");
-            let col = window.debug_bounds("mov-coluna").expect("coluna");
-            let valor = window.debug_bounds("mov-valor").expect("valor");
+            let b = medir(width, &["mov-chip", "mov-coluna", "mov-valor"]);
+            let (chip, col, valor) = (b[0], b[1], b[2]);
             assert!(
                 f32::from(chip.size.width) >= inteiro - 0.5,
                 "{width}: cortado {chip:?}"
             );
             assert!(
-                chip.origin.x + chip.size.width <= col.origin.x + col.size.width + px(0.5),
-                "{width}: fora da coluna {chip:?} {col:?}"
+                f32::from(chip.origin.x + chip.size.width) <= width + 0.5,
+                "{width}: fora do card {chip:?}"
             );
-            // Disjuntos: o valor pode estar ao lado ou na linha de baixo, nunca por cima.
-            let separados = chip.origin.x + chip.size.width <= valor.origin.x + px(0.5)
-                || valor.origin.y >= chip.origin.y + chip.size.height - px(0.5)
-                || chip.origin.y >= valor.origin.y + valor.size.height - px(0.5);
-            assert!(separados, "{width}: sobre o valor {chip:?} {valor:?}");
-            // E o valor não foi empurrado para fora da linha.
+            // O valor na linha do título (metade de cima da coluna), e o chip abaixo dos dois.
+            assert!(
+                valor.origin.y < col.origin.y + col.size.height / 2.0,
+                "{width}: valor desceu {valor:?}"
+            );
+            assert!(
+                chip.origin.y >= col.origin.y + col.size.height,
+                "{width}: {chip:?}"
+            );
+            assert!(
+                chip.origin.y >= valor.origin.y + valor.size.height,
+                "{width}: {chip:?}"
+            );
             assert!(
                 f32::from(valor.origin.x + valor.size.width) <= width + 0.5,
                 "{width}: valor fora {valor:?}"
             );
         }
+    }
+
+    /// Com "Maria Aparecida" e a coluna de texto da janela padrão de 1440px (~158px), a data
+    /// aparece inteira: ela fica embaixo do valor e não é ela que a meta trunca.
+    #[test]
+    fn data_inteira_com_autor_longo() {
+        let data = movement_date("2026-11-25");
+        // Linha = ícone 36 + gap 12 + coluna + gap 12 + valor (13 caracteres a 14px).
+        let width = 48.0 + 158.0 + 12.0 + 13.0 * 8.4;
+        let b = medir(width, &["mov-coluna", "mov-data"]);
+        let (col, d) = (b[0], b[1]);
+        assert!(
+            (150.0..170.0).contains(&f32::from(col.size.width)),
+            "{col:?}"
+        );
+        assert!(
+            f32::from(d.size.width) >= data.chars().count() as f32 * 7.2 - 0.5,
+            "data cortada: {d:?}"
+        );
+        assert!(f32::from(d.origin.x + d.size.width) <= width + 0.5, "{d:?}");
     }
 
     #[test]

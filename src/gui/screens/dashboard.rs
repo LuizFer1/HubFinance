@@ -10,6 +10,7 @@ use gpui::{
     relative,
 };
 
+use super::mark;
 use crate::dashboard::aggregate::NO_CATEGORY_COLOR;
 use crate::dashboard::desk::{
     DeskBusiness, DeskDelta, DeskDue, DeskEmergency, DeskHistory, DeskHowAmI, DeskMonth,
@@ -664,17 +665,6 @@ fn rise_sentence(t: &Tokens, rise: &DeskRise) -> StyledText {
         ));
     }
     StyledText::new(text).with_highlights(marks)
-}
-
-/// Marca um elemento para o teste de medida; fora de teste não faz nada.
-#[cfg(test)]
-pub(super) fn mark<E: gpui::InteractiveElement>(e: E, name: &'static str) -> E {
-    e.debug_selector(|| name.to_string())
-}
-
-#[cfg(not(test))]
-pub(super) fn mark<E>(e: E, _name: &'static str) -> E {
-    e
 }
 
 /// Linha de "O que vem" (Main): padding 10/0 com `border-top divider`, tile 44x44. Só o tile da

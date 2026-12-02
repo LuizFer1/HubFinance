@@ -6,6 +6,30 @@ Todas as mudanças relevantes do HubFinance ficam aqui. O formato segue o
 
 ## [Não lançado]
 
+Nenhuma mudança no protocolo `/v1`, no banco de sync nem no `assistant.db`.
+
+### Adicionado
+
+- **Interface nova em GPUI** conforme o design "App desktop" (tema escuro e claro, casca com
+  trilho abaixo de 1024 px, grade de 3/2/1 colunas, janela mínima de 960 × 640); substitui a
+  interface em iced.
+- **Nova marca:** logo e ícone do executável, da janela e da bandeja.
+- **Atualização automática assinada:** consulta as releases do GitHub e só instala depois de
+  conferir a assinatura ed25519 contra a chave pública embutida; opção "Atualizar
+  automaticamente" e botão "Procurar agora".
+- **Desligar e ligar o hub** sem sair do processo; **"Tentar de novo"** no erro de boot.
+- **Reservas** com seletor de mês; **Dashboard** com os cards do design.
+- **Certificado:** impressão digital visível na tela de conexão.
+- **Menu da bandeja** do design.
+
+### Alterado
+
+- Pareamento fixo na tela Conexão (sem o diálogo de 3 passos).
+- Remover aparelho em 3 passos, tudo ou nada, com "Desfazer" de 10 s que pausa ao passar o mouse.
+- Tab também foca botões.
+- O tema "Sistema" só acompanha o Windows; em Linux e macOS fica no valor do boot.
+- A interface não mostra fotos de perfil nem de aparelho (só a inicial).
+
 ## [1.5.0] - 2026-11-26
 
 Nenhuma mudança no protocolo `/v1`, no banco de sync nem no `assistant.db`. O `ui.json` ganha

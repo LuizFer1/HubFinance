@@ -1,6 +1,6 @@
 # CLAUDE.md — HubFinance
 
-Hub de sync do HomeFinance: programa desktop em Rust (iced 0.14) que roda no computador do
+Hub de sync do HomeFinance: programa desktop em Rust (GPUI) que roda no computador do
 usuário, guarda a versão mais recente de cada linha que os celulares enviam e devolve a cada um
 o que ele ainda não viu. Chame de **hub**, nunca de servidor.
 
@@ -73,31 +73,34 @@ com um hub de verdade por curl.
   janela.
 - Fechar a janela não desliga o hub quando há bandeja (Windows); só "Desligar o hub" no menu do
   ícone. Sem bandeja (Linux/macOS, ou bandeja que não subiu) fechar desliga. A remoção pendente
-  ("Desfazer") sai antes de fechar a janela e antes do `Shutdown`. Para sair, use `exit()` de
-  `ui/app.rs`, nunca `iced::exit()` solto: sem janela o laço do winit não acorda para ver o
-  pedido de saída.
+  ("Desfazer") sai antes de fechar a janela e antes do `Shutdown`. Para sair, o processo só
+  encerra por `cx.quit()`, disparado pelo `Effect::Exit` (`gui/effects.rs`); nunca saia por
+  outro caminho (`process::exit`, fechar a última janela): sem janela o laço do GPUI segue vivo
+  de propósito, e a bandeja só some se o `Effect::Exit` rodar.
 - A versão é uma só: `version` do `Cargo.toml` (`config::VERSION`); a tag é `v<versão>` e
   `release.yml` falha se diferirem. Toda release tem seção no `CHANGELOG.md`.
 
 ## Layering
 
-`protocol/` é puro (sem rusqlite, axum, tokio, iced). `store/` é o único módulo com rusqlite;
-`server/` o único com axum; `ui/` o único com iced. `gui/` é o único com gpui (migração em andamento, spec 2026-11-28); `HUBFINANCE_UI=gpui` abre a interface nova. `dashboard/` é puro (sem rusqlite, axum, tokio,
-iced): contrato de campos, dataset e agregações; a UI deriva as telas dele. `advisor/` é puro como
+`protocol/` é puro (sem rusqlite, axum, tokio, gpui). `store/` é o único módulo com rusqlite;
+`server/` o único com axum; `gui/` o único com gpui, gpui-component e gpui_platform (spec
+2026-11-28). `ui_model/` é puro (estado `App`, `Msg`, `Effect` e `update`, sem toolkit): a `gui/`
+só lê o `App` e manda `Msg`; os `Effect` são executados em `gui/effects.rs`. `dashboard/` é puro
+(sem rusqlite, axum, tokio, gpui): contrato de campos, dataset e agregações; a UI deriva as telas dele. `advisor/` é puro como
 `dashboard/` (lê só `dashboard/`). `assistant/` é o único módulo além de `store/` com rusqlite, e só
 abre o `assistant.db` (nunca o banco de sync; `store/` nunca abre o dele). `assistant/` e `update/` são os únicos com `ureq` (o cliente de `update/` entra na Tarefa 35; `update/release.rs` é puro e sem `use crate::`, incluído pelos exemplos).
-`ui/` comanda o assistente só por `Command::Assistant` e lê o estado só de `Snapshot.assistant`;
+`gui/` comanda o assistente só por `Command::Assistant` e lê o estado só de `Snapshot.assistant`;
 pode usar os tipos e as funções puras de `assistant/` (envelope, prompt, settings, view). `hub/`
 liga tudo numa thread com runtime tokio e publica `Snapshot` por `watch`; a UI só renderiza o
 snapshot e envia `Command`. `desktop/` é o único com `tray-icon`, `image` e `windows-sys` (bandeja,
 instância única, chave `Run` e a leitura de `HKCU\…\Themes\Personalize\AppsUseLightTheme` para o
-tema "Sistema", consultada pela UI a cada tique porque o `ThemeChanged` do winit não é confiável no
-Windows), sem iced, rusqlite, axum nem tokio; fala com `ui/` por um trait
+tema "Sistema", consultada pela UI periodicamente porque o aviso de troca de tema da janela não é
+confiável no Windows), sem gpui, rusqlite, axum nem tokio; fala com `gui/` por um trait
 (`Desktop`, com `Fake` nos testes) e por um canal de `DesktopEvent`. Tudo que é Win32 fica em
 `cfg(windows)` com um caminho `not(windows)` que compila (o CI roda clippy nos três sistemas);
 nenhum teste cria bandeja, mutex nem valor no registro, nem lê o tema do registro (o `Fake` informa
 `system_dark`). `logging.rs` e `main.rs` são os únicos com
-`tracing-subscriber`/`tracing-appender`; `ui/` abre o navegador só por `open::that_detached` com URL
+`tracing-subscriber`/`tracing-appender`; `gui/` abre o navegador só por `open::that_detached` com URL
 constante de `config.rs`.
 
 ## Convenções

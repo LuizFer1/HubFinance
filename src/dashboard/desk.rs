@@ -283,7 +283,7 @@ pub struct DeskDue {
     pub title: String,
     /// "Pix" (forma de pagamento) ou "Fatura aberta"; vazio sem forma.
     pub detail: String,
-    /// "mensal": só em saída recorrente.
+    /// "mensal" ou "parcela 7 de 15": só em saída recorrente.
     pub recurrence: Option<String>,
     /// "R$ 2.800,00"; "~R$ …" quando o valor é estimativa.
     pub amount: String,
@@ -963,9 +963,12 @@ fn dues(ds: &Dataset, today: &str, days: i64) -> Vec<Due> {
                 .as_deref()
                 .map(|id| ds.payment_method_name(Some(id)))
                 .unwrap_or_default(),
-            recurrence: ds
-                .recurrence_label(Some(&o.recurrence_id))
-                .map(|l| l.to_lowercase()),
+            recurrence: match ds.installment_of(Some(&o.recurrence_id), &o.period) {
+                Some((k, n)) => Some(format!("parcela {k} de {n}")),
+                None => ds
+                    .recurrence_label(Some(&o.recurrence_id))
+                    .map(|l| l.to_lowercase()),
+            },
             title: o
                 .description
                 .clone()
@@ -1629,6 +1632,56 @@ mod tests {
             u.later
                 .as_ref()
                 .is_none_or(|l| l.title != "Fatura Mercado Pago")
+        );
+    }
+
+    #[test]
+    fn o_que_vem_mostra_parcela_k_de_n() {
+        use crate::dashboard::dataset::RawRow;
+        let serie = |id: &str, seq: i64, over: serde_json::Value| {
+            let mut v = serde_json::json!({ "kind": "expense", "description": "Compra",
+                "amountMinor": 5000, "frequency": "monthly", "scheduleType": "dayOfMonth",
+                "scheduleN": 27, "startOn": "2026-11-27", "active": true });
+            for (k, val) in over.as_object().into_iter().flatten() {
+                v[k] = val.clone();
+            }
+            RawRow {
+                table: "recurrences".into(),
+                id: id.into(),
+                deleted_at: None,
+                seq,
+                data: v.to_string(),
+            }
+        };
+        let mut ds = Dataset::default();
+        ds.apply([
+            serie(
+                "01HZZZZZZZZZZZZZZZZZZZZZR1",
+                1,
+                serde_json::json!({ "installments": 10,
+                "description": "Cadeira" }),
+            ),
+            serie(
+                "01HZZZZZZZZZZZZZZZZZZZZZR2",
+                2,
+                serde_json::json!({ "scheduleN": 28,
+                "description": "Internet", "startOn": "2020-01-28" }),
+            ),
+        ]);
+        let u = build_desk(&ds, None, "2026-12-20", "2026-12", false)
+            .upcoming
+            .expect("mes corrente");
+        let got: Vec<(&str, Option<&str>)> = u
+            .items
+            .iter()
+            .map(|d| (d.title.as_str(), d.recurrence.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("Cadeira", Some("parcela 2 de 10")),
+                ("Internet", Some("mensal"))
+            ]
         );
     }
 

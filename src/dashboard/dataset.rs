@@ -14,6 +14,7 @@ use super::contract::{
     RecurrenceRule, ReportState, ReserveKind,
 };
 use super::ids::{stable_entity_id_v1, stable_entity_id_v2};
+use super::schedule::period_of_key;
 
 /// Uma linha como a store guarda: `id` e `deleted_at` vem das colunas ja validadas pela
 /// fatia 1; `data` e o JSON opaco do app.
@@ -385,6 +386,14 @@ impl OccurrenceIndex<'_> {
                 && t.occurrence_key.as_deref().is_none_or(|k| k == key)
         })
     }
+}
+
+/// Competencia da linha: a da chave de ocorrencia quando ha, senao `occurred_on`. Como no
+/// `installmentFor` do app: mudar o dia da parcela nao a transforma em outra parcela.
+pub fn transaction_period(t: &Transaction) -> &str {
+    t.occurrence_key
+        .as_deref()
+        .map_or(t.occurred_on.as_str(), period_of_key)
 }
 
 impl Dataset {
@@ -901,6 +910,27 @@ impl Dataset {
         Some(label.to_string())
     }
 
+    /// Posicao `(k, N)` da parcela da competencia `period`. Acha a serie por id, **viva ou
+    /// apagada**: o `installmentFor` do app nao filtra `isAlive`, e a linha continua sendo a
+    /// parcela daquela compra mesmo depois de a serie sumir.
+    pub fn installment_of(&self, recurrence_id: Option<&str>, period: &str) -> Option<(u8, u8)> {
+        self.recurrences
+            .get(recurrence_id?)?
+            .installment
+            .as_ref()?
+            .position(period)
+    }
+
+    /// Texto da tag de recorrencia de uma linha: "Parcela k/N" quando a serie e parcelada e a
+    /// competencia cai no intervalo; senao o rotulo da frequencia (`recurrence_label`).
+    pub fn row_recurrence_label(&self, t: &Transaction) -> Option<String> {
+        let id = t.recurrence_id.as_deref()?;
+        match self.installment_of(Some(id), transaction_period(t)) {
+            Some((k, n)) => Some(format!("Parcela {k}/{n}")),
+            None => self.recurrence_label(Some(id)),
+        }
+    }
+
     pub fn ignored_total(&self) -> usize {
         self.ignored.values().map(BTreeSet::len).sum()
     }
@@ -1176,6 +1206,171 @@ mod tests {
             ds.recurrence_label(Some(weekly)).as_deref(),
             Some("Recorrente")
         );
+    }
+
+    /// Serie parcelada do `installments.test.ts` do app: 10 parcelas mensais a partir de 27/nov.
+    fn serie_parcelada(start: &str, n: i64) -> Value {
+        json!({ "frequency": "monthly", "startOn": start, "installments": n,
+                "scheduleType": "dayOfMonth", "scheduleN": 27 })
+    }
+
+    fn lancamento(recurrence: &str, key: Option<&str>, on: &str) -> Value {
+        let mut v = tx("Cadeira");
+        v["recurrenceId"] = json!(recurrence);
+        v["occurredOn"] = json!(on);
+        if let Some(k) = key {
+            v["occurrenceKey"] = json!(k);
+        }
+        v
+    }
+
+    fn rotulo(ds: &Dataset, id: &str) -> Option<String> {
+        ds.row_recurrence_label(&ds.transactions[id])
+    }
+
+    #[test]
+    fn rotulo_da_parcela_pela_competencia() {
+        let mut ds = Dataset::default();
+        ds.apply([
+            raw(RECURRENCES, R1, None, 1, serie_parcelada("2026-11-27", 10)),
+            // Data editada: a competencia vem da chave, nao do dia.
+            raw(
+                TRANSACTIONS,
+                "A",
+                None,
+                2,
+                lancamento(R1, Some("R1:2027-01"), "2027-01-30"),
+            ),
+            raw(
+                TRANSACTIONS,
+                "B",
+                None,
+                3,
+                lancamento(R1, None, "2026-11-27"),
+            ),
+            raw(
+                TRANSACTIONS,
+                "C",
+                None,
+                4,
+                lancamento(R1, None, "2027-08-27"),
+            ),
+            raw(
+                TRANSACTIONS,
+                "D",
+                None,
+                5,
+                lancamento(R1, None, "2027-09-27"),
+            ),
+        ]);
+        assert_eq!(rotulo(&ds, "A").as_deref(), Some("Parcela 3/10"));
+        assert_eq!(rotulo(&ds, "B").as_deref(), Some("Parcela 1/10"));
+        assert_eq!(rotulo(&ds, "C").as_deref(), Some("Parcela 10/10"));
+        assert_eq!(rotulo(&ds, "D").as_deref(), Some("Mensal"));
+    }
+
+    #[test]
+    fn parcela_no_dia_31_em_mes_curto() {
+        let mut ds = Dataset::default();
+        ds.apply([
+            raw(RECURRENCES, R1, None, 1, serie_parcelada("2026-01-31", 4)),
+            raw(
+                TRANSACTIONS,
+                "A",
+                None,
+                2,
+                lancamento(R1, None, "2026-02-28"),
+            ),
+        ]);
+        assert_eq!(rotulo(&ds, "A").as_deref(), Some("Parcela 2/4"));
+    }
+
+    #[test]
+    fn serie_comum_e_valor_invalido_continuam_mensal() {
+        let mut ds = Dataset::default();
+        let mut texto = serie_parcelada("2026-11-27", 3);
+        texto["installments"] = json!("3");
+        let mut semanal = serie_parcelada("2026-11-27", 4);
+        semanal["frequency"] = json!("weekly");
+        let mut comum = serie_parcelada("2026-11-27", 3);
+        comum.as_object_mut().unwrap().remove("installments");
+        ds.apply([
+            raw(RECURRENCES, "RA", None, 1, comum),
+            raw(
+                RECURRENCES,
+                "RB",
+                None,
+                2,
+                serie_parcelada("2026-11-27", 49),
+            ),
+            raw(RECURRENCES, "RC", None, 3, texto),
+            raw(RECURRENCES, "RD", None, 4, semanal),
+            raw(
+                TRANSACTIONS,
+                "A",
+                None,
+                5,
+                lancamento("RA", None, "2026-11-27"),
+            ),
+            raw(
+                TRANSACTIONS,
+                "B",
+                None,
+                6,
+                lancamento("RB", None, "2026-11-27"),
+            ),
+            raw(
+                TRANSACTIONS,
+                "C",
+                None,
+                7,
+                lancamento("RC", None, "2026-11-27"),
+            ),
+            raw(
+                TRANSACTIONS,
+                "D",
+                None,
+                8,
+                lancamento("RD", None, "2026-11-27"),
+            ),
+        ]);
+        for id in ["A", "B", "C"] {
+            assert_eq!(rotulo(&ds, id).as_deref(), Some("Mensal"), "{id}");
+        }
+        assert_eq!(rotulo(&ds, "D").as_deref(), Some("Recorrente"));
+    }
+
+    #[test]
+    fn serie_apagada_continua_mostrando_a_parcela() {
+        let mut ds = Dataset::default();
+        let mut comum = serie_parcelada("2026-11-27", 3);
+        comum.as_object_mut().unwrap().remove("installments");
+        ds.apply([
+            raw(
+                RECURRENCES,
+                "RA",
+                Some("x"),
+                1,
+                serie_parcelada("2026-11-27", 10),
+            ),
+            raw(RECURRENCES, "RB", Some("x"), 2, comum),
+            raw(
+                TRANSACTIONS,
+                "A",
+                None,
+                3,
+                lancamento("RA", None, "2026-12-27"),
+            ),
+            raw(
+                TRANSACTIONS,
+                "B",
+                None,
+                4,
+                lancamento("RB", None, "2026-12-27"),
+            ),
+        ]);
+        assert_eq!(rotulo(&ds, "A").as_deref(), Some("Parcela 2/10"));
+        assert_eq!(rotulo(&ds, "B").as_deref(), Some("Recorrente"));
     }
 
     #[test]

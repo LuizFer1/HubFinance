@@ -92,7 +92,7 @@ pub struct ListRow {
     pub payment_name: String,
     /// Chave de icone do app; `circle-dashed` para forma nula ou apagada.
     pub payment_icon: String,
-    /// Tag de recorrencia ("Mensal"...); `None` sem serie.
+    /// Tag de recorrencia ("Mensal"... ou "Parcela 3/10"); `None` sem serie.
     pub recurrence_label: Option<String>,
     /// Transferencia ou oculto: a linha aparece, marcada, mas nao soma.
     pub report_state: Option<ReportState>,
@@ -152,7 +152,7 @@ pub(crate) fn to_row(dataset: &Dataset, tx: &Transaction, m: Money) -> ListRow {
         }),
         payment_name: dataset.payment_method_name(tx.payment_method_id.as_deref()),
         payment_icon: payment.map_or_else(|| NO_PAYMENT_ICON.to_string(), |p| p.icon.clone()),
-        recurrence_label: dataset.recurrence_label(tx.recurrence_id.as_deref()),
+        recurrence_label: dataset.row_recurrence_label(tx),
         report_state: tx.report_state,
     }
 }
@@ -277,6 +277,42 @@ pub fn has_unauthored(dataset: &Dataset, month: &str) -> bool {
 mod tests {
     use super::*;
     use crate::dashboard::fixtures;
+
+    #[test]
+    fn lista_mostra_parcela_k_de_n() {
+        use crate::dashboard::dataset::RawRow;
+        let row = |table: &str, id: &str, seq: i64, data: serde_json::Value| RawRow {
+            table: table.into(),
+            id: id.into(),
+            deleted_at: None,
+            seq,
+            data: data.to_string(),
+        };
+        let mut ds = Dataset::default();
+        ds.apply([
+            row(
+                "recurrences",
+                "01HZZZZZZZZZZZZZZZZZZZZZR1",
+                1,
+                serde_json::json!({ "frequency": "monthly", "startOn": "2026-11-27",
+                    "installments": 10, "scheduleType": "dayOfMonth", "scheduleN": 27 }),
+            ),
+            row(
+                "transactions",
+                "01HZZZZZZZZZZZZZZZZZZZZZT1",
+                2,
+                serde_json::json!({ "kind": "expense", "description": "Cadeira",
+                    "amountMinor": 1000, "occurredOn": "2027-01-30",
+                    "recurrenceId": "01HZZZZZZZZZZZZZZZZZZZZZR1",
+                    "occurrenceKey": "01HZZZZZZZZZZZZZZZZZZZZZR1:2027-01" }),
+            ),
+        ]);
+        let v = list_month(&ds, "2027-01", &Filters::default(), Money::SHOWN);
+        assert_eq!(
+            v.groups[0].rows[0].recurrence_label.as_deref(),
+            Some("Parcela 3/10")
+        );
+    }
 
     /// Fixture Grafite, valores literais: novembro tem 1 entrada e 19 saidas; outubro 1 e 4.
     #[test]

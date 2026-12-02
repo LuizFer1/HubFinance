@@ -393,7 +393,6 @@ impl InstallmentPlan {
     /// Posicao `(k, N)` da parcela da competencia `period` (`YYYY-MM` ou `YYYY-MM-DD`); `None`
     /// fora de 1..=N. Exige mes valido antes: `months_between` devolve 0 para mes invalido, o
     /// que viraria "parcela 1" em silencio.
-    #[allow(dead_code)] // usado na Tarefa H2b
     pub fn position(&self, period: &str) -> Option<(u8, u8)> {
         if !is_iso_month(&self.start_month) {
             return None;

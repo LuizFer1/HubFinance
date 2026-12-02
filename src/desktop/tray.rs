@@ -259,9 +259,9 @@ mod win {
             .map_err(|e| format!("icone da bandeja: {e}"))
     }
 
-    /// Chamar na thread principal, antes de o laco de eventos da janela subir: a crate cria um HWND
-    /// oculto na thread chamadora e as mensagens dele sao entregues pelo laco de mensagens
-    /// da thread principal, que roda nessa mesma thread. Os handlers rodam dentro desse laco e so empurram no canal.
+    /// Chamar na thread principal, antes de a GUI subir: a crate cria um HWND oculto na thread
+    /// que chama, e so o laco de mensagens dessa thread o atende. Se outra thread instalasse a
+    /// bandeja, nada entregaria os cliques. Os handlers so empurram no canal.
     pub fn install(tx: EventSender, taskbar_dark: Option<bool>) -> Result<Tray, String> {
         let icons = PNGS
             .iter()

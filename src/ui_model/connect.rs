@@ -1,6 +1,6 @@
-//! Fluxo "Conectar um celular" e os enderecos do hub, sem toolkit: o estado dos tres passos, os
-//! textos de cada sistema e as URLs que a pessoa digita ou abre no celular. Moram aqui, e nao na
-//! tela, para a interface nova e os testes usarem as mesmas decisoes.
+//! Tela "Conexao" e os enderecos do hub, sem toolkit: o estado do pareamento, os textos de cada
+//! sistema e as URLs que a pessoa digita ou abre no celular. Moram aqui, e nao na tela, para a
+//! interface e os testes usarem as mesmas decisoes.
 
 use std::time::SystemTime;
 
@@ -23,21 +23,21 @@ pub fn hub_url(snap: &Snapshot) -> Option<String> {
         .map(|ip| format!("https://{ip}:{}", snap.https_port))
 }
 
-// ---- o fluxo na tela ----
+// ---- conexao sem aparelho ----
 
-/// Sem aparelho ativo e com o nucleo no ar: o fluxo ocupa a tela, sem modal. No `Starting` a
-/// lista ainda vem vazia do snapshot inicial, e o fluxo piscaria no boot de quem ja tem celular.
+/// Sem aparelho ativo e com o nucleo no ar. No `Starting` a lista ainda vem vazia do snapshot
+/// inicial, e o estado "sem aparelho" piscaria no boot de quem ja tem celular.
 ///
 /// Conta pelo snapshot, e nao pela lista visivel: o aparelho com remocao pendente ainda conta.
-/// Senao o fluxo tomaria a tela durante o "Desfazer", e desfazer o esconderia de novo com o
-/// codigo do passo 3 valendo. O fluxo so substitui a lista depois que a remocao sai.
-pub fn in_screen_case(app: &App) -> bool {
+/// Senao a tela trocaria a lista pelo estado vazio durante o "Desfazer", e desfazer a trocaria
+/// de volta com um codigo de pareamento valendo. So troca depois que a remocao sai.
+pub fn up_without_active_device(app: &App) -> bool {
     is_up(&app.snapshot) && app.snapshot.devices.iter().all(|d| d.revoked)
 }
 
-/// O fluxo esta na tela, no lugar da lista?
-pub fn shows_in_screen_flow(app: &App) -> bool {
-    app.screen == Screen::Connection && in_screen_case(app)
+/// Na tela Conexao e ainda sem nenhum aparelho ativo (o primeiro pareamento esta por vir)?
+pub fn awaiting_first_device(app: &App) -> bool {
+    app.screen == Screen::Connection && up_without_active_device(app)
 }
 
 /// O sistema do celular, para os passos do certificado.
@@ -49,7 +49,7 @@ pub enum PhoneOs {
 }
 
 /// Passos do certificado de cada sistema, do guia que o hub ja servia (`ca_http::guide_html`).
-/// O "abra o app e leia o QR" que fechava cada guia saiu: agora e o passo 3 do fluxo.
+/// O "abra o app e leia o QR" que fechava cada guia saiu: agora e o QR da tela Conexao.
 pub fn certificate_steps(os: PhoneOs) -> &'static [&'static str] {
     match os {
         PhoneOs::Android => &[
@@ -185,7 +185,7 @@ mod tests {
         assert!(android[1].contains("HubFinance-CA.crt"));
         assert!(iphone[0].starts_with("No Safari"));
         assert!(iphone[2].contains("Confiança"));
-        // Ler o QR e o passo 3 do fluxo; os guias nao o repetem mais.
+        // Ler o QR fica na tela Conexao; os guias nao o repetem mais.
         for line in android.iter().chain(iphone) {
             assert!(!line.contains("QR"), "{line}");
         }
@@ -218,18 +218,18 @@ mod tests {
             crate::ui_model::app::tests::app_with(running(vec![]), dir.path().to_path_buf());
         app.refresh_people();
         app.screen = Screen::Connection;
-        assert!(shows_in_screen_flow(&app));
+        assert!(awaiting_first_device(&app));
 
         // No boot (`Starting`) a lista vazia ainda nao quer dizer nada.
         app.snapshot.status = Status::Starting;
-        assert!(!shows_in_screen_flow(&app));
+        assert!(!awaiting_first_device(&app));
 
         app.snapshot = running(vec![device("D1")]);
         app.refresh_people();
-        assert!(!shows_in_screen_flow(&app));
+        assert!(!awaiting_first_device(&app));
         // Em outra tela o fluxo nao aparece.
         app.screen = Screen::Dashboard;
-        assert!(!shows_in_screen_flow(&app));
+        assert!(!awaiting_first_device(&app));
     }
 
     #[test]

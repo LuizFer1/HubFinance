@@ -1,6 +1,6 @@
 //! Integracao com o sistema: bandeja, instancia unica e "iniciar com o Windows". Unico modulo
-//! que conhece `tray-icon`, `image` e `windows-sys`; `gui/` recebe
-//! daqui so mensagens simples por canal. O que decide algo e funcao pura e testada; o que
+//! que conhece `tray-icon`, `image` e `windows-sys`; `gui/` recebe daqui so mensagens simples
+//! por canal. O que decide algo e funcao pura e testada; o que
 //! toca o sistema fica atras de `cfg(windows)` e do trait `Desktop`, para teste nenhum criar
 //! bandeja, mutex nem chave de registro.
 

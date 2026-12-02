@@ -173,8 +173,9 @@ pub enum AnalysisTab {
     Chat,
 }
 
-/// Foto decodificada e o data URI de onde veio: so decodifica de novo quando o URI muda. A
-/// textura do toolkit mora no lado do toolkit, com a mesma chave.
+/// Data URI da foto que ja foi conferida (decodifica). Sobra da iced: a GUI atual nao desenha
+/// fotos (so a inicial), entao nada le o conteudo; guardar o URI so evita conferir de novo o
+/// que nao mudou e deixa a base pronta para quando a GUI voltar a mostrar fotos.
 pub struct Avatar {
     pub uri: String,
 }
@@ -1257,7 +1258,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             // (um aparelho removido pode parear de novo) e so com o nucleo ja no ar antes: no
             // primeiro `Running` depois do boot todo aparelho seria "novo".
             let paired = (is_up(&app.snapshot)
-                && (connect::shows_in_screen_flow(app)
+                && (connect::awaiting_first_device(app)
                     || (app.screen == Screen::Connection && app.snapshot.pairing.is_some())))
             .then(|| {
                 s.devices
@@ -2373,8 +2374,8 @@ fn local_today(offset: UtcOffset) -> String {
 }
 
 /// Fotos de um conjunto (aparelhos ou perfis) a partir dos pares `(chave, data URI)`: reaproveita
-/// a foto quando o URI nao mudou, e so confere o que e novo ou trocou. A textura e refeita no
-/// lado do toolkit, a partir do URI.
+/// a foto quando o URI nao mudou, e so confere o que e novo ou trocou. Hoje ninguem na GUI
+/// consome o resultado (ver `Avatar`); a conferencia ainda descarta assinatura invalida.
 fn sync_avatars(
     mut old: HashMap<String, Avatar>,
     wanted: Vec<(String, String)>,
@@ -2763,18 +2764,44 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn primeiro_aparelho_encerra_o_fluxo_em_tela() {
+    fn remocao_pendente_nao_troca_a_lista_pelo_estado_vazio_e_desfazer_a_mantem() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx, _tx) = app_with(
+            running_with(vec![phone("D1", "Pixel 7")]),
+            dir.path().to_path_buf(),
+        );
+        app.refresh_people();
+        app.screen = Screen::Connection;
+        let _ = update(&mut app, Msg::AskRemove("D1".into()));
+        let _ = update(&mut app, Msg::ConfirmRemove);
+        // Durante o "Desfazer" o aparelho ainda conta: a lista fica.
+        assert!(app.pending_removal.is_some());
+        assert!(!connect::up_without_active_device(&app));
+        assert!(!connect::awaiting_first_device(&app));
+        let _ = update(&mut app, Msg::UndoRemove);
+        assert_eq!(app.pending_removal, None);
+        assert!(!connect::awaiting_first_device(&app));
+        // Depois que a remocao sai e o snapshot a reflete, a tela fica sem aparelho ativo.
+        let mut gone = phone("D1", "Pixel 7");
+        gone.revoked = true;
+        let _ = update(&mut app, Msg::Snapshot(Box::new(running_with(vec![gone]))));
+        assert!(connect::up_without_active_device(&app));
+        assert!(connect::awaiting_first_device(&app));
+    }
+
+    #[test]
+    fn primeiro_aparelho_na_tela_conexao_avisa() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _rx, _tx) = app_with(running_with(vec![]), dir.path().to_path_buf());
         app.screen = Screen::Connection;
-        // Fluxo em tela sem nenhum clique ainda (`connect` vazio): mesmo assim fecha e avisa.
+        // Conexao sem aparelho ativo e sem codigo gerado: o primeiro aparelho ainda avisa.
         let snap = running_with(vec![phone("D1", "Pixel 8")]);
         let _ = update(&mut app, Msg::Snapshot(Box::new(snap)));
         assert_eq!(
             app.notice.as_ref().map(|(text, _)| text.as_str()),
             Some("Pixel 8 conectado")
         );
-        assert!(!connect::shows_in_screen_flow(&app));
+        assert!(!connect::awaiting_first_device(&app));
     }
 
     #[test]
@@ -5709,7 +5736,7 @@ pub(crate) mod tests {
             AreaSet::all()
         );
         let _ = update(&mut app, Msg::RemoveContinue);
-        // O passo 3 traz as contagens nos textos.
+        // O texto do botao traz a contagem de itens.
         let selected = app.confirm_remove.as_ref().unwrap().selected;
         assert_eq!(
             crate::ui_model::remove::confirm_label(&data(), selected, false),

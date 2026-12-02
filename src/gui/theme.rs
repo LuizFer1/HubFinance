@@ -56,6 +56,9 @@ pub struct Tokens {
     pub highlight: Hsla,
     pub on_highlight: Hsla,
     pub on_highlight_muted: Hsla,
+    /// Valor negativo sobre o amarelo (`--color-on-highlight-negative` do app, igual nos dois
+    /// temas): `danger`/`expense` ali ficam ilegiveis.
+    pub on_highlight_negative: Hsla,
     pub income: Hsla,
     pub expense: Hsla,
     pub ok: Hsla,
@@ -103,6 +106,7 @@ fn dark() -> Tokens {
         highlight: rgb(0xE2C15A),
         on_highlight: rgb(0x131313),
         on_highlight_muted: rgb(0x4A3F1A),
+        on_highlight_negative: rgb(0x8A1F14),
         income: rgb(0x8FD3A8),
         expense: rgb(0xE8806F),
         ok: rgb(0x8FD3A8),
@@ -146,6 +150,7 @@ fn light() -> Tokens {
         highlight: rgb(0xDBC276),
         on_highlight: rgb(0x202020),
         on_highlight_muted: rgb(0x4D4014),
+        on_highlight_negative: rgb(0x8A1F14),
         income: rgb(0x17663A),
         expense: rgb(0xD0564A),
         ok: rgb(0x17663A),
@@ -276,6 +281,12 @@ mod tests {
                 |t| t.on_highlight_muted,
                 0x4A3F1A,
                 0x4D4014,
+            ),
+            (
+                "on_highlight_negative",
+                |t| t.on_highlight_negative,
+                0x8A1F14,
+                0x8A1F14,
             ),
             ("income", |t| t.income, 0x8FD3A8, 0x17663A),
             ("expense", |t| t.expense, 0xE8806F, 0xD0564A),

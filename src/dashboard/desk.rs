@@ -125,6 +125,14 @@ pub struct DeskBusiness {
     /// Só com dado real (presunção 3 da spec): o hub não tem transferência marcada nem
     /// recorrência de DAS ligadas ao negócio hoje, então fica `None` e a frase some.
     pub pro_labore: Option<String>,
+    /// "Livre de dívidas" (`freeOfDebt` do app: capital aplicado menos dívidas). `Some` só com
+    /// algum bem ou dívida viva da conta comercial; sem nenhum, a tile some.
+    pub free_of_debt: Option<LabeledValue>,
+    /// Pinta o valor em `on_highlight_negative`, como o app. Oculto fica `false`: a cor diria o
+    /// sinal que a máscara esconde.
+    pub free_of_debt_negative: bool,
+    /// "As dívidas passam do capital" quando negativo (e não oculto, pelo mesmo motivo).
+    pub free_of_debt_note: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -616,6 +624,7 @@ fn business_card(b: &Dataset, today: &str, month: &str, m: Money) -> DeskBusines
             m.axis(avg)
         }
     });
+    let free_negative = p.has_assets_or_debts && p.free_of_debt_minor < 0 && !m.hidden;
     DeskBusiness {
         title: "NEGÓCIO · PJ".to_string(),
         result: lv("Resultado do mês", m.signed(p.result_minor)),
@@ -665,6 +674,11 @@ fn business_card(b: &Dataset, today: &str, month: &str, m: Money) -> DeskBusines
         },
         average,
         pro_labore: None,
+        free_of_debt: p
+            .has_assets_or_debts
+            .then(|| lv("Livre de dívidas", m.signed(p.free_of_debt_minor))),
+        free_of_debt_negative: free_negative,
+        free_of_debt_note: free_negative.then(|| "As dívidas passam do capital".to_string()),
     }
 }
 
@@ -1293,6 +1307,95 @@ mod tests {
         let all = dataset_from(rows);
         let biz = all.for_book(Book::Business);
         (all, biz)
+    }
+
+    /// Bloco Negócio com bens (`equipment`) e dívidas da conta comercial a mais.
+    fn negocio_com(assets: &[i64], debts: &[i64], hidden: bool) -> DeskBusiness {
+        let (mut all, _) = negocio_fixture(None);
+        let row = |table: &str, i: usize, data: serde_json::Value| dataset::RawRow {
+            table: table.into(),
+            id: format!("01KBEM{i:020}"),
+            deleted_at: None,
+            seq: 10_000 + i as i64,
+            data: data.to_string(),
+        };
+        let mut rows = Vec::new();
+        for (i, v) in assets.iter().enumerate() {
+            rows.push(row(
+                dataset::ASSETS,
+                i,
+                json!({ "kind": "equipment", "name": "forno", "valueMinor": v,
+                        "acquiredOn": "2026-08-01", "book": "business" }),
+            ));
+        }
+        for (i, v) in debts.iter().enumerate() {
+            rows.push(row(
+                dataset::DEBTS,
+                100 + i,
+                json!({ "name": "d", "principalMinor": v, "balanceMinor": v,
+                        "book": "business" }),
+            ));
+        }
+        all.apply(rows);
+        let biz = all.for_book(Book::Business);
+        build_desk(
+            &all.for_book(Book::Personal),
+            Some(&biz),
+            GRAFITE_TODAY,
+            "2026-11",
+            hidden,
+        )
+        .business
+        .expect("negocio")
+    }
+
+    #[test]
+    fn negocio_mostra_livre_de_dividas_so_com_bem_ou_divida() {
+        let nada = negocio_com(&[], &[], false);
+        assert_eq!(nada.free_of_debt, None);
+        assert_eq!(nada.free_of_debt_note, None);
+        let bem = negocio_com(&[170_000], &[70_000], false);
+        let free = bem.free_of_debt.as_ref().expect("livre");
+        assert_eq!(
+            (free.label.as_str(), free.value.as_str()),
+            ("Livre de dívidas", "R$ 1.000,00")
+        );
+        assert!(!bem.free_of_debt_negative);
+        assert_eq!(bem.free_of_debt_note, None);
+        let neg = negocio_com(&[10_000], &[25_000], false);
+        assert_eq!(
+            neg.free_of_debt.as_ref().map(|f| f.value.as_str()),
+            Some("\u{2212}R$ 150,00")
+        );
+        assert!(neg.free_of_debt_negative);
+        assert_eq!(
+            neg.free_of_debt_note.as_deref(),
+            Some("As dívidas passam do capital")
+        );
+        // Só dívida também mostra (o app mostra o negativo dela).
+        let so_divida = negocio_com(&[], &[8_000], false);
+        assert_eq!(
+            so_divida.free_of_debt.map(|f| f.value),
+            Some("\u{2212}R$ 80,00".to_string())
+        );
+        // Bens e dívidas não mexem no resultado, no faturado nem nas despesas.
+        assert_eq!(
+            (&neg.result, &neg.income, &neg.expense),
+            (&nada.result, &nada.income, &nada.expense)
+        );
+    }
+
+    #[test]
+    fn livre_de_dividas_oculto_vira_mascara() {
+        let b = negocio_com(&[10_000], &[25_000], true);
+        assert_eq!(
+            b.free_of_debt.as_ref().map(|f| f.value.as_str()),
+            Some(MASK)
+        );
+        // Nem a cor nem a nota contam o sinal escondido.
+        assert!(!b.free_of_debt_negative);
+        assert_eq!(b.free_of_debt_note, None);
+        assert_eq!(leaks(&format!("{b:?}")), None);
     }
 
     #[test]

@@ -1224,9 +1224,27 @@ fn tile(
                 .text_size(px(13.0))
                 .text_color(label_color)
                 .children(dot.map(|c| div().size(px(8.0)).rounded_full().bg(c)))
-                .child(SharedString::from(item.label.clone())),
+                .child(mark(
+                    div()
+                        .min_w_0()
+                        .child(SharedString::from(item.label.clone())),
+                    label_mark(id),
+                )),
         )
-        .child(div().mt(px(mt_)).child(value))
+        .child(
+            div()
+                .mt(px(mt_))
+                .flex()
+                .child(mark(div().flex_none().child(value), id)),
+        )
+}
+
+/// Nome de sonda do rotulo de uma tile (so o teste de medida le).
+fn label_mark(id: &'static str) -> &'static str {
+    match id {
+        "neg-livre" => "neg-livre-rotulo",
+        _ => "tile-rotulo",
+    }
 }
 
 fn how_am_i(
@@ -1469,6 +1487,41 @@ fn business_card(t: &'static Tokens, b: &DeskBusiness, narrow: bool) -> AnyEleme
                     true,
                 )),
         );
+    // "Livre de dividas" em largura inteira abaixo de Faturado/Despesas PJ. Negativo em
+    // `on_highlight_negative`, como o app: e o vermelho escuro que le sobre o amarelo (o
+    // `danger` do resultado nao le, ver acima). O "−" e a nota repetem o aviso sem depender da cor.
+    if let Some(item) = &b.free_of_debt {
+        let value_color = if b.free_of_debt_negative {
+            t.on_highlight_negative
+        } else {
+            ink
+        };
+        card = card.child(
+            div()
+                .child(mark(
+                    tile(
+                        t,
+                        "neg-livre",
+                        item,
+                        None,
+                        (glass, muted),
+                        Some(value_color),
+                        true,
+                    ),
+                    "neg-livre-tile",
+                ))
+                .children(b.free_of_debt_note.as_ref().map(|note| {
+                    mark(
+                        div()
+                            .mt(px(6.0))
+                            .text_size(px(12.0))
+                            .text_color(t.on_highlight_negative)
+                            .child(SharedString::from(note.clone())),
+                        "neg-livre-nota",
+                    )
+                })),
+        );
+    }
     if narrow {
         card = card.child(
             div()
@@ -2021,6 +2074,89 @@ mod tests {
             div()
                 .w(px(self.width))
                 .child(upcoming_card(Tokens::of(true), &self.up))
+        }
+    }
+
+    struct BusinessProbe {
+        b: DeskBusiness,
+        width: f32,
+        narrow: bool,
+    }
+
+    impl Render for BusinessProbe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(self.width))
+                .child(business_card(Tokens::of(true), &self.b, self.narrow))
+        }
+    }
+
+    /// "Livre de dívidas" negativo e grande, nas larguras reais da coluna do card (janela 960,
+    /// 1180 e 1440; conteúdo = janela - 220 - 64, grade de 2 ou 3 colunas com gap 20): rótulo e
+    /// valor inteiros dentro da tile, tile dentro do card e a nota abaixo dela, sem sobrepor.
+    #[test]
+    fn livre_de_dividas_inteiro_nas_larguras_reais() {
+        let valor = "\u{2212}R$ 12.345.678,90";
+        let b = DeskBusiness {
+            title: "NEGÓCIO · PJ".into(),
+            result: LabeledValue {
+                label: "Resultado do mês".into(),
+                value: "R$ 500,00".into(),
+            },
+            income: LabeledValue {
+                label: "Faturado".into(),
+                value: "R$ 800,00".into(),
+            },
+            expense: LabeledValue {
+                label: "Despesas PJ".into(),
+                value: "R$ 300,00".into(),
+            },
+            bars_title: "Resultado PJ · 6 meses".into(),
+            free_of_debt: Some(LabeledValue {
+                label: "Livre de dívidas".into(),
+                value: valor.into(),
+            }),
+            free_of_debt_negative: true,
+            free_of_debt_note: Some("As dívidas passam do capital".into()),
+            ..DeskBusiness::default()
+        };
+        for window in [960.0_f32, 1180.0, 1440.0] {
+            let cols = columns(window);
+            let content = window - 220.0 - 64.0;
+            let width = (content - 20.0 * f32::from(cols - 1)) / f32::from(cols);
+            let mut cx = TestAppContext::single();
+            let probe = BusinessProbe {
+                b: b.clone(),
+                width,
+                narrow: show_narrow_blocks(cols),
+            };
+            let (_view, win) = cx.add_window_view(|_, _| probe);
+            win.update(|w, cx| w.draw(cx).clear(cx));
+            let tile = win.debug_bounds("neg-livre-tile").expect("tile");
+            let val = win.debug_bounds("neg-livre").expect("valor");
+            let rot = win.debug_bounds("neg-livre-rotulo").expect("rotulo");
+            let nota = win.debug_bounds("neg-livre-nota").expect("nota");
+            // NoopTextSystem: 0,6em por caractere; rótulo a 13 px.
+            let rotulo = "Livre de dívidas".chars().count() as f32 * 7.8;
+            assert!(
+                f32::from(rot.size.width) >= rotulo - 0.5,
+                "{window}: {rot:?}"
+            );
+            let right = tile.origin.x + tile.size.width;
+            assert!(rot.origin.x + rot.size.width <= right, "{window}: {rot:?}");
+            assert!(
+                val.origin.x + val.size.width <= right,
+                "{window}: {val:?} {tile:?}"
+            );
+            // Valor abaixo do rótulo, sem sobrepor.
+            assert!(val.origin.y >= rot.origin.y + rot.size.height, "{window}");
+            // Tile dentro do card e nota abaixo da tile.
+            assert!(f32::from(right) <= width + 0.5, "{window}: {tile:?}");
+            assert!(
+                nota.origin.y >= tile.origin.y + tile.size.height,
+                "{window}"
+            );
+            assert!(f32::from(nota.origin.x + nota.size.width) <= width + 0.5);
         }
     }
 

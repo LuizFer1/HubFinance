@@ -26,6 +26,12 @@ pub struct BusinessPanel {
     pub capital_minor: i64,
     /// Soma de `balanceMinor` das dividas vivas (o saldo devedor atual, nao o principal).
     pub debt_minor: i64,
+    /// `freeOfDebt` do app: capital menos dividas; negativo quando as dividas passam do
+    /// capital. Nao e total novo: nao entra em receita, despesa nem resultado.
+    pub free_of_debt_minor: i64,
+    /// Algum bem ou divida viva da conta comercial: sem nenhum, a tela nao mostra o "Livre de
+    /// dividas" (seria um R$ 0,00 sem sentido).
+    pub has_assets_or_debts: bool,
 }
 
 /// Soma dos bens vivos de um tipo. Nao tem recorte de mes: capital e o que o negocio tem
@@ -55,6 +61,18 @@ pub fn business_panel(dataset: &Dataset, month: &str) -> BusinessPanel {
     let investment_minor = capital_of(dataset, AssetKind::Investment);
     let inventory_minor = capital_of(dataset, AssetKind::Inventory);
     let equipment_minor = capital_of(dataset, AssetKind::Equipment);
+    let capital_minor = investment_minor
+        .saturating_add(inventory_minor)
+        .saturating_add(equipment_minor);
+    let debt_minor = debt_total(dataset);
+    let has_assets_or_debts = dataset
+        .assets
+        .values()
+        .any(|a| !a.deleted && a.book == Book::Business)
+        || dataset
+            .debts
+            .values()
+            .any(|d| !d.deleted && d.book == Book::Business);
     BusinessPanel {
         income_minor: month_totals.income_minor,
         expense_minor: month_totals.expense_minor,
@@ -62,10 +80,10 @@ pub fn business_panel(dataset: &Dataset, month: &str) -> BusinessPanel {
         investment_minor,
         inventory_minor,
         equipment_minor,
-        capital_minor: investment_minor
-            .saturating_add(inventory_minor)
-            .saturating_add(equipment_minor),
-        debt_minor: debt_total(dataset),
+        capital_minor,
+        debt_minor,
+        free_of_debt_minor: capital_minor.saturating_sub(debt_minor),
+        has_assets_or_debts,
     }
 }
 
@@ -301,5 +319,146 @@ mod tests {
         // A visao pessoal, mesmo passada por engano, da zero.
         let personal = business_panel(&ds.for_book(Book::Personal), "2026-09");
         assert_eq!(personal, BusinessPanel::default());
+    }
+
+    fn free_of(rows: Vec<RawRow>) -> BusinessPanel {
+        let mut ds = Dataset::default();
+        ds.apply(rows);
+        panel(&ds)
+    }
+
+    #[test]
+    fn livre_de_dividas_e_capital_menos_dividas() {
+        let p = free_of(vec![
+            raw(
+                ASSETS,
+                "A1",
+                false,
+                1,
+                asset("investment", 100_000, "business"),
+            ),
+            raw(
+                ASSETS,
+                "A2",
+                false,
+                2,
+                asset("equipment", 70_000, "business"),
+            ),
+            raw(DEBTS, "D1", false, 3, debt(50_000, "business")),
+            raw(DEBTS, "D2", false, 4, debt(20_000, "business")),
+        ]);
+        assert_eq!(p.free_of_debt_minor, p.capital_minor - p.debt_minor);
+        assert_eq!(p.free_of_debt_minor, 100_000);
+        assert!(p.has_assets_or_debts);
+    }
+
+    #[test]
+    fn livre_negativo() {
+        let p = free_of(vec![
+            raw(
+                ASSETS,
+                "A1",
+                false,
+                1,
+                asset("inventory", 10_000, "business"),
+            ),
+            raw(DEBTS, "D1", false, 2, debt(25_000, "business")),
+        ]);
+        assert_eq!(p.free_of_debt_minor, -15_000);
+    }
+
+    #[test]
+    fn sem_bens_nem_dividas_e_zero_so_dividas_e_negativo() {
+        let empty = free_of(vec![]);
+        assert_eq!(empty.free_of_debt_minor, 0);
+        assert!(!empty.has_assets_or_debts);
+        let only = free_of(vec![raw(DEBTS, "D1", false, 1, debt(8_000, "business"))]);
+        assert_eq!(only.free_of_debt_minor, -8_000);
+        assert!(only.has_assets_or_debts);
+    }
+
+    #[test]
+    fn linha_apagada_fica_fora_dos_dois_lados() {
+        let p = free_of(vec![
+            raw(
+                ASSETS,
+                "A1",
+                false,
+                1,
+                asset("investment", 10_000, "business"),
+            ),
+            raw(
+                ASSETS,
+                "A2",
+                true,
+                2,
+                asset("investment", 50_000, "business"),
+            ),
+            raw(DEBTS, "D1", false, 3, debt(4_000, "business")),
+            raw(DEBTS, "D2", true, 4, debt(99_000, "business")),
+        ]);
+        assert_eq!(p.free_of_debt_minor, 6_000);
+        // So linhas apagadas: nada vivo, a tile some.
+        let gone = free_of(vec![
+            raw(
+                ASSETS,
+                "A2",
+                true,
+                2,
+                asset("investment", 50_000, "business"),
+            ),
+            raw(DEBTS, "D2", true, 4, debt(99_000, "business")),
+        ]);
+        assert!(!gone.has_assets_or_debts);
+    }
+
+    #[test]
+    fn bem_e_divida_pessoais_ficam_fora() {
+        let p = free_of(vec![
+            raw(
+                ASSETS,
+                "A1",
+                false,
+                1,
+                asset("equipment", 7_000, "business"),
+            ),
+            raw(
+                ASSETS,
+                "A2",
+                false,
+                2,
+                asset("equipment", 30_000, "personal"),
+            ),
+            raw(DEBTS, "D1", false, 3, debt(12_000, "personal")),
+        ]);
+        assert_eq!(p.free_of_debt_minor, 7_000);
+        let personal = free_of(vec![
+            raw(
+                ASSETS,
+                "A2",
+                false,
+                2,
+                asset("equipment", 30_000, "personal"),
+            ),
+            raw(DEBTS, "D1", false, 3, debt(12_000, "personal")),
+        ]);
+        assert!(!personal.has_assets_or_debts);
+    }
+
+    #[test]
+    fn livre_nao_muda_receita_despesa_nem_resultado() {
+        let with = panel(&dataset());
+        let mut only_tx = Dataset::default();
+        only_tx.apply(transactions());
+        let without = panel(&only_tx);
+        assert_ne!(with.free_of_debt_minor, without.free_of_debt_minor);
+        assert_eq!(
+            (with.income_minor, with.expense_minor, with.result_minor),
+            (
+                without.income_minor,
+                without.expense_minor,
+                without.result_minor
+            )
+        );
     }
 }

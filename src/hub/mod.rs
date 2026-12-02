@@ -242,10 +242,11 @@ mod tests {
         let pairing = snap.pairing.unwrap();
         assert_eq!(pairing.token.len(), 6);
         assert!(pairing.qr_url.starts_with("http://"), "{}", pairing.qr_url);
+        // A porta em que o hub de fato escuta: com `?https=0` o app recusaria o QR em silencio.
         assert!(
             pairing
                 .qr_url
-                .contains(&format!("/p/{}?https=", pairing.token)),
+                .ends_with(&format!("/p/{}?https={}", pairing.token, snap.https_port)),
             "{}",
             pairing.qr_url
         );

@@ -31,6 +31,13 @@ pub fn small_currency(size: f32, masked: bool) -> bool {
     size >= 15.0 || masked
 }
 
+/// O "R$" deste valor sai menor? Mascara sempre (o "R$" da mascara nao e numero). `forced`
+/// (`Money::small_currency`) vence `plain`: quem pediu os dois quer a tile compacta do bloco
+/// Negocio, e la o app encolhe o "R$" em qualquer tamanho; `plain` so serve ao texto corrido.
+pub fn shrink_currency(size: f32, masked: bool, plain: bool, forced: bool) -> bool {
+    masked || forced || (!plain && small_currency(size, masked))
+}
+
 /// O corpo e so pontos de mascara (e tem algum): o valor esta oculto.
 pub fn is_masked(body: &str) -> bool {
     !body.is_empty() && body.chars().all(|c| c == '•')
@@ -146,10 +153,7 @@ impl RenderOnce for Money {
         if !parts.sign.is_empty() {
             row = row.child(SharedString::from(parts.sign));
         }
-        if parts.currency
-            && (masked
-                || self.small_currency
-                || (!self.plain_currency && small_currency(size, masked)))
+        if parts.currency && shrink_currency(size, masked, self.plain_currency, self.small_currency)
         {
             row = row.child(
                 div()
@@ -216,6 +220,22 @@ mod tests {
             assert!(!small_currency(z, false), "{z}");
             assert!(small_currency(z, true), "{z} oculto");
         }
+    }
+
+    #[test]
+    fn r_cifrao_forcado_vale_abaixo_de_15_e_vence_o_plain() {
+        assert!(shrink_currency(14.0, false, false, true));
+        assert!(!shrink_currency(14.0, false, false, false));
+        assert!(shrink_currency(14.0, true, false, false));
+        assert!(
+            shrink_currency(14.0, true, true, false),
+            "mascara encolhe ate no plain"
+        );
+        assert!(
+            shrink_currency(20.0, false, true, true),
+            "forced vence plain"
+        );
+        assert!(!shrink_currency(20.0, false, true, false));
     }
 
     #[test]

@@ -436,8 +436,9 @@ fn network_status(ips: &[Ipv4Addr]) -> Status {
 /// serve a um celular, mas o endereco continua valido na propria maquina).
 ///
 /// O guia ignora a query; o leitor de QR do app le `https` para montar o endereco sem supor
-/// 7777 (hub com `HUBFINANCE_PORT` trocada). Vai sempre, mesmo na 7777: o app antigo, que nao
-/// conhece o parametro, so olha o caminho `/p/<token>` e continua lendo o QR.
+/// 7777 (hub com `HUBFINANCE_PORT` trocada). Vai sempre, mesmo na 7777: o QR se descreve
+/// sozinho e nao depende de o padrao dos dois lados continuar igual; o modulo continua em 4 px
+/// (ver `gui/screens/connection.rs`).
 fn qr_url(primary: Option<Ipv4Addr>, http_port: u16, https_port: u16, token: &str) -> String {
     let host = primary.map_or_else(|| "127.0.0.1".to_string(), |ip| ip.to_string());
     format!("http://{host}:{http_port}/p/{token}?https={https_port}")

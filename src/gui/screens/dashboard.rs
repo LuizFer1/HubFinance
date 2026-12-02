@@ -1557,7 +1557,9 @@ fn business_card(t: &'static Tokens, b: &DeskBusiness, narrow: bool) -> AnyEleme
                         None,
                         (glass, muted),
                         Some(value_color),
-                        (true, true, value_size(&[&item.value], true)),
+                        // Largura inteira: cabe a 20 px ate o pior valor (sonda abaixo),
+                        // sem a escada das tiles de meia largura.
+                        (true, true, TILE_VALUE_SIZE),
                     ),
                     "neg-livre-tile",
                 ))

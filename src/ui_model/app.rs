@@ -371,8 +371,9 @@ pub struct App {
     /// O ultimo codigo (`display`) que a tela viu nesta visita: sem ele no snapshot, o cartao
     /// mostra "expirado" com ele riscado, e nao "antes de gerar". Sai da tela, zera.
     pub(crate) pairing_last: Option<String>,
-    /// Matriz do QR do codigo ativo, chaveada pelo token: gerada uma vez por codigo, nao a cada
-    /// quadro. `None` dentro do par = URL que nao cabe num QR.
+    /// Matriz do QR do codigo ativo, chaveada pela `qr_url`: gerada uma vez por URL, nao a cada
+    /// quadro. Chave pelo token deixava o QR com o IP antigo quando a rede mudava (o hub troca a
+    /// URL do mesmo token). `None` dentro do par = URL que nao cabe num QR.
     pub(crate) qr_cache: Option<(String, Option<crate::ui_model::qr::QrMatrix>)>,
     /// Sistema escolhido no "Ver como" do cartao do certificado. Proprio da tela.
     pub(crate) cert_os: PhoneOs,
@@ -1234,13 +1235,13 @@ pub(crate) fn step(app: &mut App, message: Msg) -> Vec<Effect> {
             let _ = app.handle.commands.send(Command::CancelPairingToken);
         }
     }
-    // QR uma vez por codigo: so recalcula quando o token muda.
+    // QR uma vez por URL: recalcula quando o token ou o endereco (troca de rede) muda.
     let wanted = (app.screen == Screen::Connection && !app.window_hiding)
         .then_some(app.snapshot.pairing.as_ref())
         .flatten();
     match wanted {
-        Some(p) if app.qr_cache.as_ref().map(|(t, _)| t) != Some(&p.token) => {
-            app.qr_cache = Some((p.token.clone(), crate::ui_model::qr::matrix(&p.qr_url)));
+        Some(p) if app.qr_cache.as_ref().map(|(u, _)| u) != Some(&p.qr_url) => {
+            app.qr_cache = Some((p.qr_url.clone(), crate::ui_model::qr::matrix(&p.qr_url)));
         }
         _ => {}
     }
@@ -6173,6 +6174,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn qr_segue_a_url_quando_a_rede_muda_com_o_mesmo_codigo() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx, _tx) = app_with(
+            running_with(vec![phone("D1", "Pixel 7")]),
+            dir.path().to_path_buf(),
+        );
+        app.screen = Screen::Connection;
+        let mut snap = pairing_snapshot(vec![phone("D1", "Pixel 7")]);
+        let _ = update(&mut app, Msg::Snapshot(Box::new(snap.clone())));
+        let before = app.qr_cache.clone().unwrap();
+        // Mesmo token, IP novo: e o que `run.rs` faz na troca de rede.
+        let new_url = "http://10.0.0.7:7778/p/483921?https=7777".to_string();
+        if let Some(p) = snap.pairing.as_mut() {
+            p.qr_url = new_url.clone();
+        }
+        let _ = update(&mut app, Msg::Snapshot(Box::new(snap)));
+        let after = app.qr_cache.clone().unwrap();
+        assert_eq!(after.0, new_url);
+        assert_eq!(after.1, crate::ui_model::qr::matrix(&new_url));
+        assert_ne!(after.1, before.1, "o QR tem de mudar com o endereco");
+    }
+
+    #[test]
     fn snapshot_com_codigo_na_tela_marca_a_visita_e_guarda_o_qr_uma_vez() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, mut rx, _tx) = app_with(
@@ -6188,8 +6212,8 @@ pub(crate) mod tests {
         assert!(app.pairing_seen);
         assert_eq!(app.pairing_last.as_deref(), Some("483 921"));
         assert_eq!(
-            app.qr_cache.as_ref().map(|(t, _)| t.as_str()),
-            Some("483921")
+            app.qr_cache.as_ref().map(|(u, _)| u.as_str()),
+            Some("http://192.168.0.12:7778/p/483921")
         );
         // Sair cancela uma vez e zera tudo.
         let _ = drain(&mut rx);

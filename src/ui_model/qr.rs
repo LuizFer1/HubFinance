@@ -49,18 +49,23 @@ mod tests {
         (m.width - 17) / 4
     }
 
-    /// Com `?https=<porta>` a URL vai de 40 bytes (IP curto) a 49 (IP e portas maximos). Nivel M
-    /// em modo byte cabe 42 na versao 3 e 62 na 4: nunca passa da 4. Os lados 168 e 140 sao o
-    /// `QR_SIDE` e o QR do "Código expirado" da tela Conexao (`gui` nao entra no `ui_model`;
-    /// a conta com as constantes reais esta em `gui/screens/connection.rs`).
+    /// Com `?https=<porta>` a URL vai de 40 bytes (IP curto) a 49 (IP e portas maximos). O
+    /// encoder (qrcode 0.14) mistura segmentos numericos, alfanumericos e byte, entao a versao
+    /// depende do conteudo (token so de digitos ou de letras), nao so do tamanho. Medido: nunca
+    /// passa da versao 4, e o modulo fica em 4 px no lado 168 (`QR_SIDE`) e 3 px no 140 (QR do
+    /// "Código expirado"). `gui` nao entra no `ui_model`; a conta com as constantes reais esta
+    /// em `gui/screens/connection.rs`.
     #[test]
-    fn versao_do_qr_com_a_porta_https_fica_entre_3_e_4() {
-        let short = "http://10.0.0.7:7778/p/ABCDEF?https=7777";
-        let long = "http://255.255.255.255:65535/p/ABCDEF?https=65535";
-        assert_eq!((short.len(), long.len()), (40, 49));
-        for (url, v) in [(short, 3), (long, 4)] {
+    fn versao_do_qr_com_a_porta_https_nao_passa_da_4() {
+        for url in [
+            "http://10.0.0.7:7778/p/ABCDEF?https=7777",
+            "http://10.0.0.7:7778/p/483921?https=7777",
+            "http://192.168.100.200:7778/p/ABCDEF?https=7777",
+            "http://255.255.255.255:65535/p/ABCDEF?https=65535",
+            "http://255.255.255.255:65535/p/483921?https=65535",
+        ] {
             let m = matrix(url).unwrap();
-            assert_eq!(version(&m), v, "{url}");
+            assert!(version(&m) <= 4, "{url}: versao {}", version(&m));
             let total = (m.width + 8) as f32;
             assert_eq!((168.0 / total).floor(), 4.0, "{url}");
             assert_eq!((140.0 / total).floor(), 3.0, "{url}");

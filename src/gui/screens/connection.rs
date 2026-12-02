@@ -441,7 +441,7 @@ fn active_side(
     let qr = app
         .qr_cache
         .as_ref()
-        .filter(|(token, _)| *token == p.token)
+        .filter(|(url, _)| *url == p.qr_url)
         .and_then(|(_, m)| m.clone())
         .map(|m| qr_view(m, QR_SIDE));
     // Painel `surface-2` (padding 20, raio 20, gap 14) em volta da coluna inteira, como no

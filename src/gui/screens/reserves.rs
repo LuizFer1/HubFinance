@@ -1134,6 +1134,12 @@ fn movements_card(t: &'static Tokens, v: &ReservesView) -> AnyElement {
     card.into_any_element()
 }
 
+/// Rótulo da movimentação ao lado do "Retirou · Ana · 25 nov": a retirada que o celular
+/// lançou também como despesa (o `reserve-detail.tsx` do app mostra o mesmo chip).
+pub fn movement_tag(row: &MovementRow) -> Option<&'static str> {
+    row.became_expense.then_some("Virou despesa")
+}
+
 fn movement_row(t: &'static Tokens, i: usize, r: &MovementRow) -> Div {
     let (glyph, color, amount_color) = match r.kind {
         MovementKind::Deposit => (Icon::ArrowDownLeft, t.income, t.income),
@@ -1166,13 +1172,36 @@ fn movement_row(t: &'static Tokens, i: usize, r: &MovementRow) -> Div {
                         .font_weight(fonts::weight(500))
                         .child(SharedString::from(r.reserve_name.clone())),
                 )
-                .child(
-                    div()
+                .child({
+                    let line = div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
                         .mt(px(2.0))
                         .text_size(px(12.0))
                         .text_color(t.muted)
-                        .child(SharedString::from(movement_meta(r))),
-                ),
+                        .child(SharedString::from(movement_meta(r)));
+                    match movement_tag(r) {
+                        // Cor só de token neutro: o chip é rótulo, não alerta.
+                        Some(tag) => line.child(
+                            div()
+                                .flex_none()
+                                .px(px(8.0))
+                                .h(px(20.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(t.divider)
+                                .text_size(px(12.0))
+                                .text_color(t.muted)
+                                .child(icon(Icon::Receipt, px(12.0), t.muted))
+                                .child(tag),
+                        ),
+                        None => line,
+                    }
+                }),
         )
         .child(
             Money::new(
@@ -1285,11 +1314,32 @@ mod tests {
                 color: "rose".into(),
             }),
             recurring: false,
+            became_expense: false,
         };
         assert_eq!(movement_meta(&row), "Guardou · Ana · 25 nov");
         row.kind = MovementKind::Withdrawal;
         row.author = None;
         assert_eq!(movement_meta(&row), "Retirou · 25 nov");
+    }
+
+    #[test]
+    fn chip_virou_despesa() {
+        let mut row = MovementRow {
+            id: "m".into(),
+            occurred_on: "2026-11-25".into(),
+            description: "Retirado".into(),
+            kind: MovementKind::Withdrawal,
+            amount_minor: 100,
+            amount: "−R$ 1,00".into(),
+            reserve_name: "Viagem".into(),
+            reserve_color: ReserveColor::Accent,
+            author: None,
+            recurring: false,
+            became_expense: true,
+        };
+        assert_eq!(movement_tag(&row), Some("Virou despesa"));
+        row.became_expense = false;
+        assert_eq!(movement_tag(&row), None);
     }
 
     #[test]

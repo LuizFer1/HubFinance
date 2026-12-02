@@ -10,6 +10,7 @@ Todas as mudanças relevantes do HubFinance ficam aqui. O formato segue o
 
 - O painel lê os campos novos do app da Fase 8: parcelas das séries (`installments`), retirada que virou despesa (`expenseId`) e a tabela `invoicePayments` (pagamentos de fatura). Nenhum total muda.
 - Lançamentos de compra parcelada mostram "Parcela k/N" na lista e "parcela k de N" em "O que vem", como no celular.
+- "Movimentações" de Reservas mostra "Virou despesa" na retirada lançada também como despesa no celular.
 
 ### Alterado
 

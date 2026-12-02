@@ -680,6 +680,9 @@ pub struct MovementRow {
     pub reserve_color: ReserveColor,
     pub author: Option<RowAuthor>,
     pub recurring: bool,
+    /// Retirada cujo `expenseId` aponta para um lancamento vivo: o chip "Virou despesa". A
+    /// despesa ja e um lancamento comum e ja soma; isto e so o rotulo.
+    pub became_expense: bool,
 }
 
 /// As `MOVEMENT_ROWS` mais recentes da janela (data desc, id desc, a ordem de `sort_desc`) e o
@@ -725,6 +728,14 @@ pub fn movements(dataset: &Dataset, months: &[String], money: Money) -> (Vec<Mov
                     color: u.color.clone(),
                 }),
                 recurring: m.recurring,
+                // So rotulo: a retirada continua nao sendo receita e a despesa ja esta em
+                // `aggregate::totals` como lancamento comum, entao nao ha dedupe a fazer em
+                // nenhuma soma. Sem filtro por `kind`: o contrato ja zera `expense_id` no
+                // deposito.
+                became_expense: m
+                    .expense_id
+                    .as_deref()
+                    .is_some_and(|id| dataset.transactions.get(id).is_some_and(|t| !t.deleted)),
             })
         })
         .collect();
@@ -1018,6 +1029,156 @@ mod tests {
 
     fn months() -> Vec<String> {
         month_window("2026-09-24")
+    }
+
+    mod virou_despesa {
+        use serde_json::{Value, json};
+
+        use super::*;
+        use crate::dashboard::aggregate::{in_month, totals as month_totals};
+        use crate::dashboard::dataset::TRANSACTIONS;
+        use crate::dashboard::dataset_of;
+        use crate::dashboard::recurrence::recurring_month;
+
+        const M: &str = "2026-10";
+
+        fn reserve() -> Value {
+            json!({ "kind": "goal", "name": "Viagem", "icon": "plane", "color": "sky" })
+        }
+
+        fn mov(amount: i64, on: &str, expense_id: Option<&str>) -> Value {
+            json!({
+                "reserveId": "RV",
+                "amountMinor": amount,
+                "occurredOn": on,
+                "description": null,
+                "recurring": false,
+                "expenseId": expense_id,
+            })
+        }
+
+        fn tx(kind: &str, amount: i64, on: &str, description: &str) -> Value {
+            json!({
+                "kind": kind,
+                "description": description,
+                "amountMinor": amount,
+                "occurredOn": on,
+            })
+        }
+
+        /// `monthBalance` do app: saldo do mes menos o liquido guardado nas reservas.
+        fn livre(ds: &Dataset) -> i64 {
+            month_totals(in_month(ds, M)).balance_minor - saved_in_month(ds, M)
+        }
+
+        fn became(ds: &Dataset, id: &str) -> bool {
+            let (rows, _) = movements(ds, &[M.to_string()], Money::SHOWN);
+            rows.iter()
+                .find(|r| r.id == id)
+                .map(|r| r.became_expense)
+                .expect("movimentacao na lista")
+        }
+
+        #[test]
+        fn virou_despesa_com_lancamento_vivo_e_apagado() {
+            let com = |tx_deleted: bool, expense_id: &str| {
+                dataset_of(vec![
+                    (RESERVES, "RV", false, reserve()),
+                    (
+                        RESERVE_MOVEMENTS,
+                        "M1",
+                        false,
+                        mov(-20_000, "2026-10-11", Some(expense_id)),
+                    ),
+                    (
+                        RESERVE_MOVEMENTS,
+                        "M2",
+                        false,
+                        mov(50_000, "2026-10-10", Some("TX")),
+                    ),
+                    (
+                        TRANSACTIONS,
+                        "TX",
+                        tx_deleted,
+                        tx("expense", 20_000, "2026-10-11", "Retirada de Viagem"),
+                    ),
+                ])
+            };
+            assert!(became(&com(false, "TX"), "M1"));
+            assert!(!became(&com(true, "TX"), "M1"));
+            assert!(!became(&com(false, "NAOEXISTE"), "M1"));
+            // Deposito nunca: o contrato zera o `expenseId` dele.
+            assert!(!became(&com(false, "TX"), "M2"));
+        }
+
+        fn base() -> Vec<(&'static str, &'static str, bool, Value)> {
+            vec![
+                (
+                    TRANSACTIONS,
+                    "SAL",
+                    false,
+                    tx("income", 300_000, "2026-10-01", "Salario"),
+                ),
+                (RESERVES, "RV", false, reserve()),
+                (
+                    RESERVE_MOVEMENTS,
+                    "M0",
+                    false,
+                    mov(50_000, "2026-10-10", None),
+                ),
+            ]
+        }
+
+        /// Numeros de `store-expense.test.ts` do app: retirar 200 de uma caixinha e lancar
+        /// como despesa nao muda o dinheiro livre do mes; so a despesa cresce.
+        #[test]
+        fn oraculo_retirada_com_despesa_igual_ao_app() {
+            let antes = dataset_of(base());
+            let mut rows = base();
+            rows.push((
+                RESERVE_MOVEMENTS,
+                "M1",
+                false,
+                mov(-20_000, "2026-10-11", Some("TX")),
+            ));
+            rows.push((
+                TRANSACTIONS,
+                "TX",
+                false,
+                tx("expense", 20_000, "2026-10-11", "Retirada de Viagem"),
+            ));
+            let depois = dataset_of(rows);
+            assert_eq!(livre(&antes), 250_000);
+            assert_eq!(livre(&depois), livre(&antes));
+            assert_eq!(
+                month_totals(in_month(&depois, M)).expense_minor,
+                month_totals(in_month(&antes, M)).expense_minor + 20_000
+            );
+            assert_eq!(month_totals(in_month(&depois, M)).income_minor, 300_000);
+            assert_eq!(balance_until(&depois, "RV", M), 30_000);
+            assert_eq!(recurring_month(&depois, M), recurring_month(&antes, M));
+            assert!(became(&depois, "M1"));
+        }
+
+        #[test]
+        fn somas_de_reserva_nao_mudam_com_expense_id() {
+            let com = |expense_id: Option<&str>| {
+                let mut rows = base();
+                rows.push((
+                    RESERVE_MOVEMENTS,
+                    "M1",
+                    false,
+                    mov(-20_000, "2026-10-11", expense_id),
+                ));
+                dataset_of(rows)
+            };
+            let (sem, com) = (com(None), com(Some("SAL")));
+            let window = [M.to_string()];
+            assert_eq!(totals(&sem, &window), totals(&com, &window));
+            assert_eq!(saved_in_month(&sem, M), saved_in_month(&com, M));
+            assert_eq!(balance_until(&sem, "RV", M), balance_until(&com, "RV", M));
+            assert!(became(&com, "M1") && !became(&sem, "M1"));
+        }
     }
 
     fn ids<'a>(rs: impl IntoIterator<Item = &'a Reserve>) -> Vec<&'a str> {

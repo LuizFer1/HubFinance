@@ -13,6 +13,9 @@ A atualização automática vem **ligada por padrão** (`config::AUTO_UPDATE_DEF
 conexão de saída sem opt-in prévio. Só a instalação NSIS se substitui sozinha; MSI, .deb, AppImage
 e .app apenas mostram um aviso.
 
+O `assistant.json` ganha `cloud.preview_every_message` (falso por padrão; a 1.5.0 lê o arquivo e
+ignora o campo).
+
 ### Adicionado
 
 - **Interface nova em GPUI** conforme o design "App desktop" (tema escuro e claro, casca com
@@ -26,6 +29,8 @@ e .app apenas mostram um aviso.
 - **Reservas** com seletor de mês; **Dashboard** com os cards do design.
 - **Certificado:** impressão digital visível na tela de conexão.
 - **Menu da bandeja** do design.
+- **"Mostrar o resumo antes de enviar"** nos Ajustes do assistente: ligado, toda mensagem para a
+  nuvem passa pela prévia; desligado, só a primeira de cada conversa.
 
 ### Alterado
 
@@ -40,7 +45,10 @@ e .app apenas mostram um aviso.
   deixa o processo vivo. As versões 1.5.0 e anteriores diziam que "Desligar o hub" era o único
   jeito de encerrar.
 - A interface não mostra fotos de perfil nem de aparelho (só a inicial).
-- O Dashboard perde os cards de ritmo, poupança, "Zero", plano/atenção e folga do mês que vem; o segmentado Pessoal | Comercial passa a existir só na Análise.
+- O Dashboard perde os cards de ritmo, poupança, "Zero", plano/atenção e folga do mês que
+  vem; o segmentado Pessoal | Comercial passa a existir só na Análise.
+- "Ocultar valores ao abrir" vira preferência de Ajustes; o olho do cabeçalho vale só até
+  fechar o programa (a 1.5.0 lembrava o olho).
 - O menu da bandeja perde "Conectar um celular" e "Copiar endereço".
 
 ## [1.5.0] - 2026-11-26

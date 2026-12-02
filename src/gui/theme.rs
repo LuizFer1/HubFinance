@@ -373,6 +373,10 @@ mod tests {
                 contrast(t.on_highlight, t.highlight) >= 4.5,
                 "on_highlight x highlight {n}"
             );
+            assert!(
+                contrast(t.on_highlight_negative, t.highlight) >= 4.5,
+                "on_highlight_negative x highlight {n}"
+            );
         }
     }
 }

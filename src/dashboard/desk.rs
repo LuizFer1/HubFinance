@@ -126,7 +126,10 @@ pub struct DeskBusiness {
     /// recorrência de DAS ligadas ao negócio hoje, então fica `None` e a frase some.
     pub pro_labore: Option<String>,
     /// "Livre de dívidas" (`freeOfDebt` do app: capital aplicado menos dívidas). `Some` só com
-    /// algum bem ou dívida viva da conta comercial; sem nenhum, a tile some.
+    /// algum bem ou dívida viva da conta comercial; sem nenhum, a tile some. É o saldo de hoje,
+    /// não o do mês do seletor (a tela marca com o chip "hoje"). Sem lançamento vivo na conta
+    /// comercial o card Negócio inteiro some (filtro de `build_desk`), mesmo havendo bem ou
+    /// dívida: decisão pendente do dono, não mude aqui.
     pub free_of_debt: Option<LabeledValue>,
     /// Pinta o valor em `on_highlight_negative`, como o app. Oculto fica `false`: a cor diria o
     /// sinal que a máscara esconde.
@@ -1311,6 +1314,10 @@ mod tests {
 
     /// Bloco Negócio com bens (`equipment`) e dívidas da conta comercial a mais.
     fn negocio_com(assets: &[i64], debts: &[i64], hidden: bool) -> DeskBusiness {
+        negocio_no_mes(assets, debts, hidden, "2026-11")
+    }
+
+    fn negocio_no_mes(assets: &[i64], debts: &[i64], hidden: bool, month: &str) -> DeskBusiness {
         let (mut all, _) = negocio_fixture(None);
         let row = |table: &str, i: usize, data: serde_json::Value| dataset::RawRow {
             table: table.into(),
@@ -1342,7 +1349,7 @@ mod tests {
             &all.for_book(Book::Personal),
             Some(&biz),
             GRAFITE_TODAY,
-            "2026-11",
+            month,
             hidden,
         )
         .business
@@ -1382,6 +1389,19 @@ mod tests {
         assert_eq!(
             (&neg.result, &neg.income, &neg.expense),
             (&nada.result, &nada.income, &nada.expense)
+        );
+    }
+
+    /// O saldo e de hoje: em mes passado a tile continua, com o mesmo valor (a tela poe o chip
+    /// "hoje" sempre que ela aparece).
+    #[test]
+    fn livre_de_dividas_em_mes_passado_e_o_de_hoje() {
+        let nov = negocio_com(&[170_000], &[70_000], false);
+        let out = negocio_no_mes(&[170_000], &[70_000], false, "2026-10");
+        assert_eq!(out.free_of_debt, nov.free_of_debt);
+        assert_eq!(
+            out.free_of_debt.map(|f| f.value),
+            Some("R$ 1.000,00".to_string())
         );
     }
 

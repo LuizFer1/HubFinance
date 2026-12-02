@@ -1198,7 +1198,8 @@ fn tile(
     dot: Option<Hsla>,
     (bg, label_color): (Hsla, Hsla),
     value_color: Option<Hsla>,
-    compact: bool,
+    // `compact`: tile do bloco Negocio. `today`: chip "hoje" ao lado do rotulo.
+    (compact, today): (bool, bool),
 ) -> Div {
     // Faturado / Despesas PJ no design: padding 12/14 e valor a 6 px do rotulo.
     let (px_, py_, mt_) = if compact {
@@ -1206,7 +1207,7 @@ fn tile(
     } else {
         (16.0, 14.0, 8.0)
     };
-    let mut value = Money::new(id, item.value.clone(), 20.0, t);
+    let mut value = Money::new(id, item.value.clone(), value_size(&item.value, compact), t);
     if let Some(c) = value_color {
         value = value.color(c);
     }
@@ -1225,11 +1226,10 @@ fn tile(
                 .text_color(label_color)
                 .children(dot.map(|c| div().size(px(8.0)).rounded_full().bg(c)))
                 .child(mark(
-                    div()
-                        .min_w_0()
-                        .child(SharedString::from(item.label.clone())),
+                    div().child(SharedString::from(item.label.clone())),
                     label_mark(id),
-                )),
+                ))
+                .when(today, |d| d.child(today_chip(id))),
         )
         .child(
             div()
@@ -1239,10 +1239,45 @@ fn tile(
         )
 }
 
+/// Tamanho do valor de uma tile. As compactas (bloco Negocio) encolhem com 8 e 9+ digitos,
+/// como o `tileSize` da aba Negocio do app (17 e 14 px): no card de 281 px (janela de 1180) um
+/// "−R$ 123.456.789,01" a 20 px ocupa ~200 dos 205 px uteis da tile, sem folga para a fonte
+/// real. Mascara nao tem digito e fica em 20.
+fn value_size(value: &str, compact: bool) -> f32 {
+    let digits = value.chars().filter(char::is_ascii_digit).count();
+    match (compact, digits) {
+        (true, 9..) => 14.0,
+        (true, 8) => 17.0,
+        _ => 20.0,
+    }
+}
+
+/// O chip "hoje" do app (`TodayChip`, pilula branca a 34%, 11 px): o valor e o saldo de hoje,
+/// nao o do mes escolhido no seletor, que manda no resto do card.
+fn today_chip(id: &'static str) -> Div {
+    mark(
+        div()
+            .flex_none()
+            .px(px(8.0))
+            .py(px(2.0))
+            .rounded_full()
+            .bg(rgba(255, 255, 255, 0.34))
+            .text_size(px(11.0))
+            .font_weight(fonts::weight(500))
+            .child("hoje"),
+        match id {
+            "neg-livre" => "neg-livre-hoje",
+            _ => "tile-hoje",
+        },
+    )
+}
+
 /// Nome de sonda do rotulo de uma tile (so o teste de medida le).
 fn label_mark(id: &'static str) -> &'static str {
     match id {
         "neg-livre" => "neg-livre-rotulo",
+        "neg-faturado" => "neg-faturado-rotulo",
+        "neg-despesas" => "neg-despesas-rotulo",
         _ => "tile-rotulo",
     }
 }
@@ -1343,7 +1378,7 @@ fn how_am_i(
                 Some(t.income),
                 (t.surface_2, t.muted),
                 None,
-                false,
+                (false, false),
             ))
             .child(tile(
                 t,
@@ -1352,7 +1387,7 @@ fn how_am_i(
                 Some(t.expense),
                 (t.surface_2, t.muted),
                 None,
-                false,
+                (false, false),
             ))
             .child(tile(
                 t,
@@ -1361,7 +1396,7 @@ fn how_am_i(
                 None,
                 (t.surface_2, t.muted),
                 None,
-                false,
+                (false, false),
             )),
     )
 }
@@ -1475,7 +1510,7 @@ fn business_card(t: &'static Tokens, b: &DeskBusiness, narrow: bool) -> AnyEleme
                     None,
                     (glass, muted),
                     Some(ink),
-                    true,
+                    (true, false),
                 ))
                 .child(tile(
                     t,
@@ -1484,7 +1519,7 @@ fn business_card(t: &'static Tokens, b: &DeskBusiness, narrow: bool) -> AnyEleme
                     None,
                     (glass, muted),
                     Some(ink),
-                    true,
+                    (true, false),
                 )),
         );
     // "Livre de dividas" em largura inteira abaixo de Faturado/Despesas PJ. Negativo em
@@ -1506,7 +1541,7 @@ fn business_card(t: &'static Tokens, b: &DeskBusiness, narrow: bool) -> AnyEleme
                         None,
                         (glass, muted),
                         Some(value_color),
-                        true,
+                        (true, true),
                     ),
                     "neg-livre-tile",
                 ))
@@ -2091,13 +2126,21 @@ mod tests {
         }
     }
 
-    /// "Livre de dívidas" negativo e grande, nas larguras reais da coluna do card (janela 960,
-    /// 1180 e 1440; conteúdo = janela - 220 - 64, grade de 2 ou 3 colunas com gap 20): rótulo e
-    /// valor inteiros dentro da tile, tile dentro do card e a nota abaixo dela, sem sobrepor.
-    #[test]
-    fn livre_de_dividas_inteiro_nas_larguras_reais() {
-        let valor = "\u{2212}R$ 12.345.678,90";
-        let b = DeskBusiness {
+    /// Largura do card do bloco Negócio numa janela: conteúdo = janela - barra lateral (232, ou
+    /// o trilho de 76 abaixo de 1024) - 64 de padding, em 2 ou 3 colunas com gap 20.
+    fn business_width(window: f32) -> f32 {
+        use crate::gui::shell::sidebar::{RAIL_WIDTH, WIDTH};
+        let side = if crate::ui_model::shell::is_rail(window) {
+            RAIL_WIDTH
+        } else {
+            WIDTH
+        };
+        let cols = f32::from(columns(window));
+        (window - side - 64.0 - 20.0 * (cols - 1.0)) / cols
+    }
+
+    fn business_with(valor: &str) -> DeskBusiness {
+        DeskBusiness {
             title: "NEGÓCIO · PJ".into(),
             result: LabeledValue {
                 label: "Resultado do mês".into(),
@@ -2105,11 +2148,11 @@ mod tests {
             },
             income: LabeledValue {
                 label: "Faturado".into(),
-                value: "R$ 800,00".into(),
+                value: "R$ 12.345,67".into(),
             },
             expense: LabeledValue {
                 label: "Despesas PJ".into(),
-                value: "R$ 300,00".into(),
+                value: "R$ 12.345,67".into(),
             },
             bars_title: "Resultado PJ · 6 meses".into(),
             free_of_debt: Some(LabeledValue {
@@ -2119,44 +2162,56 @@ mod tests {
             free_of_debt_negative: true,
             free_of_debt_note: Some("As dívidas passam do capital".into()),
             ..DeskBusiness::default()
-        };
-        for window in [960.0_f32, 1180.0, 1440.0] {
-            let cols = columns(window);
-            let content = window - 220.0 - 64.0;
-            let width = (content - 20.0 * f32::from(cols - 1)) / f32::from(cols);
-            let mut cx = TestAppContext::single();
-            let probe = BusinessProbe {
-                b: b.clone(),
-                width,
-                narrow: show_narrow_blocks(cols),
-            };
-            let (_view, win) = cx.add_window_view(|_, _| probe);
-            win.update(|w, cx| w.draw(cx).clear(cx));
-            let tile = win.debug_bounds("neg-livre-tile").expect("tile");
-            let val = win.debug_bounds("neg-livre").expect("valor");
-            let rot = win.debug_bounds("neg-livre-rotulo").expect("rotulo");
-            let nota = win.debug_bounds("neg-livre-nota").expect("nota");
-            // NoopTextSystem: 0,6em por caractere; rótulo a 13 px.
-            let rotulo = "Livre de dívidas".chars().count() as f32 * 7.8;
-            assert!(
-                f32::from(rot.size.width) >= rotulo - 0.5,
-                "{window}: {rot:?}"
-            );
-            let right = tile.origin.x + tile.size.width;
-            assert!(rot.origin.x + rot.size.width <= right, "{window}: {rot:?}");
-            assert!(
-                val.origin.x + val.size.width <= right,
-                "{window}: {val:?} {tile:?}"
-            );
-            // Valor abaixo do rótulo, sem sobrepor.
-            assert!(val.origin.y >= rot.origin.y + rot.size.height, "{window}");
-            // Tile dentro do card e nota abaixo da tile.
-            assert!(f32::from(right) <= width + 0.5, "{window}: {tile:?}");
-            assert!(
-                nota.origin.y >= tile.origin.y + tile.size.height,
-                "{window}"
-            );
-            assert!(f32::from(nota.origin.x + nota.size.width) <= width + 0.5);
+        }
+    }
+
+    /// "Livre de dívidas" negativo, do comum ao pior valor razoável (−R$ 123.456.789,01), nas
+    /// larguras reais do card: 960 (trilho, ~400), 1024 (~354) e 1180 (~281). Rótulo e chip
+    /// "hoje" inteiros numa linha, valor inteiro a 14 px (padding) da borda direita da tile,
+    /// tile dentro do card, nota abaixo. Faturado e Despesas PJ com rótulo de uma linha e
+    /// valores na mesma altura (o `min_w_0` antigo quebrava "Despesas PJ" a 1180).
+    #[test]
+    fn livre_de_dividas_inteiro_nas_larguras_reais() {
+        for valor in ["\u{2212}R$ 12.345.678,90", "\u{2212}R$ 123.456.789,01"] {
+            for window in [960.0_f32, 1024.0, 1180.0] {
+                let width = business_width(window);
+                let mut cx = TestAppContext::single();
+                let probe = BusinessProbe {
+                    b: business_with(valor),
+                    width,
+                    narrow: show_narrow_blocks(columns(window)),
+                };
+                let (_view, win) = cx.add_window_view(|_, _| probe);
+                win.update(|w, cx| w.draw(cx).clear(cx));
+                let mut b = |n: &'static str| win.debug_bounds(n).unwrap_or_else(|| panic!("{n}"));
+                let (tile, val, rot) = (b("neg-livre-tile"), b("neg-livre"), b("neg-livre-rotulo"));
+                let (hoje, nota) = (b("neg-livre-hoje"), b("neg-livre-nota"));
+                let ctx = format!("{valor} a {window} (card {width:.1})");
+                // NoopTextSystem: 0,6em por caractere; rótulo a 13 px, linha de 1 linha < 2x.
+                let rotulo = "Livre de dívidas".chars().count() as f32 * 7.8;
+                assert!(f32::from(rot.size.width) >= rotulo - 0.5, "{ctx}: {rot:?}");
+                assert!(f32::from(rot.size.height) < 13.0 * 2.0, "{ctx}: {rot:?}");
+                let right = tile.origin.x + tile.size.width;
+                assert!(hoje.origin.x >= rot.origin.x + rot.size.width, "{ctx}");
+                assert!(hoje.origin.x + hoje.size.width <= right - px(14.0), "{ctx}");
+                assert!(
+                    val.origin.x + val.size.width <= right - px(14.0),
+                    "{ctx}: {val:?} {tile:?}"
+                );
+                assert!(val.origin.y >= rot.origin.y + rot.size.height, "{ctx}");
+                assert!(f32::from(right) <= width + 0.5, "{ctx}: {tile:?}");
+                assert!(nota.origin.y >= tile.origin.y + tile.size.height, "{ctx}");
+                assert!(
+                    f32::from(nota.origin.x + nota.size.width) <= width + 0.5,
+                    "{ctx}"
+                );
+                // Faturado e Despesas PJ: rótulos de uma linha, valores lado a lado.
+                let (fr, dr) = (b("neg-faturado-rotulo"), b("neg-despesas-rotulo"));
+                let (fv, dv) = (b("neg-faturado"), b("neg-despesas"));
+                assert!(f32::from(dr.size.height) < 13.0 * 2.0, "{ctx}: {dr:?}");
+                assert!(f32::from(fr.size.height) < 13.0 * 2.0, "{ctx}: {fr:?}");
+                assert_eq!(fv.origin.y, dv.origin.y, "{ctx}");
+            }
         }
     }
 

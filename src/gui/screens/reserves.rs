@@ -1519,6 +1519,15 @@ mod tests {
         }
     }
 
+    fn side_width(window: f32) -> f32 {
+        use crate::gui::shell::sidebar::{RAIL_WIDTH, WIDTH};
+        if crate::ui_model::shell::is_rail(window) {
+            RAIL_WIDTH
+        } else {
+            WIDTH
+        }
+    }
+
     fn mount(mut app: Model, dark: bool, width: f32) {
         app.window_size = Size::new(width, 900.0);
         let mut cx = TestAppContext::single();
@@ -1529,7 +1538,8 @@ mod tests {
             state,
             focus: ReservesFocus::new(cx),
             dark,
-            size: (width - 220.0, 1400.0),
+            // A area da tela e a janela menos a barra lateral (ou o trilho, abaixo de 1024).
+            size: (width - side_width(width), 1400.0),
             renders: seen,
         });
         window.update(|w, cx| w.draw(cx).clear(cx));

@@ -763,7 +763,7 @@ fn updates(
                 Some(
                     muted_text(
                         t,
-                        "Procura versões novas no GitHub e instala quando o hub estiver livre.                          Desligado, o hub não consulta a internet para isso.",
+                        "Procura versões novas no GitHub e instala quando o hub estiver livre. Desligado, o hub não consulta a internet para isso.",
                     )
                     .into_any_element(),
                 ),

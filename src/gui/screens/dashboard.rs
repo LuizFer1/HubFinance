@@ -668,12 +668,12 @@ fn rise_sentence(t: &Tokens, rise: &DeskRise) -> StyledText {
 
 /// Marca um elemento para o teste de medida; fora de teste não faz nada.
 #[cfg(test)]
-fn mark<E: gpui::InteractiveElement>(e: E, name: &'static str) -> E {
+pub(super) fn mark<E: gpui::InteractiveElement>(e: E, name: &'static str) -> E {
     e.debug_selector(|| name.to_string())
 }
 
 #[cfg(not(test))]
-fn mark<E>(e: E, _name: &'static str) -> E {
+pub(super) fn mark<E>(e: E, _name: &'static str) -> E {
     e
 }
 
@@ -2020,7 +2020,7 @@ mod tests {
         assert!(renders.get() > 0, "a tela nao chegou a ser montada");
     }
 
-    /// Só o card "O que vem", num card estreito o bastante para apertar a coluna de texto.
+    /// Só o card "O que vem" numa largura dada.
     struct CardProbe {
         up: DeskUpcoming,
         width: f32,

@@ -1036,6 +1036,7 @@ mod tests {
 
         use super::*;
         use crate::dashboard::aggregate::{in_month, totals as month_totals};
+        use crate::dashboard::contract::Book;
         use crate::dashboard::dataset::TRANSACTIONS;
         use crate::dashboard::dataset_of;
         use crate::dashboard::recurrence::recurring_month;
@@ -1160,6 +1161,26 @@ mod tests {
             assert!(became(&depois, "M1"));
         }
 
+        /// O chip le o dataset ja filtrado pela conta: o lancamento de outra conta nao esta la,
+        /// como no estado filtrado do app, e a retirada pessoal fica sem o rotulo.
+        #[test]
+        fn lancamento_de_outra_conta_nao_mostra_o_chip() {
+            let mut negocio = tx("expense", 20_000, "2026-10-11", "Retirada de Viagem");
+            negocio["book"] = json!("business");
+            let ds = dataset_of(vec![
+                (RESERVES, "RV", false, reserve()),
+                (
+                    RESERVE_MOVEMENTS,
+                    "M1",
+                    false,
+                    mov(-20_000, "2026-10-11", Some("TX")),
+                ),
+                (TRANSACTIONS, "TX", false, negocio),
+            ]);
+            assert!(became(&ds, "M1"));
+            assert!(!became(&ds.for_book(Book::Personal), "M1"));
+        }
+
         #[test]
         fn somas_de_reserva_nao_mudam_com_expense_id() {
             let com = |expense_id: Option<&str>| {
@@ -1170,9 +1191,16 @@ mod tests {
                     false,
                     mov(-20_000, "2026-10-11", expense_id),
                 ));
+                // A despesa `TX` existe nos dois datasets; so o `expenseId` da retirada muda.
+                rows.push((
+                    TRANSACTIONS,
+                    "TX",
+                    false,
+                    tx("expense", 20_000, "2026-10-11", "Retirada de Viagem"),
+                ));
                 dataset_of(rows)
             };
-            let (sem, com) = (com(None), com(Some("SAL")));
+            let (sem, com) = (com(None), com(Some("TX")));
             let window = [M.to_string()];
             assert_eq!(totals(&sem, &window), totals(&com, &window));
             assert_eq!(saved_in_month(&sem, M), saved_in_month(&com, M));

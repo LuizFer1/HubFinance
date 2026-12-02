@@ -12,6 +12,7 @@ use gpui::{
     prelude::*, px,
 };
 
+use super::mark;
 use crate::dashboard::contract::{Kind, ReportState};
 use crate::dashboard::list::{ALL_CATEGORIES_COLOR, CategoryOption, Filters, ListRow, NONE_KEY};
 use crate::dashboard::periods::month_long;
@@ -135,16 +136,6 @@ pub fn subtitle(row: &ListRow) -> Option<String> {
 /// Altura mínima do card da lista: título e filtros, cabeçalho da tabela, umas 5 linhas e o
 /// rodapé. A 960x640 (janela mínima) o resumo quebra em duas linhas e sobra menos que isso.
 const LIST_MIN_HEIGHT: f32 = 460.0;
-
-/// Marca um elemento para o teste de medida; fora de teste não faz nada.
-#[cfg(test)]
-fn mark<E: InteractiveElement>(e: E, name: &'static str) -> E {
-    e.debug_selector(|| name.to_string())
-}
-#[cfg(not(test))]
-fn mark<E>(e: E, _: &'static str) -> E {
-    e
-}
 
 pub fn render(
     t: &'static Tokens,

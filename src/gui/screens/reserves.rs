@@ -1223,7 +1223,8 @@ fn movement_row(t: &'static Tokens, i: usize, r: &MovementRow) -> Div {
     match movement_tag(r) {
         // Linha própria embaixo, alinhada ao texto (ícone 36 + gap 12): ao lado do título o chip
         // apertava a coluna até vazar sobre o valor nos cartões estreitos. Cor só de token
-        // neutro: o chip é rótulo, não alerta.
+        // neutro: o chip é rótulo, não alerta. Diverge do app de propósito (lá o chip fica na
+        // linha do título): aqui a linha tem altura constante e o valor nunca muda de lugar.
         Some(tag) => row.child(
             div().flex().w_full().pl(px(48.0)).mt(px(6.0)).child(mark(
                 div()

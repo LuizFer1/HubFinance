@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use super::dashboard::{card_header, columns};
+use super::mark;
 use crate::config::{self, ThemeMode};
 use crate::gui::components::button::{Button, Size, Variant};
 use crate::gui::components::card::Card;
@@ -144,16 +145,6 @@ fn section(t: &'static Tokens, glyph: Icon, title: &str, rows: Vec<AnyElement>) 
         .min_w_0()
         .child(card_header(t, glyph, title, None))
         .child(div().flex().flex_col().mt(px(6.0)).children(rows))
-}
-
-/// Marca um elemento para o teste de medida; fora de teste nao faz nada.
-#[cfg(test)]
-fn mark<E: InteractiveElement>(e: E, name: &'static str) -> E {
-    e.debug_selector(|| name.to_string())
-}
-#[cfg(not(test))]
-fn mark<E>(e: E, _: &'static str) -> E {
-    e
 }
 
 fn muted_text(t: &Tokens, text: impl Into<SharedString>) -> Div {

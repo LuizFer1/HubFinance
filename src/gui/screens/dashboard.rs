@@ -668,6 +668,17 @@ fn rise_sentence(t: &Tokens, rise: &DeskRise) -> StyledText {
 
 /// Linha de "O que vem" (Main): padding 10/0 com `border-top divider`, tile 44x44. Só o tile da
 /// primeira linha (a mais próxima) é dourado; a fatura do cartão é `surface_2` como as outras.
+/// Marca um elemento para o teste de medida; fora de teste não faz nada.
+#[cfg(test)]
+fn mark<E: gpui::InteractiveElement>(e: E, name: &'static str) -> E {
+    e.debug_selector(|| name.to_string())
+}
+
+#[cfg(not(test))]
+fn mark<E>(e: E, _name: &'static str) -> E {
+    e
+}
+
 fn due_row(t: &'static Tokens, i: usize, d: &DeskDue) -> Div {
     let next = i == 0;
     let (tile_bg, tile_fg, month_fg) = if next {
@@ -682,31 +693,36 @@ fn due_row(t: &'static Tokens, i: usize, d: &DeskDue) -> Div {
         .mt(px(2.0))
         .text_size(px(12.0))
         .text_color(t.muted)
-        .overflow_hidden()
-        .whitespace_nowrap();
+        .flex_wrap()
+        .overflow_hidden();
     // Só a forma de pagamento encolhe (com reticências); a recorrência vai inteira, porque
-    // "parcela 2 de 10" cortado em "parcela 2 de 1" seria um número errado. O `overflow_hidden`
+    // "parcela 2 de 10" cortado em "parcela 2 de 1" seria um número errado: quando nem ela cabe
+    // ao lado, o bloco desce inteiro para a linha de baixo (`flex_wrap`). O `overflow_hidden`
     // da linha é só rede de segurança.
     if !d.detail.is_empty() {
         let text = match d.recurrence {
             Some(_) => format!("{} ·", d.detail),
             None => d.detail.clone(),
         };
-        detail = detail.child(
+        detail = detail.child(mark(
             div()
                 .min_w_0()
                 .flex_shrink_1()
                 .truncate()
                 .child(SharedString::from(text)),
-        );
+            "vem-forma",
+        ));
     }
     if let Some(r) = &d.recurrence {
         // Parcela fica sem o ícone de repetição, como no app.
-        let mut rec = div().flex_none().flex().items_center().gap(px(5.0));
+        let mut rec = div().min_w_0().flex().items_center().gap(px(5.0));
         if !d.installment {
             rec = rec.child(icon(Icon::Repeat, px(12.0), t.muted));
         }
-        detail = detail.child(rec.child(SharedString::from(r.clone())));
+        detail = detail.child(mark(
+            rec.child(div().min_w_0().child(SharedString::from(r.clone()))),
+            "vem-recorrencia",
+        ));
     }
     div()
         .flex()
@@ -743,15 +759,13 @@ fn due_row(t: &'static Tokens, i: usize, d: &DeskDue) -> Div {
                 ),
         )
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
+            mark(div().flex_1().min_w_0(), "vem-coluna")
                 .child(
                     div()
                         .font_weight(fonts::weight(500))
                         .child(SharedString::from(d.title.clone())),
                 )
-                .child(detail),
+                .child(mark(detail, "vem-detalhe")),
         )
         .child(
             div()
@@ -2004,6 +2018,80 @@ mod tests {
         });
         window.update(|w, cx| w.draw(cx).clear(cx));
         assert!(renders.get() > 0, "a tela nao chegou a ser montada");
+    }
+
+    /// Só o card "O que vem" numa coluna da largura que ele tem na grade de 1180px.
+    struct CardProbe {
+        up: DeskUpcoming,
+        width: f32,
+    }
+
+    impl Render for CardProbe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(self.width))
+                .child(upcoming_card(Tokens::of(true), &self.up))
+        }
+    }
+
+    /// "parcela 12 de 48" nunca pode ser cortada ("parcela 12 de 4" é outro número): com forma
+    /// de pagamento longa e valor grande, o bloco da recorrência tem a largura do texto inteiro
+    /// e fica dentro da coluna do card; quem cede é a forma (reticências). Monta o card, e não
+    /// a tela toda, porque a grade fica abaixo da dobra da janela de teste e o gpui não pinta
+    /// (nem registra a caixa de) o que está fora dela.
+    #[test]
+    fn parcela_nao_e_cortada_no_o_que_vem() {
+        let texto = "parcela 12 de 48";
+        let up = DeskUpcoming {
+            title: "O que vem".into(),
+            window: "Próximos 15 dias".into(),
+            caption: "previstos em 1 conta".into(),
+            items: vec![DeskDue {
+                day: "27".into(),
+                month: "dez".into(),
+                title: "Notebook".into(),
+                detail: "Cartao de credito com um nome absurdamente longo para caber".into(),
+                recurrence: Some(texto.into()),
+                installment: true,
+                amount: "R$ 1.234.567.890,12".into(),
+                in_days: "em 3 dias".into(),
+                invoice: false,
+            }],
+            ..DeskUpcoming::default()
+        };
+        // NoopTextSystem: 0,6em por caractere, 7,2px a 12px.
+        let inteira = texto.chars().count() as f32 * 7.2;
+        let medir = |width: f32| {
+            let mut cx = TestAppContext::single();
+            let up = up.clone();
+            let (_view, window) = cx.add_window_view(|_, _| CardProbe { up, width });
+            window.update(|w, cx| w.draw(cx).clear(cx));
+            let rec = window.debug_bounds("vem-recorrencia").expect("recorrencia");
+            let col = window.debug_bounds("vem-coluna").expect("coluna");
+            let forma = window.debug_bounds("vem-forma").expect("forma");
+            (rec, col, forma)
+        };
+        // Cabe: o bloco tem o texto inteiro, desce para a linha de baixo (a forma ocupa a de
+        // cima) e fica dentro da coluna.
+        let (rec, col, forma) = medir(420.0);
+        assert!(
+            f32::from(rec.size.width) >= inteira - 0.5,
+            "cortada: {rec:?}"
+        );
+        assert!(rec.origin.y >= forma.origin.y + forma.size.height);
+        assert!(rec.origin.x + rec.size.width <= col.origin.x + col.size.width + px(0.5));
+        assert!(forma.size.width <= col.size.width + px(0.5));
+        // Nem ela cabe (coluna < texto): quebra por palavra em vez de ser cortada ou vazar.
+        let (rec, col, _) = medir(380.0);
+        assert!(
+            f32::from(col.size.width) < inteira,
+            "cenario nao aperta: {col:?}"
+        );
+        assert!(rec.origin.x + rec.size.width <= col.origin.x + col.size.width + px(0.5));
+        assert!(
+            f32::from(rec.size.height) > 19.5 * 1.5,
+            "nao quebrou: {rec:?}"
+        );
     }
 
     const WIDTHS: [f32; 3] = [760.0, 1100.0, 1440.0];

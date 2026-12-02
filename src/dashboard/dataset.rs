@@ -1211,10 +1211,10 @@ mod tests {
     /// Serie parcelada do `installments.test.ts` do app: 10 parcelas mensais a partir de 27/nov.
     fn serie_parcelada(start: &str, n: i64) -> Value {
         // `endOn` = mes da ultima parcela, no mesmo dia da primeira (como o fixture do app).
-        let end = format!(
-            "{}{}",
-            crate::dashboard::periods::shift_month(&start[..7], (n - 1) as i32),
-            &start[7..]
+        // Mes curto limita o dia (31/jan + 3 meses = 30/abr), como o app.
+        let end = crate::dashboard::periods::day_of_month_clamped(
+            &crate::dashboard::periods::shift_month(&start[..7], (n - 1) as i32),
+            start[8..].parse().unwrap_or(1),
         );
         json!({ "frequency": "monthly", "startOn": start, "installments": n,
                 "scheduleType": "dayOfMonth", "scheduleN": 27, "endOn": end })
@@ -1306,6 +1306,10 @@ mod tests {
             ),
         ]);
         assert_eq!(rotulo(&ds, "A").as_deref(), Some("Parcela 2/4"));
+        assert_eq!(
+            serie_parcelada("2026-01-31", 4)["endOn"],
+            json!("2026-04-30")
+        );
     }
 
     #[test]

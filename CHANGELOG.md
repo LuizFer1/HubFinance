@@ -35,6 +35,10 @@ e .app apenas mostram um aviso.
 - Remover aparelho em 3 passos, tudo ou nada, com "Desfazer" de 10 s que pausa ao passar o mouse.
 - Tab também foca botões.
 - O tema "Sistema" só acompanha o Windows; em Linux e macOS fica no valor do boot.
+- Lançamentos: sai o filtro Tipo (receita/despesa); ficam o mês (seletor), a categoria e o autor.
+- Encerrar o programa agora é "Sair" no menu da bandeja; "Desligar hub" só para o servidor e
+  deixa o processo vivo. As versões 1.5.0 e anteriores diziam que "Desligar o hub" era o único
+  jeito de encerrar.
 - A interface não mostra fotos de perfil nem de aparelho (só a inicial).
 
 ## [1.5.0] - 2026-11-26

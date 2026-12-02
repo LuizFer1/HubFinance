@@ -72,7 +72,8 @@ com um hub de verdade por curl.
 - Linha fora do contrato de campos é ignorada e contada no dashboard; nunca derruba sync nem
   janela.
 - Fechar a janela não desliga o hub quando há bandeja (Windows); só "Sair" no menu do
-  ícone ("Desligar hub"/"Ligar hub" param e sobem só o servidor; o processo segue vivo). Sem bandeja (Linux/macOS, ou bandeja que não subiu) fechar desliga. A remoção pendente
+  ícone ("Desligar hub"/"Ligar hub" param e sobem só o servidor; o processo segue vivo). Sem
+  bandeja (Linux/macOS, ou bandeja que não subiu) fechar desliga. A remoção pendente
   ("Desfazer") sai antes de fechar a janela e antes do `Shutdown`. Para sair, o processo só
   encerra por `cx.quit()`, disparado pelo `Effect::Exit` (`gui/effects.rs`); nunca saia por
   outro caminho (`process::exit`, fechar a última janela): sem janela o laço do GPUI segue vivo
@@ -86,9 +87,11 @@ com um hub de verdade por curl.
 `server/` o único com axum; `gui/` o único com gpui, gpui-component e gpui_platform (spec
 2026-11-28). `ui_model/` é puro (estado `App`, `Msg`, `Effect` e `update`, sem toolkit): a `gui/`
 só lê o `App` e manda `Msg`; os `Effect` são executados em `gui/effects.rs`. `dashboard/` é puro
-(sem rusqlite, axum, tokio, gpui): contrato de campos, dataset e agregações; a UI deriva as telas dele. `advisor/` é puro como
-`dashboard/` (lê só `dashboard/`). `assistant/` é o único módulo além de `store/` com rusqlite, e só
-abre o `assistant.db` (nunca o banco de sync; `store/` nunca abre o dele). `assistant/` e `update/` são os únicos com `ureq`; `update/release.rs` é puro e sem `use crate::`, incluído pelos exemplos.
+(sem rusqlite, axum, tokio, gpui): contrato de campos, dataset e agregações; a UI deriva as telas
+dele. `advisor/` é puro como `dashboard/` (lê só `dashboard/`). `assistant/` é o único módulo além
+de `store/` com rusqlite, e só abre o `assistant.db` (nunca o banco de sync; `store/` nunca abre o
+dele). `assistant/` e `update/` são os únicos com `ureq`; `update/release.rs` é puro e sem
+`use crate::`, incluído pelos exemplos.
 `gui/` comanda o assistente só por `Command::Assistant` e lê o estado só de `Snapshot.assistant`;
 pode usar os tipos e as funções puras de `assistant/` (envelope, prompt, settings, view). `hub/`
 liga tudo numa thread com runtime tokio e publica `Snapshot` por `watch`; a UI só renderiza o
@@ -100,8 +103,9 @@ confiável no Windows), sem gpui, rusqlite, axum nem tokio; fala com `gui/` por 
 `cfg(windows)` com um caminho `not(windows)` que compila (o CI roda clippy nos três sistemas);
 nenhum teste cria bandeja, mutex nem valor no registro, nem lê o tema do registro (o `Fake` informa
 `system_dark`). `logging.rs` e `main.rs` são os únicos com
-`tracing-subscriber`/`tracing-appender`; `gui/` abre o navegador só por `open::that_detached`, com URL de
-host e esquema fixos em `config.rs` (`Effect::OpenUrl` leva a URL de `config::release_page_url`, versão validada) e abre pastas por `Effect::OpenFolder`.
+`tracing-subscriber`/`tracing-appender`; `gui/` abre o navegador só por `open::that_detached`, com
+URL de host e esquema fixos em `config.rs` (`Effect::OpenUrl` só leva `config::RELEASES_URL` ou
+`config::release_page_url`, versão validada) e abre pastas por `Effect::OpenFolder`.
 
 ## Convenções
 

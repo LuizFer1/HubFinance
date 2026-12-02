@@ -335,7 +335,9 @@ pub struct RecurrenceRule {
 }
 
 /// `src/domain/model/recurrence.ts`. `frequency` continua obrigatorio como sempre foi (e o
-/// rotulo da tag); os outros 14 sao etapa 1 (`Option<Value>`) e so `rule()` os interpreta.
+/// rotulo da tag); os outros 14 sao etapa 1 (`Option<Value>`). `rule()` interpreta 13 deles;
+/// `installments` fica de fora de proposito e so `installment_plan()` o le, para a projecao
+/// nao poder le-lo.
 /// Nao lidos: `currency`, `cashbackMinor`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -393,6 +395,9 @@ impl InstallmentPlan {
     /// que viraria "parcela 1" em silencio.
     #[allow(dead_code)] // usado na Tarefa H2b
     pub fn position(&self, period: &str) -> Option<(u8, u8)> {
+        if !is_iso_month(&self.start_month) {
+            return None;
+        }
         let month = period.get(..7).filter(|m| is_iso_month(m))?;
         let k = super::periods::months_between(&self.start_month, month) + 1;
         if k < 1 || k > i32::from(self.count) {
@@ -2122,6 +2127,8 @@ mod tests {
         assert_eq!(b.position("2026-04"), Some((4, 4)));
         assert_eq!(b.position("lixo"), None);
         assert_eq!(b.position(""), None);
+        // Plano com mes inicial torto nao vira "parcela 1" em silencio.
+        assert_eq!(p(4, "lixo").position("2026-02"), None);
     }
 
     #[test]

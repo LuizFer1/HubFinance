@@ -1247,6 +1247,20 @@ mod tests {
         let mut ds = Dataset::default();
         ds.apply([raw(INVOICE_PAYMENTS, "P1", None, 1, payment(5000))]);
         assert_eq!(ds.invoice_payments.len(), 1);
+        assert_eq!(
+            ds.invoice_payments["P1"],
+            InvoicePayment {
+                id: "P1".into(),
+                deleted: false,
+                payment_method_id: "M1".into(),
+                invoice_month: "2026-10".into(),
+                paid_on: "2026-11-10".into(),
+                amount_minor: 5000,
+                user_id: None,
+                updated_at: None,
+                book: Book::Personal,
+            }
+        );
         assert_eq!(ds.alive_invoice_payments().count(), 1);
         ds.apply([raw(INVOICE_PAYMENTS, "P1", Some("x"), 2, payment(5000))]);
         assert_eq!(ds.invoice_payments.len(), 1);
@@ -1279,6 +1293,8 @@ mod tests {
             raw(RESERVE_MOVEMENTS, "M1", None, 3, mv),
         ]);
         assert_eq!(ds.recurrences["RA"].installment.as_ref().unwrap().count, 10);
+        // Sem scheduleType a serie nao projeta, mas a parcela chega mesmo assim.
+        assert!(ds.recurrences["RA"].rule.is_none());
         assert_eq!(ds.recurrences["RB"].installment, None);
         assert_eq!(
             ds.reserve_movements["M1"].expense_id.as_deref(),
@@ -1675,7 +1691,9 @@ mod tests {
             raw(INVOICE_PAYMENTS, "P2", None, 2, biz(pay)),
         ]);
         assert_eq!(ds.for_book(Book::Personal).invoice_payments.len(), 1);
-        assert_eq!(ds.for_book(Book::Business).invoice_payments.len(), 1);
+        let biz_view = ds.for_book(Book::Business);
+        assert_eq!(biz_view.invoice_payments.len(), 1);
+        assert!(biz_view.invoice_payments.contains_key("P2"));
     }
 
     fn tx_in(kind: &str, amount: i64, category: Option<&str>, method: Option<&str>) -> Value {

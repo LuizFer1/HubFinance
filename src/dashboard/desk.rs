@@ -285,6 +285,8 @@ pub struct DeskDue {
     pub detail: String,
     /// "mensal" ou "parcela 7 de 15": só em saída recorrente.
     pub recurrence: Option<String>,
+    /// Série parcelada: o app não pinta o ícone de repetição na parcela (`upcoming-list.tsx`).
+    pub installment: bool,
     /// "R$ 2.800,00"; "~R$ …" quando o valor é estimativa.
     pub amount: String,
     /// "em 4 dias".
@@ -944,6 +946,7 @@ struct Due {
     title: String,
     detail: String,
     recurrence: Option<String>,
+    installment: bool,
     amount_minor: i64,
     estimated: bool,
     invoice: bool,
@@ -957,26 +960,30 @@ fn dues(ds: &Dataset, today: &str, days: i64) -> Vec<Due> {
     let mut out: Vec<Due> = upcoming(ds, today, days)
         .into_iter()
         .filter(|o| o.kind == Kind::Expense)
-        .map(|o| Due {
-            detail: o
-                .payment_method_id
-                .as_deref()
-                .map(|id| ds.payment_method_name(Some(id)))
-                .unwrap_or_default(),
-            recurrence: match ds.installment_of(Some(&o.recurrence_id), &o.period) {
-                Some((k, n)) => Some(format!("parcela {k} de {n}")),
-                None => ds
-                    .recurrence_label(Some(&o.recurrence_id))
-                    .map(|l| l.to_lowercase()),
-            },
-            title: o
-                .description
-                .clone()
-                .unwrap_or_else(|| "Recorrência".to_string()),
-            date: o.date,
-            amount_minor: o.amount_minor,
-            estimated: o.estimated,
-            invoice: false,
+        .map(|o| {
+            let installment = ds.installment_of(Some(&o.recurrence_id), &o.period);
+            Due {
+                detail: o
+                    .payment_method_id
+                    .as_deref()
+                    .map(|id| ds.payment_method_name(Some(id)))
+                    .unwrap_or_default(),
+                installment: installment.is_some(),
+                recurrence: match installment {
+                    Some((k, n)) => Some(format!("parcela {k} de {n}")),
+                    None => ds
+                        .recurrence_label(Some(&o.recurrence_id))
+                        .map(|l| l.to_lowercase()),
+                },
+                title: o
+                    .description
+                    .clone()
+                    .unwrap_or_else(|| "Recorrência".to_string()),
+                date: o.date,
+                amount_minor: o.amount_minor,
+                estimated: o.estimated,
+                invoice: false,
+            }
         })
         .collect();
     out.extend(upcoming_invoices(ds, today, days).into_iter().map(|inv| {
@@ -990,6 +997,7 @@ fn dues(ds: &Dataset, today: &str, days: i64) -> Vec<Due> {
             }
             .to_string(),
             recurrence: None,
+            installment: false,
             date: inv.due_on,
             amount_minor: inv.total_minor,
             // Fatura aberta é estimativa ("~"), como no Grafite.
@@ -1034,6 +1042,7 @@ fn upcoming_card(ds: &Dataset, today: &str, m: Money) -> DeskUpcoming {
                 title: d.title.clone(),
                 detail: d.detail.clone(),
                 recurrence: d.recurrence.clone(),
+                installment: d.installment,
                 amount: format!("{}{}", approx(d), m.brl(d.amount_minor)),
                 in_days: in_days(today, &d.date),
                 invoice: d.invoice,
@@ -1682,6 +1691,10 @@ mod tests {
                 ("Cadeira", Some("parcela 2 de 10")),
                 ("Internet", Some("mensal"))
             ]
+        );
+        assert_eq!(
+            u.items.iter().map(|d| d.installment).collect::<Vec<_>>(),
+            [true, false]
         );
     }
 

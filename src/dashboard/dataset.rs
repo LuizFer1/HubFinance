@@ -1211,7 +1211,7 @@ mod tests {
     /// Serie parcelada do `installments.test.ts` do app: 10 parcelas mensais a partir de 27/nov.
     fn serie_parcelada(start: &str, n: i64) -> Value {
         json!({ "frequency": "monthly", "startOn": start, "installments": n,
-                "scheduleType": "dayOfMonth", "scheduleN": 27 })
+                "scheduleType": "dayOfMonth", "scheduleN": 27, "endOn": "2027-08-27" })
     }
 
     fn lancamento(recurrence: &str, key: Option<&str>, on: &str) -> Value {
@@ -1267,6 +1267,23 @@ mod tests {
         assert_eq!(rotulo(&ds, "B").as_deref(), Some("Parcela 1/10"));
         assert_eq!(rotulo(&ds, "C").as_deref(), Some("Parcela 10/10"));
         assert_eq!(rotulo(&ds, "D").as_deref(), Some("Mensal"));
+    }
+
+    /// Chave e data em meses diferentes: so a chave decide a competencia.
+    #[test]
+    fn chave_vence_a_data_em_mes_diferente() {
+        let mut ds = Dataset::default();
+        ds.apply([
+            raw(RECURRENCES, R1, None, 1, serie_parcelada("2026-11-27", 10)),
+            raw(
+                TRANSACTIONS,
+                "A",
+                None,
+                2,
+                lancamento(R1, Some("R1:2027-01"), "2027-02-02"),
+            ),
+        ]);
+        assert_eq!(rotulo(&ds, "A").as_deref(), Some("Parcela 3/10"));
     }
 
     #[test]

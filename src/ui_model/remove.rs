@@ -157,8 +157,8 @@ pub fn erase_lines(d: &DeviceData) -> (Vec<Line>, usize) {
 pub fn erase_summary(d: &DeviceData) -> String {
     let (lines, _) = erase_lines(d);
     // Movimentos, reajustes e pagamentos de fatura entram no total do titulo ("Apagar N itens");
-    // sem eles o detalhe somaria menos que o numero. Uma reserva mantida (count 0) ainda apaga os movimentos do
-    // aparelho, entao a linha so com nota segue contando.
+    // sem eles o detalhe somaria menos que o numero. Uma reserva mantida (count 0) ainda apaga
+    // os movimentos do aparelho, entao a linha so com nota segue contando.
     let extra = |label: &str| -> Option<String> {
         match label {
             "Reserva" => (d.reserve_movements > 0)

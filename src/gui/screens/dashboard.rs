@@ -681,16 +681,20 @@ fn due_row(t: &'static Tokens, i: usize, d: &DeskDue) -> Div {
         .gap(px(5.0))
         .mt(px(2.0))
         .text_size(px(12.0))
-        .text_color(t.muted);
+        .text_color(t.muted)
+        .overflow_hidden()
+        .whitespace_nowrap();
     match (d.detail.is_empty(), &d.recurrence) {
         (false, Some(_)) => detail = detail.child(SharedString::from(format!("{} ·", d.detail))),
         (false, None) => detail = detail.child(SharedString::from(d.detail.clone())),
         (true, _) => {}
     }
     if let Some(r) = &d.recurrence {
-        detail = detail
-            .child(icon(Icon::Repeat, px(12.0), t.muted))
-            .child(SharedString::from(r.clone()));
+        // Parcela fica sem o icone de repeticao, como no app.
+        if !d.installment {
+            detail = detail.child(icon(Icon::Repeat, px(12.0), t.muted));
+        }
+        detail = detail.child(SharedString::from(r.clone()));
     }
     div()
         .flex()

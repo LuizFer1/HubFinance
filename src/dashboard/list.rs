@@ -306,7 +306,22 @@ mod tests {
                     "recurrenceId": "01HZZZZZZZZZZZZZZZZZZZZZR1",
                     "occurrenceKey": "01HZZZZZZZZZZZZZZZZZZZZZR1:2027-01" }),
             ),
+            // Chave de jan com data em fev: so a chave decide a competencia.
+            row(
+                "transactions",
+                "01HZZZZZZZZZZZZZZZZZZZZZT2",
+                3,
+                serde_json::json!({ "kind": "expense", "description": "Cadeira",
+                    "amountMinor": 1000, "occurredOn": "2027-02-02",
+                    "recurrenceId": "01HZZZZZZZZZZZZZZZZZZZZZR1",
+                    "occurrenceKey": "01HZZZZZZZZZZZZZZZZZZZZZR1:2027-01" }),
+            ),
         ]);
+        let fev = list_month(&ds, "2027-02", &Filters::default(), Money::SHOWN);
+        assert_eq!(
+            fev.groups[0].rows[0].recurrence_label.as_deref(),
+            Some("Parcela 3/10")
+        );
         let v = list_month(&ds, "2027-01", &Filters::default(), Money::SHOWN);
         assert_eq!(
             v.groups[0].rows[0].recurrence_label.as_deref(),

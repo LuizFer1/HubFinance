@@ -40,6 +40,8 @@ e .app apenas mostram um aviso.
   deixa o processo vivo. As versões 1.5.0 e anteriores diziam que "Desligar o hub" era o único
   jeito de encerrar.
 - A interface não mostra fotos de perfil nem de aparelho (só a inicial).
+- O Dashboard perde os cards de ritmo, poupança, "Zero", plano/atenção e folga do mês que vem; o segmentado Pessoal | Comercial passa a existir só na Análise.
+- O menu da bandeja perde "Conectar um celular" e "Copiar endereço".
 
 ## [1.5.0] - 2026-11-26
 

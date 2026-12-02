@@ -76,6 +76,7 @@ pub struct Money {
     weight: u16,
     color: Option<Hsla>,
     plain_currency: bool,
+    small_currency: bool,
     tokens: &'static Tokens,
 }
 
@@ -97,6 +98,7 @@ impl Money {
             weight: 600,
             color: None,
             plain_currency: false,
+            small_currency: false,
             tokens,
         }
     }
@@ -110,6 +112,14 @@ impl Money {
     /// (ex.: "+R$ 16.680,00 em 12 meses"). A mascara continua encolhendo o "R$".
     pub fn plain_currency(mut self) -> Money {
         self.plain_currency = true;
+        self
+    }
+
+    /// "R$" a 0,6em mesmo abaixo de 15 px. O valor das tiles do bloco Negocio desce a 14 px
+    /// (o `tileSize` do app) e o app mantem o "R$" menor em qualquer tamanho: sem isto o 14 px
+    /// cairia na regra das linhas de tabela e o "R$" cresceria justamente no valor mais longo.
+    pub fn small_currency(mut self) -> Money {
+        self.small_currency = true;
         self
     }
 
@@ -136,7 +146,11 @@ impl RenderOnce for Money {
         if !parts.sign.is_empty() {
             row = row.child(SharedString::from(parts.sign));
         }
-        if parts.currency && (masked || (!self.plain_currency && small_currency(size, masked))) {
+        if parts.currency
+            && (masked
+                || self.small_currency
+                || (!self.plain_currency && small_currency(size, masked)))
+        {
             row = row.child(
                 div()
                     .mr(px(size * 0.3))

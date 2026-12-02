@@ -1198,8 +1198,9 @@ fn tile(
     dot: Option<Hsla>,
     (bg, label_color): (Hsla, Hsla),
     value_color: Option<Hsla>,
-    // `compact`: tile do bloco Negocio. `today`: chip "hoje" ao lado do rotulo.
-    (compact, today): (bool, bool),
+    // `compact`: tile do bloco Negocio. `today`: chip "hoje" ao lado do rotulo. `size`: tamanho
+    // do valor, de `value_size` (o par Faturado/Despesas PJ escolhe junto).
+    (compact, today, size): (bool, bool, f32),
 ) -> Div {
     // Faturado / Despesas PJ no design: padding 12/14 e valor a 6 px do rotulo.
     let (px_, py_, mt_) = if compact {
@@ -1207,7 +1208,10 @@ fn tile(
     } else {
         (16.0, 14.0, 8.0)
     };
-    let mut value = Money::new(id, item.value.clone(), value_size(&item.value, compact), t);
+    let mut value = Money::new(id, item.value.clone(), size, t);
+    if compact {
+        value = value.small_currency();
+    }
     if let Some(c) = value_color {
         value = value.color(c);
     }
@@ -1239,16 +1243,26 @@ fn tile(
         )
 }
 
+/// Valor das tiles que nao encolhem (Como estou) e das compactas ate 7 digitos.
+const TILE_VALUE_SIZE: f32 = 20.0;
+
 /// Tamanho do valor de uma tile. As compactas (bloco Negocio) encolhem com 8 e 9+ digitos,
 /// como o `tileSize` da aba Negocio do app (17 e 14 px): no card de 281 px (janela de 1180) um
 /// "−R$ 123.456.789,01" a 20 px ocupa ~200 dos 205 px uteis da tile, sem folga para a fonte
 /// real. Mascara nao tem digito e fica em 20.
-fn value_size(value: &str, compact: bool) -> f32 {
-    let digits = value.chars().filter(char::is_ascii_digit).count();
+///
+/// Recebe os valores que dividem a linha e usa o **maior** numero de digitos, como o `biggest`
+/// do app: Faturado e Despesas PJ lado a lado em tamanhos diferentes pareciam erro.
+fn value_size(values: &[&str], compact: bool) -> f32 {
+    let digits = values
+        .iter()
+        .map(|v| v.chars().filter(char::is_ascii_digit).count())
+        .max()
+        .unwrap_or(0);
     match (compact, digits) {
         (true, 9..) => 14.0,
         (true, 8) => 17.0,
-        _ => 20.0,
+        _ => TILE_VALUE_SIZE,
     }
 }
 
@@ -1378,7 +1392,7 @@ fn how_am_i(
                 Some(t.income),
                 (t.surface_2, t.muted),
                 None,
-                (false, false),
+                (false, false, TILE_VALUE_SIZE),
             ))
             .child(tile(
                 t,
@@ -1387,7 +1401,7 @@ fn how_am_i(
                 Some(t.expense),
                 (t.surface_2, t.muted),
                 None,
-                (false, false),
+                (false, false, TILE_VALUE_SIZE),
             ))
             .child(tile(
                 t,
@@ -1396,7 +1410,7 @@ fn how_am_i(
                 None,
                 (t.surface_2, t.muted),
                 None,
-                (false, false),
+                (false, false, TILE_VALUE_SIZE),
             )),
     )
 }
@@ -1480,6 +1494,8 @@ fn business_card(t: &'static Tokens, b: &DeskBusiness, narrow: bool) -> AnyEleme
             .text_color(muted)
             .child(SharedString::from(bar.label.clone()))
     });
+    // Faturado e Despesas PJ dividem a linha: um tamanho so, pelo maior dos dois.
+    let pair = value_size(&[&b.income.value, &b.expense.value], true);
     let mut card = Card::highlight(t)
         .gap(px(18.0))
         .min_w_0()
@@ -1510,7 +1526,7 @@ fn business_card(t: &'static Tokens, b: &DeskBusiness, narrow: bool) -> AnyEleme
                     None,
                     (glass, muted),
                     Some(ink),
-                    (true, false),
+                    (true, false, pair),
                 ))
                 .child(tile(
                     t,
@@ -1519,7 +1535,7 @@ fn business_card(t: &'static Tokens, b: &DeskBusiness, narrow: bool) -> AnyEleme
                     None,
                     (glass, muted),
                     Some(ink),
-                    (true, false),
+                    (true, false, pair),
                 )),
         );
     // "Livre de dividas" em largura inteira abaixo de Faturado/Despesas PJ. Negativo em
@@ -1541,7 +1557,7 @@ fn business_card(t: &'static Tokens, b: &DeskBusiness, narrow: bool) -> AnyEleme
                         None,
                         (glass, muted),
                         Some(value_color),
-                        (true, true),
+                        (true, true, value_size(&[&item.value], true)),
                     ),
                     "neg-livre-tile",
                 ))
@@ -1882,6 +1898,18 @@ fn history_card(t: &'static Tokens, h: &DeskHistory) -> Card {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tamanho_do_valor_da_tile_segue_os_digitos_do_par() {
+        assert_eq!(value_size(&["R$ 12.345,67"], true), 20.0); // 7 digitos
+        assert_eq!(value_size(&["R$ 123.456,78"], true), 17.0); // 8
+        assert_eq!(value_size(&["−R$ 1.234.567,89"], true), 14.0); // 9: o minimo
+        assert_eq!(value_size(&[crate::dashboard::money::MASK], true), 20.0);
+        assert_eq!(value_size(&["R$ 123.456.789,01"], false), 20.0);
+        // O par usa o maior: os dois valores saem no mesmo tamanho.
+        assert_eq!(value_size(&["R$ 1,00", "R$ 123.456,78"], true), 17.0);
+        assert_eq!(value_size(&["R$ 1.234.567,89", "R$ 1,00"], true), 14.0);
+    }
 
     #[test]
     fn estado_vazio_sem_espaco_duplo() {

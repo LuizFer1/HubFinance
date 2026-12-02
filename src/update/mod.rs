@@ -8,8 +8,7 @@ pub mod release;
 /// Chave publica que assina as atualizacoes. Sem ela o hub so avisa da versao nova e nunca baixa
 /// nem instala (falha fechado). Trocar o arquivo depois faz todo hub instalado recusar
 /// atualizacao, entao so o passo D1 do plano mexe aqui.
-// TODO(D1): Some(*include_bytes!("../../assets/update.pub")) — passo do dono no plano
-pub const PUBLIC_KEY: Option<[u8; 32]> = None;
+pub const PUBLIC_KEY: Option<[u8; 32]> = Some(*include_bytes!("../../assets/update.pub"));
 
 #[cfg(test)]
 mod tests {

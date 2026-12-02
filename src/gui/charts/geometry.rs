@@ -5,8 +5,7 @@
 //!
 //! O teto "redondo" do eixo vem de `dashboard/` (`aggregate::axis_top`,
 //! `reserves::reserve_axis_top`), que e quem sabe o que e um teto; aqui so se aplica a escala.
-//! Nada aqui foi copiado de `ui/charts.rs` (iced, congelada ate a Tarefa 39a): aquele tem layout
-//! proprio, com margens de eixo; esta geometria foi escrita do zero para o design novo.
+//! A geometria e escrita para o design novo (sem margens de eixo) e testada sem janela.
 
 use std::ops::Range;
 

@@ -2,16 +2,14 @@
 //! O design separa os dois para que o que se clica nunca pareca texto solto.
 
 use gpui::{
-    App, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, RenderOnce, SharedString, Window,
-    div, prelude::*, px,
+    App, ElementId, FocusHandle, Hsla, IntoElement, RenderOnce, SharedString, Window, div,
+    prelude::*, px,
 };
 
 use super::focus;
 use crate::gui::fonts;
 use crate::gui::icons::{Icon, icon};
 use crate::gui::theme::Tokens;
-
-type Handler = Box<dyn Fn(&mut Window, &mut App) + 'static>;
 
 /// Texto de metadado, sem interacao.
 #[derive(IntoElement)]
@@ -46,7 +44,6 @@ pub struct Pill {
     tokens: &'static Tokens,
     ring_gap: Option<Hsla>,
     focus: Option<FocusHandle>,
-    on_click: Option<Handler>,
 }
 
 impl Pill {
@@ -61,7 +58,6 @@ impl Pill {
             tokens,
             ring_gap: None,
             focus: None,
-            on_click: None,
         }
     }
 
@@ -72,12 +68,6 @@ impl Pill {
 
     pub fn focus(mut self, handle: &FocusHandle) -> Pill {
         self.focus = Some(handle.clone());
-        self
-    }
-
-    #[allow(dead_code)] // usado na Tarefa 39a (a Analise usou o segmentado; a 39a remove se ninguem usar)
-    pub fn on_click(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Pill {
-        self.on_click = Some(Box::new(f));
         self
     }
 }
@@ -105,9 +95,6 @@ impl RenderOnce for Pill {
             .hover(move |s| s.bg(hover))
             .when_some(self.focus, |d, h| d.track_focus(&h))
             .focus_visible(ring)
-            .when_some(self.on_click, |d, f| {
-                d.on_click(move |_: &ClickEvent, window, cx| f(window, cx))
-            })
             .child(self.label)
             .child(icon(Icon::ChevronDown, px(14.0), t.muted))
     }

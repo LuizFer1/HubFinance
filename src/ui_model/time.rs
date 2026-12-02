@@ -21,14 +21,6 @@ pub fn relative_to(t: OffsetDateTime, now: OffsetDateTime) -> String {
     relative_secs((now - t).whole_seconds())
 }
 
-/// `relative_to` com o relogio atual; data ilegivel ou ausente vira "nunca".
-pub fn relative(rfc3339: Option<&str>) -> String {
-    match rfc3339.and_then(parse) {
-        Some(t) => relative_to(t, OffsetDateTime::now_utc()),
-        None => "nunca".to_string(),
-    }
-}
-
 /// "25 nov 2026, 14:32" no fuso local: data e hora da conversa, porque todas se chamam "Analise
 /// de <mes>" e so o momento as distingue. Ilegivel (ou vazio, registro antigo) vira `None` e a
 /// linha mostra so o titulo.
@@ -93,11 +85,5 @@ mod tests {
         );
         assert_eq!(date_time("", br), None);
         assert_eq!(date_time("ontem", br), None);
-    }
-
-    #[test]
-    fn ilegivel_vira_nunca() {
-        assert_eq!(relative(None), "nunca");
-        assert_eq!(relative(Some("ontem")), "nunca");
     }
 }

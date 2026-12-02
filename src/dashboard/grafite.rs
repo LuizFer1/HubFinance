@@ -60,21 +60,6 @@ pub enum Tone {
     Warning,
 }
 
-/// Secoes na ordem em que a tela as desenha (spec 7.2, 7.1, 7.3, 8).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Section {
-    /// Hub sem nenhum lancamento vivo: so o card vazio.
-    Empty,
-    Business,
-    HowAmI,
-    Reserve,
-    History,
-    WhereItWent,
-    WhatsNext,
-    Recent,
-    People,
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GrafiteView {
     pub month: String,
@@ -98,31 +83,7 @@ pub struct GrafiteView {
     pub people: Option<People>,
 }
 
-impl GrafiteView {
-    pub fn sections(&self) -> Vec<Section> {
-        if self.is_empty {
-            return vec![Section::Empty];
-        }
-        let mut out = Vec::new();
-        if self.business.is_some() {
-            out.push(Section::Business);
-        }
-        out.extend([
-            Section::HowAmI,
-            Section::Reserve,
-            Section::History,
-            Section::WhereItWent,
-        ]);
-        if self.whats_next.is_some() {
-            out.push(Section::WhatsNext);
-        }
-        out.push(Section::Recent);
-        if self.people.is_some() {
-            out.push(Section::People);
-        }
-        out
-    }
-}
+impl GrafiteView {}
 
 /// O que a lateral tira do dataset. Status, endereco e ultimo sync vem do `Snapshot` (shell),
 /// nao daqui: `dashboard/` nao conhece o hub.
@@ -2072,18 +2033,6 @@ mod tests {
                 has_data: true
             }
         );
-        assert_eq!(
-            v.sections(),
-            vec![
-                Section::HowAmI,
-                Section::Reserve,
-                Section::History,
-                Section::WhereItWent,
-                Section::WhatsNext,
-                Section::Recent,
-                Section::People,
-            ]
-        );
     }
 
     #[test]
@@ -2728,16 +2677,6 @@ mod tests {
         );
         assert_eq!(v.whats_next, None);
         assert_eq!(v.recent.count, "5 em outubro");
-        assert_eq!(
-            v.sections(),
-            vec![
-                Section::HowAmI,
-                Section::Reserve,
-                Section::History,
-                Section::WhereItWent,
-                Section::Recent,
-            ]
-        );
         // Mes fechado sem mes de referencia: a linha some.
         let alone = build_grafite(
             &fixtures_grafite(),
@@ -2811,7 +2750,6 @@ mod tests {
             v.header.subtitle,
             "Padaria · somente leitura · dados do último sync"
         );
-        assert_eq!(v.sections()[..2], [Section::Business, Section::HowAmI]);
         let b = v.business.clone().expect("negocio");
         assert_eq!(b.title, "Negócio");
         assert_eq!(b.question, "O negócio dá resultado?");
@@ -2841,7 +2779,6 @@ mod tests {
             false,
         );
         assert!(v.is_empty);
-        assert_eq!(v.sections(), vec![Section::Empty]);
         assert_eq!(v.header.partial, None);
         assert_eq!(v.header.subtitle, "Nada sincronizado ainda");
         assert!(!v.sidebar.has_data);

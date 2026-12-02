@@ -17,7 +17,7 @@ use crate::dashboard::contract::Book;
 use crate::dashboard::dataset::{Dataset, avatar_bytes};
 use crate::dashboard::desk::{DeskView, build_desk};
 use crate::dashboard::grafite::{GrafiteView, build_grafite};
-use crate::dashboard::list::{Filters, NONE_KEY, TypeFilter};
+use crate::dashboard::list::{Filters, NONE_KEY};
 use crate::dashboard::people::{DeviceInfo, Person, people};
 use crate::dashboard::periods::{month_label, month_window};
 use crate::dashboard::view::{
@@ -29,13 +29,13 @@ use crate::hub::{AssistantCommand, Command, HubHandle, UpdateCommand};
 use crate::store::erase::{Area, AreaSet};
 use crate::ui_model::analysis::{self, awaiting_cloud_consent};
 use crate::ui_model::assistant_setup::SetupStep;
-use crate::ui_model::connect::{self, ConnectFlow, ConnectStep, PhoneOs, is_up};
+use crate::ui_model::connect::{self, PhoneOs, is_up};
 use crate::ui_model::countdown::Countdown;
 use crate::ui_model::effect::Effect;
 use crate::ui_model::motion::{Motion, Scene, ShownToast};
 use crate::ui_model::update_idle::{Idle, should_install};
-use crate::ui_model::window::{ResizeEdge, Size, WindowId};
-use crate::ui_model::{assistant_setup, keys, shell};
+use crate::ui_model::window::{Size, WindowId};
+use crate::ui_model::{assistant_setup, keys};
 
 /// Quanto tempo "Copiado" fica no botao, como no prototipo.
 pub const COPIED_FOR: Duration = Duration::from_millis(1600);
@@ -152,8 +152,6 @@ pub enum CopyTarget {
     Address,
     /// Impressao digital da CA (tela Conexao): o dono confere com o que o celular mostra.
     Fingerprint,
-    /// Pagina do guia do certificado (`http://<ip>:7778`), no passo 2 do "Conectar um celular".
-    Guide,
     /// Pastas de Ajustes > Sobre: copiaveis mesmo sem rede, ao contrario dos enderecos.
     DataDir,
     LogsDir,
@@ -179,7 +177,6 @@ pub enum AnalysisTab {
 /// textura do toolkit mora no lado do toolkit, com a mesma chave.
 pub struct Avatar {
     pub uri: String,
-    pub bytes: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -217,19 +214,13 @@ pub struct App {
     pub(crate) closing: bool,
     /// Fuso local lido uma vez no `main`, antes de existirem outras threads.
     pub(crate) offset: UtcOffset,
-    /// `None` enquanto nao ha janela (boot por `--autostart`, ou fechada); sem ela os botoes
-    /// da barra nao fazem nada (e o `warn!` sai uma vez so).
+    /// `None` enquanto nao ha janela (boot por `--autostart`, ou fechada).
     pub(crate) window: Option<WindowId>,
-    pub(crate) warned_no_window: bool,
     /// `CloseRequested` com bandeja: a janela some mas `window` so zera no `WindowClosed`. Neste
     /// intervalo a tela Conexao nao esta visivel, e o `step` nao pode rearmar o codigo visto.
     pub(crate) window_hiding: bool,
     /// Maximizada, a moldura de redimensionar some: borda de janela maximizada nao arrasta.
     pub(crate) maximized: bool,
-    /// Botao pressionado na barra de titulo e ainda sem arrasto: o arrasto so comeca quando o
-    /// mouse anda, para o duplo clique (maximizar) nao ser engolido pelo laco de movimento do
-    /// Windows.
-    pub(crate) title_pressed: bool,
     /// A preferencia (Escuro, Claro ou Sistema); o que se desenha sai de `theme` + `system_dark`.
     pub(crate) theme: ThemeMode,
     /// O sistema esta no escuro? So pesa com `ThemeMode::System`. Nasce do registro (ou escuro,
@@ -377,9 +368,6 @@ pub struct App {
     /// prazo do "Desfazer") ou ate um erro novo do assistente, quando o apagar falhou e a
     /// conversa volta junto com o aviso.
     pub(crate) deleting: HashSet<String>,
-    /// Fluxo "Conectar um celular" (spec 8.4): passo, sistema escolhido e se e o dialogo ou o
-    /// fluxo em tela. `None` = fechado (o fluxo em tela, sem aparelho, nasce no passo 1).
-    pub(crate) connect: Option<ConnectFlow>,
     /// Pode haver um codigo valendo por causa desta visita a tela Conexao: marcado ao pedir
     /// (`IssueToken`, antes de o snapshot voltar) e ao ver um no snapshot. Sair da tela com a
     /// marca cancela o codigo no nucleo, mesmo que ele nunca tenha chegado a ser desenhado.
@@ -390,8 +378,7 @@ pub struct App {
     /// Matriz do QR do codigo ativo, chaveada pelo token: gerada uma vez por codigo, nao a cada
     /// quadro. `None` dentro do par = URL que nao cabe num QR.
     pub(crate) qr_cache: Option<(String, Option<crate::ui_model::qr::QrMatrix>)>,
-    /// Sistema escolhido no "Ver como" do cartao do certificado. Proprio da tela: nao cria
-    /// `ConnectFlow`, que tem efeitos (dialogo aberto, atalhos bloqueados, Esc cancela).
+    /// Sistema escolhido no "Ver como" do cartao do certificado. Proprio da tela.
     pub(crate) cert_os: PhoneOs,
     /// Menu "Ver como" da tela Conexao aberto.
     pub(crate) cert_menu_open: bool,
@@ -445,8 +432,6 @@ pub enum Msg {
     ToggleReduceMotion,
     /// Um quadro do relogio de animacao do toolkit, so enquanto alguma animacao anda.
     Frame(Instant),
-    /// "Ver todas as N" de "Próximas saídas": abre a lista inteira no card.
-    ExpandUpcoming,
     /// Abre ou fecha o menu de categoria (o botao alterna, como no prototipo).
     ToggleCategoryMenu,
     CloseCategoryMenu,
@@ -456,7 +441,6 @@ pub enum Msg {
     ToggleAuthor(String),
     /// "Todos" dos chips de autor.
     AllAuthors,
-    SetType(TypeFilter),
     ClearFilters,
     /// "Carregar mais" da tabela de Lancamentos: mais um passo de linhas.
     LoadMore,
@@ -469,23 +453,14 @@ pub enum Msg {
     /// Bandeja, menu ou segunda execucao: abrir a janela (ou traze-la) e "Desligar o hub", o
     /// unico caminho que encerra o processo quando ha bandeja.
     Desktop(DesktopEvent),
-    TitlePressed,
-    TitleReleased,
-    TitleMoved,
-    Minimize,
-    ToggleMaximize,
     Maximized(bool),
     /// A janela mudou de tamanho (arrasto, Win+seta, encaixe): guarda a largura e reconsulta
     /// se esta maximizada.
     Resized(Size),
-    Resize(ResizeEdge),
     SelectScreen(Screen),
     SetTheme(ThemeMode),
     /// "Configurar" do assistente (Ajustes e o painel da Analise): abre o dialogo em passos.
     ConfigureAssistant,
-    /// O sistema trocou entre escuro e claro (assinatura do toolkit), ou respondeu a
-    /// consulta do boot.
-    SystemTheme(bool),
     /// "Iniciar com o Windows" de Ajustes.
     SetAutostart(bool),
     Copy(CopyTarget),
@@ -504,8 +479,6 @@ pub enum Msg {
     OpenReleasePage(String),
     /// O sistema recusou abrir o navegador (devolvida por `Effect::OpenUrl`).
     OpenUrlFailed,
-    HoverRow(String),
-    UnhoverRow(String),
     AskRemove(String),
     /// Radio do passo "Dados": "Apagar tudo" marca as areas que tem dados, "Manter tudo" (o
     /// padrao) desmarca.
@@ -585,19 +558,12 @@ pub enum Msg {
     /// "Conectar um celular" (cabecalho, Resumo, vazios e bandeja): so leva a tela Conexao, que
     /// tem o pareamento fixo; nao abre dialogo nem fluxo.
     ConnectPhone,
-    /// Abre o dialogo de tres passos (so a iced manda; a tela nova tem o pareamento fixo).
-    OpenConnectDialog,
-    /// "Continuar" / "Já instalei": entrar no passo 3 ja pede o codigo.
-    ConnectNext,
-    ConnectBack,
     /// Segmentado Android | iPhone do passo 2.
     ConnectOs(PhoneOs),
     /// Abre/fecha o menu "Ver como".
     ToggleCertMenu,
     /// Clique fora do menu "Ver como".
     CloseCertMenu,
-    /// "x", Esc ou clique no scrim: fecha o dialogo e cancela o codigo pendente.
-    ConnectClose,
     /// Desliga o servidor mantendo o processo (`Status::Off`).
     StopHub,
     /// Liga de novo o servidor parado.
@@ -609,7 +575,6 @@ pub enum Msg {
     /// Tab e Shift+Tab entre os campos de texto.
     FocusNext,
     FocusPrevious,
-    Noop,
 }
 
 impl App {
@@ -633,14 +598,12 @@ impl App {
             closing: false,
             offset,
             window: None,
-            warned_no_window: false,
             window_hiding: false,
             install_preparing: false,
             install_blocked: false,
             last_sync: None,
             last_sync_entry: None,
             maximized: false,
-            title_pressed: false,
             theme: prefs.theme,
             system_dark,
             screen: Screen::default(),
@@ -690,7 +653,6 @@ impl App {
             preview_next: None,
             confirm_delete_all: None,
             deleting: HashSet::new(),
-            connect: None,
             pairing_seen: false,
             pairing_last: None,
             qr_cache: None,
@@ -733,7 +695,6 @@ impl App {
     pub(crate) fn any_dialog_open(&self) -> bool {
         self.confirm_remove.is_some()
             || self.envelope_preview.is_some()
-            || connect::dialog_open(self)
             || self.assistant_setup.is_some()
             || analysis::shown_consent(self).is_some()
     }
@@ -1151,17 +1112,11 @@ impl App {
             || self.deleting.contains(id)
     }
 
-    /// Fecha o fluxo e cancela o codigo no nucleo. Sempre manda o cancelamento, mesmo sem
-    /// codigo no snapshot: um `IssuePairingToken` recem-enviado pode nao ter voltado ainda, e o
-    /// canal e ordenado, entao o cancelamento chega depois dele.
-    fn close_connect(&mut self) {
-        self.connect = None;
+    /// Cancela o codigo de pareamento no nucleo. Sempre manda o cancelamento, mesmo sem codigo no
+    /// snapshot: um `IssuePairingToken` recem-enviado pode nao ter voltado ainda, e o canal e
+    /// ordenado, entao o cancelamento chega depois dele.
+    fn cancel_pairing_code(&mut self) {
         let _ = self.handle.commands.send(Command::CancelPairingToken);
-    }
-
-    /// O fluxo esta na tela agora (dialogo ou em tela)? So entao um aparelho novo o encerra.
-    fn connect_showing(&self) -> bool {
-        connect::dialog_open(self) || connect::shows_in_screen_flow(self)
     }
 
     /// "Copiado" ainda vale para este campo?
@@ -1271,11 +1226,6 @@ pub fn update(app: &mut App, message: Msg) -> Vec<Effect> {
 /// `settle` so vale depois de todos os efeitos do passo inteiro.
 pub(crate) fn step(app: &mut App, message: Msg) -> Vec<Effect> {
     let effects = handle(app, message);
-    // Fluxo aberto que deixou de estar na tela (outra tela, "Desfazer" que trouxe um aparelho de
-    // volta, nucleo que caiu): fecha e cancela o codigo, que nao pode valer sem ninguem ver.
-    if app.connect.is_some() && !app.connect_showing() {
-        app.close_connect();
-    }
     // Pareamento fixo da tela Conexao: o codigo visto vale so enquanto a tela esta aberta. Ao
     // sair, cancela no nucleo (nenhum codigo pode ficar valendo sem ninguem ver) e zera.
     if app.screen == Screen::Connection && !app.window_hiding {
@@ -1315,7 +1265,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             // (um aparelho removido pode parear de novo) e so com o nucleo ja no ar antes: no
             // primeiro `Running` depois do boot todo aparelho seria "novo".
             let paired = (is_up(&app.snapshot)
-                && (app.connect_showing()
+                && (connect::shows_in_screen_flow(app)
                     || (app.screen == Screen::Connection && app.snapshot.pairing.is_some())))
             .then(|| {
                 s.devices
@@ -1336,7 +1286,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             if let Some(name) = paired {
                 // O codigo foi consumido, mas um "Gerar outro codigo" pode ter saido antes do
                 // snapshot chegar: cancela mesmo assim, para nenhum codigo ficar valendo.
-                app.close_connect();
+                app.cancel_pairing_code();
                 app.pairing_seen = false;
                 app.pairing_last = None;
                 app.notice = Some((format!("{name} conectado"), Instant::now() + NOTICE_FOR));
@@ -1374,11 +1324,6 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             // veria; o tooltip diz "com erro" e a janela abre sozinha. So na transicao para
             // `Failed`: quem fechar a janela depois de ver o erro nao a ve voltar sozinha.
             let failed = matches!(app.snapshot.status, Status::Failed(_));
-            // O "Conectar um celular" aberto quando o hub cai fecha: o codigo nao vale mais, e
-            // o dialogo nao reaparece sozinho por cima do card de falha.
-            if failed && !was_failed && app.connect.is_some() {
-                app.close_connect();
-            }
             if failed && !was_failed && app.window.is_none() && !app.closing {
                 return open_or_focus(app);
             }
@@ -1510,10 +1455,6 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             }
             vec![]
         }
-        Msg::ExpandUpcoming => {
-            app.upcoming_expanded = true;
-            vec![]
-        }
         Msg::CloseRequested => {
             // Sem bandeja (Linux/macOS, ou bandeja que nao subiu) nao haveria como voltar:
             // fechar desliga, como na 1.0.0.
@@ -1523,11 +1464,6 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             // Com bandeja, fechar e so fechar: o hub segue sincronizando. A remocao pendente
             // sai agora para nao depender de a janela voltar.
             app.commit_pending();
-            // O "Conectar um celular" fecha junto: o codigo nao fica valendo sem janela, e o
-            // dialogo nao reaparece sozinho quando ela voltar.
-            if app.connect.is_some() {
-                app.close_connect();
-            }
             // Pareamento fixo da tela Conexao: a tela segue sendo Conexao com a janela fechada,
             // entao o `step` nao ve "saiu da tela"; sem cancelar aqui o codigo ficaria valendo
             // sem ninguem olhando.
@@ -1619,28 +1555,6 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             }
             vec![]
         }
-        Msg::TitlePressed => {
-            app.title_pressed = true;
-            vec![]
-        }
-        Msg::TitleReleased => {
-            app.title_pressed = false;
-            vec![]
-        }
-        Msg::TitleMoved => {
-            if !app.title_pressed {
-                return vec![];
-            }
-            // O laco de movimento do sistema consome o soltar do botao: sem zerar aqui, o
-            // proximo movimento sem botao comecaria outro arrasto.
-            app.title_pressed = false;
-            vec![Effect::StartDrag]
-        }
-        Msg::Minimize => vec![Effect::Minimize],
-        Msg::ToggleMaximize => {
-            app.title_pressed = false;
-            vec![Effect::ToggleMaximize]
-        }
         Msg::Maximized(maximized) => {
             app.maximized = maximized;
             vec![]
@@ -1649,9 +1563,6 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             app.window_size = size;
             vec![Effect::QueryMaximized]
         }
-        // So de um toolkit: o adaptador dele executa o arrasto antes do modelo, porque a borda e do
-        // sistema de janelas dele e nao e um `Effect` (no GPUI nao existe esta mensagem).
-        Msg::Resize(_) => vec![],
         Msg::SelectScreen(screen) => {
             let top = vec![Effect::ScrollToTop];
             // Clicar na tela em que ja se esta so volta ao topo: a pessoa nao saiu dela, entao
@@ -1660,11 +1571,6 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
                 return top;
             }
             app.commit_pending();
-            // Sair de Aparelhos com o fluxo aberto e fecha-lo: o codigo nao fica valendo sem
-            // ninguem olhando para ele.
-            if app.connect.is_some() {
-                app.close_connect();
-            }
             // O dialogo do assistente nao sobrevive a troca de tela (o scrim ja impede o
             // clique; isto cobre qualquer outro caminho), e a chave digitada vai junto. A
             // previa tambem: ela e da conversa da Analise, e nao reaparece sozinha ao voltar.
@@ -1678,48 +1584,6 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             top
         }
         Msg::ConnectPhone => step(app, Msg::SelectScreen(Screen::Connection)),
-        Msg::OpenConnectDialog => {
-            let task = step(app, Msg::SelectScreen(Screen::Connection));
-            // Hub que nao subiu: a casca mostra o card de falha no lugar de Aparelhos, e um
-            // codigo nao teria quem o emitir. O fluxo nem abre.
-            if shell::failure(app).is_some() {
-                return task;
-            }
-            let modal = !connect::in_screen_case(app);
-            if app.connect.is_none_or(|f| f.modal != modal) {
-                app.connect = Some(ConnectFlow::new(modal));
-            }
-            task
-        }
-        Msg::ConnectNext => {
-            let modal = !connect::in_screen_case(app);
-            let up = is_up(&app.snapshot);
-            let flow = app.connect.get_or_insert_with(|| ConnectFlow::new(modal));
-            if let Some(step) = flow.step.next() {
-                flow.step = step;
-                // O codigo nasce ao entrar no passo, sem clique extra. Com o nucleo fora do ar o
-                // passo mostra "Gerar codigo" desabilitado ate ele subir.
-                if step == ConnectStep::Pair && up {
-                    let _ = app.handle.commands.send(Command::IssuePairingToken);
-                }
-            }
-            vec![]
-        }
-        Msg::ConnectBack => {
-            let mut left_pair = false;
-            if let Some(flow) = app.connect.as_mut()
-                && let Some(step) = flow.step.back()
-            {
-                left_pair = flow.step == ConnectStep::Pair;
-                flow.step = step;
-            }
-            // Sair do passo 3 tira o QR da tela: o codigo deixa de valer; voltar ao passo 3
-            // pede outro.
-            if left_pair {
-                let _ = app.handle.commands.send(Command::CancelPairingToken);
-            }
-            vec![]
-        }
         Msg::ToggleCertMenu => {
             app.cert_menu_open = !app.cert_menu_open;
             vec![]
@@ -1729,17 +1593,8 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             vec![]
         }
         Msg::ConnectOs(os) => {
-            // So guarda a escolha: criar o fluxo aqui abria o dialogo (invisivel na GPUI) e
-            // bloqueava os atalhos. Um fluxo ja aberto acompanha.
             app.cert_os = os;
             app.cert_menu_open = false;
-            if let Some(flow) = app.connect.as_mut() {
-                flow.os = os;
-            }
-            vec![]
-        }
-        Msg::ConnectClose => {
-            app.close_connect();
             vec![]
         }
         Msg::StopHub => {
@@ -1791,10 +1646,6 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             app.set_filters(|f| f.authors.clear());
             vec![]
         }
-        Msg::SetType(kind) => {
-            app.set_filters(|f| f.kind = kind);
-            vec![]
-        }
         Msg::LoadMore => {
             if app.transactions.has_more() {
                 app.visible_rows =
@@ -1843,16 +1694,6 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             }
             vec![Effect::SavePrefs(app.prefs())]
         }
-        Msg::SystemTheme(dark) => {
-            // Onde o registro responde (Windows), so ele manda: o aviso do winit la chega
-            // atrasado ou com o valor anterior (ver `desktop::appearance`), e aceita-lo fazia
-            // o tema piscar entre o velho e o novo, sobretudo com alto contraste.
-            if app.desktop.system_dark().is_some() {
-                return vec![];
-            }
-            app.set_system_dark(dark);
-            vec![]
-        }
         Msg::SetAutoUpdate(on) => {
             if app.auto_update_pref.unwrap_or(config::AUTO_UPDATE_DEFAULT) == on
                 && app.auto_update_pref.is_some()
@@ -1890,7 +1731,6 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             let text = match target {
                 CopyTarget::Address => connect::hub_url(&app.snapshot),
                 CopyTarget::Fingerprint => app.snapshot.ca_fingerprint.clone(),
-                CopyTarget::Guide => connect::guide_url(&app.snapshot),
                 CopyTarget::DataDir => Some(app.snapshot.data_dir.display().to_string()),
                 CopyTarget::LogsDir => Some(
                     config::logs_dir(&app.snapshot.data_dir)
@@ -1971,17 +1811,6 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             // Um segundo clique adiou o prazo: o timer do primeiro nao apaga o do segundo.
             if app.copied.is_some_and(|(_, until)| Instant::now() >= until) {
                 app.copied = None;
-            }
-            vec![]
-        }
-        Msg::HoverRow(id) => {
-            app.hover_row = Some(id);
-            vec![]
-        }
-        Msg::UnhoverRow(id) => {
-            // Saida de uma linha pode chegar depois da entrada na vizinha.
-            if app.hover_row.as_ref() == Some(&id) {
-                app.hover_row = None;
             }
             vec![]
         }
@@ -2499,7 +2328,6 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
         },
         Msg::FocusNext => vec![Effect::FocusNext],
         Msg::FocusPrevious => vec![Effect::FocusPrevious],
-        Msg::Noop => vec![],
         Msg::Frame(at) => {
             app.motion.frame(at);
             vec![]
@@ -2559,8 +2387,8 @@ fn local_today(offset: UtcOffset) -> String {
 }
 
 /// Fotos de um conjunto (aparelhos ou perfis) a partir dos pares `(chave, data URI)`: reaproveita
-/// a foto quando o URI nao mudou, e so decodifica o que e novo ou trocou. A textura do toolkit
-/// e refeita no lado do toolkit, a partir destes bytes.
+/// a foto quando o URI nao mudou, e so confere o que e novo ou trocou. A textura e refeita no
+/// lado do toolkit, a partir do URI.
 fn sync_avatars(
     mut old: HashMap<String, Avatar>,
     wanted: Vec<(String, String)>,
@@ -2572,10 +2400,11 @@ fn sync_avatars(
                 avatars.insert(key, prev);
             }
             _ => {
-                let Some(bytes) = avatar_bytes(&uri) else {
+                // So guarda as fotos que decodificam: uma assinatura invalida cai na inicial.
+                if avatar_bytes(&uri).is_none() {
                     continue;
-                };
-                avatars.insert(key, Avatar { uri, bytes });
+                }
+                avatars.insert(key, Avatar { uri });
             }
         }
     }
@@ -2589,7 +2418,7 @@ pub(crate) mod tests {
     use crate::dashboard::money::{MASK, leaks};
     use crate::desktop::{Fake, Headless};
     use crate::store::erase::DeviceData;
-    use crate::ui_model::motion;
+    use crate::ui_model::{motion, shell};
 
     use super::*;
 
@@ -2641,15 +2470,6 @@ pub(crate) mod tests {
             app_with_desktop(Snapshot::default(), dir.to_path_buf(), fake.clone());
         app.window = Some(WindowId(1));
         (app, fake, rx)
-    }
-
-    /// Espera a thread de `save_prefs` gravar o que o teste quer ver.
-    pub(crate) fn wait_prefs(dir: &std::path::Path, done: impl Fn(&UiPrefs) -> bool) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !done(&UiPrefs::load(dir)) {
-            assert!(std::time::Instant::now() < deadline, "ui.json nao gravado");
-            std::thread::sleep(Duration::from_millis(10));
-        }
     }
 
     #[test]
@@ -2714,24 +2534,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn barra_de_titulo_so_arrasta_depois_de_pressionar() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut app, _rx, _tx) = app_with(Snapshot::default(), dir.path().to_path_buf());
-        // Mover sem botao: nada.
-        let _ = update(&mut app, Msg::TitleMoved);
-        assert!(!app.title_pressed);
-        let _ = update(&mut app, Msg::TitlePressed);
-        assert!(app.title_pressed);
-        // Mover com botao: arrasta uma vez e esquece o botao (o sistema engole o soltar).
-        let _ = update(&mut app, Msg::TitleMoved);
-        assert!(!app.title_pressed);
-        // Duplo clique tambem esquece o botao.
-        let _ = update(&mut app, Msg::TitlePressed);
-        let _ = update(&mut app, Msg::ToggleMaximize);
-        assert!(!app.title_pressed);
-    }
-
-    #[test]
     fn copiar_marca_o_campo_e_expira() {
         let dir = tempfile::tempdir().unwrap();
         let snap = Snapshot {
@@ -2743,7 +2545,6 @@ pub(crate) mod tests {
         let (mut app, _rx, _tx) = app_with(snap, dir.path().to_path_buf());
         let _ = update(&mut app, Msg::Copy(CopyTarget::Address));
         assert!(app.is_copied(CopyTarget::Address));
-        assert!(!app.is_copied(CopyTarget::Guide));
         // Timer chegou antes do prazo (outro clique adiou): continua.
         let _ = update(&mut app, Msg::CopyExpired);
         assert!(app.copied.is_some());
@@ -2817,18 +2618,6 @@ pub(crate) mod tests {
         let (mut app, _rx, _tx) = app_with(Snapshot::default(), dir.path().to_path_buf());
         let _ = update(&mut app, Msg::Copy(CopyTarget::Address));
         assert!(app.copied.is_none());
-    }
-
-    #[test]
-    fn hover_de_linha_tolera_saida_atrasada() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut app, _rx, _tx) = app_with(Snapshot::default(), dir.path().to_path_buf());
-        let _ = update(&mut app, Msg::HoverRow("A".into()));
-        let _ = update(&mut app, Msg::HoverRow("B".into()));
-        let _ = update(&mut app, Msg::UnhoverRow("A".into()));
-        assert_eq!(app.hover_row.as_deref(), Some("B"));
-        let _ = update(&mut app, Msg::UnhoverRow("B".into()));
-        assert_eq!(app.hover_row, None);
     }
 
     #[test]
@@ -2935,126 +2724,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn conectar_com_aparelho_abre_o_dialogo_em_aparelhos_no_passo_1() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut app, _rx, _tx) = app_with(
-            running_with(vec![phone("D1", "Pixel 7")]),
-            dir.path().to_path_buf(),
-        );
-        let _ = update(&mut app, Msg::OpenConnectDialog);
-        assert_eq!(app.screen, Screen::Connection);
-        assert_eq!(app.connect, Some(ConnectFlow::new(true)));
-        assert!(connect::dialog_open(&app));
-        assert!(!connect::shows_in_screen_flow(&app));
-    }
-
-    #[test]
-    fn conectar_sem_aparelho_abre_o_fluxo_em_tela() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut app, _rx, _tx) = app_with(running_with(vec![]), dir.path().to_path_buf());
-        let _ = update(&mut app, Msg::OpenConnectDialog);
-        assert_eq!(app.screen, Screen::Connection);
-        assert_eq!(app.connect, Some(ConnectFlow::new(false)));
-        assert!(connect::shows_in_screen_flow(&app));
-        assert!(!connect::dialog_open(&app));
-        // O botao dos vazios leva ao mesmo lugar.
-        app.screen = Screen::Dashboard;
-        app.connect = None;
-        let _ = update(&mut app, Msg::OpenConnectDialog);
-        assert!(connect::shows_in_screen_flow(&app));
-    }
-
-    #[test]
-    fn continuar_e_voltar_andam_e_o_codigo_e_pedido_ao_entrar_no_passo_3() {
+    fn aparelho_novo_com_codigo_na_tela_mostra_o_aviso() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, mut rx, _tx) = app_with(
             running_with(vec![phone("D1", "Pixel 7")]),
             dir.path().to_path_buf(),
         );
-        let _ = update(&mut app, Msg::OpenConnectDialog);
-        let _ = update(&mut app, Msg::ConnectBack);
-        assert_eq!(app.connect.map(|f| f.step), Some(ConnectStep::WiFi));
-        let _ = update(&mut app, Msg::ConnectNext);
-        assert_eq!(app.connect.map(|f| f.step), Some(ConnectStep::Certificate));
-        assert!(drain(&mut rx).is_empty(), "nada sai antes do passo 3");
-        let _ = update(&mut app, Msg::ConnectNext);
-        assert_eq!(app.connect.map(|f| f.step), Some(ConnectStep::Pair));
-        assert_eq!(drain(&mut rx), vec![Command::IssuePairingToken]);
-        // Continuar no ultimo passo nao faz nada.
-        let _ = update(&mut app, Msg::ConnectNext);
-        assert!(drain(&mut rx).is_empty());
-        let _ = update(&mut app, Msg::ConnectBack);
-        assert_eq!(app.connect.map(|f| f.step), Some(ConnectStep::Certificate));
-        // Voltar do passo 3 cancela o codigo; voltar do 2 nao manda nada.
-        assert_eq!(drain(&mut rx), vec![Command::CancelPairingToken]);
-        let _ = update(&mut app, Msg::ConnectBack);
-        assert!(drain(&mut rx).is_empty());
-    }
-
-    #[test]
-    fn hub_fora_do_ar_nao_pede_codigo_ao_entrar_no_passo_3() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut app, mut rx, _tx) = app_with(Snapshot::default(), dir.path().to_path_buf());
         app.screen = Screen::Connection;
-        app.connect = Some(ConnectFlow::new(true));
-        let _ = update(&mut app, Msg::ConnectNext);
-        let _ = update(&mut app, Msg::ConnectNext);
-        assert_eq!(app.connect.map(|f| f.step), Some(ConnectStep::Pair));
-        assert!(drain(&mut rx).is_empty());
-    }
-
-    #[test]
-    fn segmentado_troca_o_sistema_do_passo_2() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut app, _rx, _tx) = app_with(
-            running_with(vec![phone("D1", "Pixel 7")]),
-            dir.path().to_path_buf(),
-        );
-        let _ = update(&mut app, Msg::OpenConnectDialog);
-        let _ = update(&mut app, Msg::ConnectNext);
-        let _ = update(&mut app, Msg::ConnectOs(PhoneOs::Iphone));
-        assert_eq!(app.connect.map(|f| f.os), Some(PhoneOs::Iphone));
-        assert_eq!(app.connect.map(|f| f.step), Some(ConnectStep::Certificate));
-        let _ = update(&mut app, Msg::ConnectOs(PhoneOs::Android));
-        assert_eq!(app.connect.map(|f| f.os), Some(PhoneOs::Android));
-    }
-
-    #[test]
-    fn fechar_ou_sair_da_tela_cancela_o_codigo() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut app, mut rx, _tx) = app_with(
-            running_with(vec![phone("D1", "Pixel 7")]),
-            dir.path().to_path_buf(),
-        );
-        let _ = update(&mut app, Msg::OpenConnectDialog);
-        let _ = update(&mut app, Msg::ConnectClose);
-        assert_eq!(app.connect, None);
-        assert_eq!(drain(&mut rx), vec![Command::CancelPairingToken]);
-
-        let _ = update(&mut app, Msg::OpenConnectDialog);
-        let _ = update(&mut app, Msg::SelectScreen(Screen::Dashboard));
-        assert_eq!(app.connect, None);
-        assert_eq!(drain(&mut rx), vec![Command::CancelPairingToken]);
-        // Sem fluxo aberto, trocar de tela nao manda nada.
-        let _ = update(&mut app, Msg::SelectScreen(Screen::Connection));
-        let _ = update(&mut app, Msg::SelectScreen(Screen::Dashboard));
-        assert!(drain(&mut rx).is_empty());
-    }
-
-    #[test]
-    fn aparelho_novo_fecha_o_dialogo_e_mostra_o_aviso() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut app, mut rx, _tx) = app_with(
-            running_with(vec![phone("D1", "Pixel 7")]),
-            dir.path().to_path_buf(),
-        );
-        let _ = update(&mut app, Msg::OpenConnectDialog);
-        let _ = update(&mut app, Msg::ConnectNext);
-        let _ = update(&mut app, Msg::ConnectNext);
+        app.snapshot.pairing = pairing_snapshot(vec![]).pairing;
         let _ = drain(&mut rx);
         let snap = running_with(vec![phone("D1", "Pixel 7"), phone("D2", "Pixel da Ana")]);
         let _ = update(&mut app, Msg::Snapshot(Box::new(snap)));
-        assert_eq!(app.connect, None);
         assert_eq!(
             app.notice.as_ref().map(|(text, _)| text.as_str()),
             Some("Pixel da Ana conectado")
@@ -3072,59 +2752,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn parear_de_novo_o_mesmo_aparelho_tambem_fecha_o_dialogo() {
+    fn parear_de_novo_o_mesmo_aparelho_tambem_mostra_o_aviso() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _rx, _tx) = app_with(
             running_with(vec![phone("D1", "Pixel 7")]),
             dir.path().to_path_buf(),
         );
-        let _ = update(&mut app, Msg::OpenConnectDialog);
+        app.screen = Screen::Connection;
+        app.snapshot.pairing = pairing_snapshot(vec![]).pairing;
         // Mesmo id, ainda ativo, `paired_at` novo (o UPSERT do pareamento).
         let mut again = phone("D1", "Pixel 7");
         again.paired_at = "2026-11-26T10:00:00Z".into();
         let _ = update(&mut app, Msg::Snapshot(Box::new(running_with(vec![again]))));
-        assert_eq!(app.connect, None);
         assert_eq!(
             app.notice.as_ref().map(|(text, _)| text.as_str()),
             Some("Pixel 7 conectado")
         );
         // Um snapshot qualquer (mesmo `paired_at`) nao e pareamento.
         app.notice = None;
-        let _ = update(&mut app, Msg::OpenConnectDialog);
+        app.snapshot.pairing = pairing_snapshot(vec![]).pairing;
         let snap = app.snapshot.clone();
         let _ = update(&mut app, Msg::Snapshot(Box::new(snap)));
-        assert!(app.connect.is_some());
         assert_eq!(app.notice, None);
-    }
-
-    #[test]
-    fn remocao_pendente_nao_troca_a_lista_pelo_fluxo_e_desfazer_cancela_o_codigo() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut app, mut rx, _tx) = app_with(
-            running_with(vec![phone("D1", "Pixel 7")]),
-            dir.path().to_path_buf(),
-        );
-        app.refresh_people();
-        app.screen = Screen::Connection;
-        let _ = update(&mut app, Msg::AskRemove("D1".into()));
-        let _ = update(&mut app, Msg::ConfirmRemove);
-        // Durante o "Desfazer" o aparelho ainda conta: a lista fica, sem o fluxo em tela.
-        assert!(!connect::in_screen_case(&app));
-        assert!(!connect::shows_in_screen_flow(&app));
-        // Fluxo em tela no passo 3 (como antes desta correcao) que o "Desfazer" esconderia.
-        app.connect = Some(ConnectFlow {
-            step: ConnectStep::Pair,
-            ..ConnectFlow::new(false)
-        });
-        let _ = drain(&mut rx);
-        let _ = update(&mut app, Msg::UndoRemove);
-        assert_eq!(app.connect, None);
-        assert_eq!(drain(&mut rx), vec![Command::CancelPairingToken]);
-        // Depois que a remocao sai e o snapshot a reflete, o fluxo ocupa a tela.
-        let mut gone = phone("D1", "Pixel 7");
-        gone.revoked = true;
-        let _ = update(&mut app, Msg::Snapshot(Box::new(running_with(vec![gone]))));
-        assert!(connect::shows_in_screen_flow(&app));
     }
 
     #[test]
@@ -3674,7 +3323,7 @@ pub(crate) mod tests {
         let _ = update(&mut app, Msg::PrevMonth);
         assert_eq!(app.visible_rows, 50);
         app.visible_rows = 2;
-        let _ = update(&mut app, Msg::SetType(TypeFilter::Income));
+        let _ = update(&mut app, Msg::PickCategory(Some("C1".into())));
         assert_eq!(app.visible_rows, 50);
         app.visible_rows = 80;
         let _ = update(&mut app, Msg::ToggleHideValues);
@@ -3727,7 +3376,7 @@ pub(crate) mod tests {
         let _ = update(&mut app, Msg::LoadMore);
         assert_eq!(app.visible_rows, 100);
         // Filtro.
-        let _ = update(&mut app, Msg::SetType(TypeFilter::Income));
+        let _ = update(&mut app, Msg::PickCategory(Some("C1".into())));
         assert_eq!(app.visible_rows, 50);
         // Conta: Pessoal -> Comercial (a lista de la e outra, com filtros limpos).
         let _ = update(&mut app, Msg::ClearFilters);
@@ -3827,24 +3476,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn ver_todas_abre_no_lugar_sobrevive_ao_sync_e_fecha_ao_trocar_de_mes() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut app, _rx, _tx) = app_with_fixtures(dir.path());
-        assert!(!app.upcoming_expanded);
-        let _ = update(&mut app, Msg::ExpandUpcoming);
-        assert!(app.upcoming_expanded);
-        // Um sync novo recalcula a tela mas nao fecha a lista de quem esta lendo.
-        let snap = Snapshot {
-            dashboard: std::sync::Arc::new(crate::dashboard::fixtures()),
-            ..Snapshot::default()
-        };
-        let _ = update(&mut app, Msg::Snapshot(Box::new(snap)));
-        assert!(app.upcoming_expanded);
-        let _ = update(&mut app, Msg::PrevMonth);
-        assert!(!app.upcoming_expanded);
-    }
-
-    #[test]
     fn fotos_dos_perfis_por_user_id() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _rx, _tx) = app_with_fixtures(dir.path());
@@ -3906,7 +3537,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn chips_de_autor_e_tipo() {
+    fn chips_de_autor() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _rx, _tx) = app_with_fixtures(dir.path());
         // Setembro tem lancamento sem autor: ha tres chips (Ana, Luiz, Sem autor).
@@ -3921,9 +3552,6 @@ pub(crate) mod tests {
         let _ = update(&mut app, Msg::ToggleAuthor("U2".into()));
         let _ = update(&mut app, Msg::AllAuthors);
         assert!(app.filters.authors.is_empty());
-        let _ = update(&mut app, Msg::SetType(TypeFilter::Income));
-        assert_eq!(app.transactions.list.count, 1);
-        let _ = update(&mut app, Msg::SetType(TypeFilter::All));
         assert!(!app.filters.is_active());
     }
 
@@ -3932,10 +3560,8 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _rx, _tx) = app_with_fixtures(dir.path());
         let _ = update(&mut app, Msg::PickCategory(Some("C2".into())));
-        let _ = update(&mut app, Msg::SetType(TypeFilter::Expense));
         let _ = update(&mut app, Msg::PrevMonth);
         assert_eq!(app.filters.category.as_deref(), Some("C2"));
-        assert_eq!(app.filters.kind, TypeFilter::Expense);
         assert_eq!(app.transactions.month, "2026-08");
         assert_eq!(app.transactions.list.count, 1, "aluguel de agosto");
         let _ = update(&mut app, Msg::ToggleCategoryMenu);
@@ -4022,18 +3648,6 @@ pub(crate) mod tests {
         assert_eq!(app.reserves.reserve_count, 0);
         assert_eq!(app.reserves.months.len(), 12);
         assert_eq!(app.reserves.emergency, None);
-    }
-
-    #[test]
-    fn com_bandeja_fechar_a_janela_fecha_o_conectar_um_celular() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut app, _fake, mut rx) = with_tray(dir.path());
-        app.screen = Screen::Connection;
-        app.connect = Some(ConnectFlow::new(true));
-        let _ = update(&mut app, Msg::CloseRequested);
-        assert_eq!(app.connect, None);
-        assert_eq!(drain(&mut rx), vec![Command::CancelPairingToken]);
-        assert!(!app.closing);
     }
 
     #[test]
@@ -4399,10 +4013,10 @@ pub(crate) mod tests {
         let (mut app, _fake, _rx) = with_tray(dir.path());
         app.window = None;
         app.notice = Some(("Copiado".into(), Instant::now() + Duration::from_secs(5)));
-        let _ = update(&mut app, Msg::Noop);
+        let _ = update(&mut app, Msg::CopyExpired);
         assert!(!app.motion.animating());
         app.notice = None;
-        let _ = update(&mut app, Msg::Noop);
+        let _ = update(&mut app, Msg::CopyExpired);
         assert!(app.motion.toast().is_none(), "nada descendo para reabrir");
     }
 
@@ -4414,7 +4028,6 @@ pub(crate) mod tests {
         app.closing = true;
         let _ = update(&mut app, Msg::Desktop(DesktopEvent::ConnectPhone));
         assert!(app.window.is_none());
-        assert!(app.connect.is_none());
     }
 
     #[test]
@@ -4595,10 +4208,6 @@ pub(crate) mod tests {
         // Mesmos numeros do resumo da conta, e bens/dividas fora de receita e despesa.
         assert_eq!(block.income.value, app.dashboard.how_am_i.income.value);
         assert_eq!(block.expense.value, app.dashboard.how_am_i.expense.value);
-        assert_eq!(
-            app.dashboard.sections().first(),
-            Some(&crate::dashboard::grafite::Section::Business)
-        );
         let panel = crate::dashboard::business::business_panel(&app.scope, app.month());
         assert_eq!((panel.income_minor, panel.result_minor), (90_000, 90_000));
         assert_eq!(panel.equipment_minor, 200_000);
@@ -6073,7 +5682,6 @@ pub(crate) mod tests {
         assert!(app.motion.animating());
         let _ = update(&mut app, Msg::Frame(Instant::now() + motion::SCRIM_IN));
         assert!(!app.motion.animating());
-        assert_eq!(app.motion.scrim(), 1.0);
     }
 
     #[test]
@@ -6130,11 +5738,6 @@ pub(crate) mod tests {
         let _ = update(&mut app, Msg::RemoveContinue);
         // O passo 3 traz as contagens nos textos.
         let selected = app.confirm_remove.as_ref().unwrap().selected;
-        let text = crate::ui_model::remove::confirm_text(&data(), selected);
-        assert!(text.contains("3 metas"), "{text}");
-        assert!(text.contains("100 lançamentos"), "{text}");
-        assert!(text.contains("2 reservas com 14 movimentos"), "{text}");
-        assert!(text.contains("1 recorrência com 2 reajustes"), "{text}");
         assert_eq!(
             crate::ui_model::remove::confirm_label(&data(), selected, false),
             "Remover e apagar 122 itens"
@@ -6227,10 +5830,6 @@ pub(crate) mod tests {
         assert_eq!(app.book, Book::Personal);
         // As fixtures tem 7 lancamentos; o comercial nao entra na contagem nem na lista.
         assert_eq!(app.transactions.list.count, 7);
-        assert_eq!(
-            shell::transactions_count(&app),
-            crate::dashboard::fixtures().alive_transactions().count()
-        );
         let plain = crate::dashboard::grafite::build_grafite(
             &crate::dashboard::fixtures(),
             "2026-09-24",
@@ -6250,11 +5849,6 @@ pub(crate) mod tests {
         assert_eq!(app.dashboard.how_am_i.income.value, "R$ 900,00");
         assert_eq!(app.dashboard.how_am_i.expense.value, "R$ 0,00");
         assert_eq!(app.transactions.list.count, 1);
-        assert_eq!(shell::transactions_count(&app), 1);
-        assert_eq!(
-            shell::titles(&app).1,
-            "Padaria · somente leitura · dados do último sync"
-        );
         let _ = update(&mut app, Msg::SelectBook(Book::Personal));
         assert_eq!(app.book, Book::Personal);
         assert_eq!(app.transactions.list.count, 7);
@@ -6419,33 +6013,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn conectar_um_celular_nao_aparece_com_o_hub_em_falha() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut app, mut rx, _tx) = app_with(
-            running_with(vec![phone("D1", "Pixel 7")]),
-            dir.path().to_path_buf(),
-        );
-        let _ = update(&mut app, Msg::OpenConnectDialog);
-        assert!(connect::dialog_open(&app));
-        let _ = drain(&mut rx);
-        // O hub cai com o dialogo aberto: ele fecha e o codigo e cancelado.
-        let mut failed = running_with(vec![phone("D1", "Pixel 7")]);
-        failed.status = Status::Failed("porta ocupada".into());
-        let _ = update(&mut app, Msg::Snapshot(Box::new(failed)));
-        assert_eq!(app.connect, None);
-        assert!(drain(&mut rx).contains(&Command::CancelPairingToken));
-        assert!(!connect::dialog_open(&app));
-        // Pedir de novo (bandeja, estado vazio) leva a Aparelhos, com o card de falha, sem fluxo.
-        let _ = update(&mut app, Msg::OpenConnectDialog);
-        assert_eq!(app.screen, Screen::Connection);
-        assert_eq!(app.connect, None);
-        // Mesmo com um fluxo modal sobrando, o dialogo nao monta por cima da falha.
-        app.connect = Some(ConnectFlow::new(true));
-        assert!(!connect::dialog_open(&app));
-        assert!(!app.any_dialog_open());
-    }
-
-    #[test]
     fn com_bandeja_fechar_fecha_a_janela_e_nao_desliga() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _fake, mut rx) = with_tray(dir.path());
@@ -6547,14 +6114,12 @@ pub(crate) mod tests {
         let effects = update(&mut app, Msg::Desktop(DesktopEvent::ConnectPhone));
         assert!(matches!(effects.as_slice(), [Effect::OpenWindow]));
         assert_eq!(app.screen, Screen::Analysis, "a tela por baixo nao muda");
-        assert!(app.connect.is_none());
         assert!(app.envelope_preview.is_some(), "o dialogo continua");
         // Com a janela aberta so traz o foco.
         app.window = Some(WindowId(1));
         let effects = update(&mut app, Msg::Desktop(DesktopEvent::ConnectPhone));
         assert!(matches!(effects.as_slice(), [Effect::FocusWindow]));
         assert_eq!(app.screen, Screen::Analysis);
-        assert!(app.connect.is_none());
     }
 
     #[test]
@@ -6564,7 +6129,6 @@ pub(crate) mod tests {
         app.screen = Screen::Dashboard;
         let _ = update(&mut app, Msg::ConnectPhone);
         assert_eq!(app.screen, Screen::Connection);
-        assert!(app.connect.is_none());
         // Codigo visto na tela: sair dela o cancela uma vez.
         app.pairing_seen = true;
         let _ = drain(&mut rx);
@@ -6604,14 +6168,8 @@ pub(crate) mod tests {
         let _ = update(&mut app, Msg::ToggleCertMenu);
         let _ = update(&mut app, Msg::ConnectOs(PhoneOs::Iphone));
         assert!(!app.cert_menu_open, "escolher fecha");
-        assert!(app.connect.is_none(), "nenhum fluxo nasce do seletor");
         assert!(!app.any_dialog_open(), "os atalhos seguem valendo");
         assert!(drain(&mut rx).is_empty(), "nada de cancelar o codigo");
-        // Sem aparelho nenhum o fluxo em tela invisivel tambem nao nasce.
-        let (mut app, _rx, _tx) = app_with(running_with(vec![]), dir.path().to_path_buf());
-        app.screen = Screen::Connection;
-        let _ = update(&mut app, Msg::ConnectOs(PhoneOs::Android));
-        assert!(app.connect.is_none());
     }
 
     #[test]
@@ -6696,7 +6254,6 @@ pub(crate) mod tests {
             0
         );
         assert_eq!(app.screen, Screen::Connection);
-        assert!(app.connect.is_none(), "a bandeja so leva a tela Conexao");
         // Com a janela aberta: so o foco, e o fluxo nao recomeca.
         app.window = Some(WindowId(1));
         let effects = update(&mut app, Msg::Desktop(DesktopEvent::ConnectPhone));
@@ -6709,7 +6266,6 @@ pub(crate) mod tests {
             1
         );
         assert_eq!(app.screen, Screen::Connection);
-        assert!(app.connect.is_none(), "a bandeja so leva a tela Conexao");
     }
 
     #[test]
@@ -6946,7 +6502,6 @@ pub(crate) mod tests {
         );
         let _ = update(&mut app, Msg::ShowEnvelope);
         assert!(!app.motion.animating(), "sem animacao com a opcao ligada");
-        assert_eq!(app.motion.scrim(), 1.0);
         // A gravacao e do arquivo inteiro: trocar o olho nao apaga a escolha.
         let effects = update(&mut app, Msg::SetHideOnOpen(true));
         assert_eq!(
@@ -7031,17 +6586,10 @@ pub(crate) mod tests {
         let effects = update(&mut app, Msg::Tick);
         assert!(app.system_dark);
         assert!(save_prefs_of(&effects).is_empty());
-        // Com o registro respondendo, o aviso do toolkit e ignorado: ele chega velho no Windows.
-        let _ = update(&mut app, Msg::SystemTheme(false));
-        assert!(app.system_dark);
-        // Sem registro (Linux), o aviso do toolkit troca.
+        // Sem registro (Linux), o tique nao mexe.
         fake.system_dark.set(None);
-        let effects = update(&mut app, Msg::SystemTheme(false));
-        assert!(!app.system_dark);
-        assert!(save_prefs_of(&effects).is_empty());
-        // Sem registro e sem aviso, o tique nao mexe.
         let _ = update(&mut app, Msg::Tick);
-        assert!(!app.system_dark);
+        assert!(app.system_dark);
         assert_eq!(app.theme, ThemeMode::System);
     }
 
@@ -7054,8 +6602,6 @@ pub(crate) mod tests {
         let was_dark = app.system_dark;
         let _ = update(&mut app, Msg::Tick);
         assert_eq!(app.system_dark, was_dark, "o tique nao le o sistema");
-        fake.system_dark.set(None);
-        let _ = update(&mut app, Msg::SystemTheme(!was_dark));
         assert_eq!(app.theme, ThemeMode::Dark);
         // Voltar a "Sistema" usa o que o sistema disse por ultimo.
         fake.system_dark.set(Some(false));

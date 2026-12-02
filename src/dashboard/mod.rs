@@ -1,4 +1,4 @@
-//! Interpretacao financeira das linhas: puro, sem rusqlite, iced, axum ou tokio.
+//! Interpretacao financeira das linhas: puro, sem rusqlite, toolkit de janela, axum ou tokio.
 
 pub mod aggregate;
 pub mod budgets;

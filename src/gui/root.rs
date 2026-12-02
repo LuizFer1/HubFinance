@@ -133,7 +133,7 @@ pub fn dispatch_later(state: &Entity<HubState>, msg: Msg, cx: &mut App) {
 /// A tecla do GPUI no vocabulario do `ui_model`.
 ///
 /// O GPUI nao informa a posicao fisica da tecla, so o caractere: em teclado AZERTY, Ctrl+1 e
-/// Ctrl+& (a iced resolve pela posicao). Limite aceito; o dono confere no teclado dele.
+/// Ctrl+& (a posicao fisica resolveria). Limite aceito; o dono confere no teclado dele.
 pub fn key_press(keystroke: &Keystroke, repeat: bool) -> KeyPress {
     let key = match keystroke.key.as_str() {
         "escape" => Key::Escape,
@@ -503,7 +503,7 @@ mod tests {
         assert_eq!(p.key, Key::Digit(3));
         assert!(p.ctrl && !p.shift && !p.alt && !p.repeat);
         assert_eq!(press("ctrl-h").key, Key::Letter('h'));
-        // O zero nao e atalho de tela: fica como caractere, como na iced.
+        // O zero nao e atalho de tela: fica como caractere.
         assert_eq!(press("ctrl-0").key, Key::Letter('0'));
         assert_eq!(press("f5").key, Key::Other);
         let shifted = press("shift-tab");

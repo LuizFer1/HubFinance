@@ -1,4 +1,4 @@
-//! Tipos de janela sem toolkit: o id, o tamanho e a borda de redimensionar. Cada toolkit
+//! Tipos de janela sem toolkit: o id e o tamanho. Cada toolkit
 //! traduz de e para os seus (o adaptador do toolkit mantem o mapa de ids).
 
 /// Id da janela como o modelo a ve. Opaco: so se compara. Quem sabe qual e a janela de verdade
@@ -18,17 +18,4 @@ impl Size {
     pub const fn new(w: f32, h: f32) -> Size {
         Size { w, h }
     }
-}
-
-/// Borda ou canto de onde o arrasto de redimensionar parte.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResizeEdge {
-    North,
-    South,
-    East,
-    West,
-    NorthEast,
-    NorthWest,
-    SouthEast,
-    SouthWest,
 }

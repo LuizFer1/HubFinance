@@ -1,6 +1,6 @@
 //! Fontes embutidas na interface GPUI: Inter Hub e Phosphor.
 //!
-//! Os bytes sao os mesmos da iced (`ui::fonts`); aqui so se registram no sistema de texto do
+//! Os bytes vem de `assets/fonts/`; aqui so se registram no sistema de texto do
 //! GPUI. Sem registrar, o GPUI cairia na fonte do sistema e os digitos deixariam de ser
 //! tabulares (a Inter Hub tem `tnum` congelado; uma Inter instalada, nao).
 

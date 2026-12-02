@@ -4,7 +4,6 @@
 
 use crate::advisor::Severity;
 use crate::dashboard::money::group_thousands;
-use crate::dashboard::periods::month_long;
 use crate::hub::snapshot::{Snapshot, Status};
 use crate::ui_model::app::{App, Msg, Screen};
 use crate::ui_model::time;
@@ -19,10 +18,6 @@ pub fn brand_subtitle() -> String {
 
 /// Texto do estado "Abrindo", o mesmo nas tres telas de dados.
 pub const OPENING_TEXT: &str = "Abrindo os dados da casa";
-
-/// Linha do Resumo no boot: so o que vale com ou sem dados. "Dados do último sync" ainda nao e
-/// verdade enquanto o banco nao abriu.
-pub const DASHBOARD_LINE: &str = "Somente leitura";
 
 /// O que uma tela de dados mostra enquanto nao tem o que mostrar (spec 8.2 e A5).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,17 +87,6 @@ pub fn nav_shortcut(n: usize) -> String {
     format!("Ctrl+{n}")
 }
 
-/// A pergunta que Lancamentos responde (principio 1 da direcao Grafite · Mesa), no mes
-/// escolhido. A contagem que esta linha trazia ("4.688 lançamentos sincronizados") desceu para
-/// o resumo do mes, logo acima da tabela, onde conta o que a tabela mostra.
-pub fn transactions_question(month: &str) -> String {
-    format!("O que entrou e saiu em {}?", month_long(month))
-}
-
-/// A pergunta que Reservas responde. A tela nao tem seletor de mes, entao nunca da lugar ao
-/// "Parcial".
-pub const RESERVES_QUESTION: &str = "Quanto está guardado, e para quê?";
-
 /// "1 lançamento" / "1.234 lançamentos" (milhar com ponto, como o pt-BR do app).
 pub fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", thousands(n), if n == 1 { one } else { many })
@@ -146,17 +130,6 @@ pub fn alert_count(app: &App) -> Option<usize> {
         .filter(|f| f.severity == Severity::Alert)
         .count();
     (n > 0).then_some(n)
-}
-
-/// Lancamentos vivos da conta escolhida (do modelo do Dashboard, que ja os contou).
-pub fn transactions_count(app: &App) -> usize {
-    app.dashboard.sidebar.transactions
-}
-
-/// Aparelhos ativos: e o numero de linhas da lista "Usuarios conectados" (sem a remocao
-/// pendente, que ja sumiu da tela).
-pub fn active_devices(app: &App) -> usize {
-    active_device_names(app).len()
 }
 
 /// Nomes dos aparelhos ativos, na ordem do snapshot. A mesma regra de `active_devices`, para o
@@ -205,44 +178,6 @@ pub fn screen_arrival(app: &App, screen_has_data: bool) -> Arrival {
     )
 }
 
-/// Endereco principal e porta HTTPS; sem rede, so a porta.
-pub fn address(app: &App) -> Option<String> {
-    app.snapshot
-        .addresses
-        .first()
-        .map(|ip| format!("{ip}:{}", app.snapshot.https_port))
-}
-
-/// Ha lancamento ou reserva viva no hub: uma casa que so sincronizou reservas tem dados.
-pub fn has_data(app: &App) -> bool {
-    has_transactions(app) || app.scope.has_reserves()
-}
-
-/// Ha lancamento vivo: o estado vazio do Dashboard e de Lancamentos e sobre lancamentos.
-pub fn has_transactions(app: &App) -> bool {
-    app.dashboard.sidebar.has_data
-}
-
-/// "Último sync há 2 min · Pixel da Ana": o maior entre envio e recebimento de todos os
-/// aparelhos. RFC 3339 em UTC compara como string, entao nao precisa parsear para escolher.
-pub fn last_sync_line(app: &App) -> String {
-    let latest = app
-        .snapshot
-        .devices
-        .iter()
-        .flat_map(|d| {
-            [d.last_push_at.as_deref(), d.last_pull_at.as_deref()]
-                .into_iter()
-                .flatten()
-                .map(move |at| (at, d.name.as_str()))
-        })
-        .max_by(|a, b| a.0.cmp(b.0));
-    match latest {
-        Some((at, name)) => format!("Último sync {} · {name}", time::relative(Some(at))),
-        None => "Nenhum sync ainda".into(),
-    }
-}
-
 /// A mensagem do clique no card, a unica que o card de status da lateral usa.
 pub fn status_card_press() -> Msg {
     Msg::SelectScreen(STATUS_CARD_TARGET)
@@ -253,75 +188,6 @@ pub fn status_card_press() -> Msg {
 /// entra no lugar e volta a rolagem geral.
 pub fn owns_scroll(app: &App) -> bool {
     matches!(app.screen, Screen::Transactions | Screen::Analysis) && failure(app).is_none()
-}
-
-/// "Parcial · até 19 nov": so nas telas com seletor de mes, no mes corrente e com dados (o
-/// modelo ja decide as duas ultimas). Vira a linha do cabecalho (`header_line`).
-pub fn partial_chip(app: &App) -> Option<&str> {
-    matches!(app.screen, Screen::Dashboard | Screen::Transactions)
-        .then_some(app.dashboard.header.partial.as_deref())
-        .flatten()
-}
-
-/// Titulo e subtitulo de cada tela. O do Dashboard vem pronto do modelo Grafite ("Resumo da
-/// casa"); a navegacao diz so "Resumo".
-pub fn titles(app: &App) -> (&str, String) {
-    let empty = !has_transactions(app);
-    // No boot o vazio ainda nao quer dizer nada: "Nada sincronizado ainda" la seria o mesmo
-    // vazio falso do corpo. A linha volta ao que a tela e; o corpo diz que esta abrindo.
-    let opening = app.snapshot.status == Status::Starting;
-    match app.screen {
-        Screen::Dashboard => (
-            app.dashboard.header.title.as_str(),
-            if opening && app.dashboard.is_empty {
-                DASHBOARD_LINE.into()
-            } else {
-                app.dashboard.header.subtitle.clone()
-            },
-        ),
-        Screen::Transactions => (
-            "Lançamentos",
-            if empty && !opening {
-                "Nada sincronizado ainda".into()
-            } else {
-                transactions_question(&app.transactions.month)
-            },
-        ),
-        Screen::Reserves => (
-            "Reservas",
-            if app.reserves.is_empty && !opening {
-                "Nada sincronizado ainda".into()
-            } else {
-                RESERVES_QUESTION.into()
-            },
-        ),
-        Screen::Analysis => ("Análise", crate::ui_model::analysis::QUESTION.into()),
-        Screen::Connection => ("Aparelhos", "Quem sincroniza com esta casa?".into()),
-        Screen::Settings => ("Ajustes", "Preferências deste computador".into()),
-    }
-}
-
-/// Titulo e a linha de baixo do cabecalho. A regra, igual nas telas de dados:
-/// - mes corrente com dados, nas telas com seletor de mes: o "Parcial · até 24 set" do modelo
-///   ganha da pergunta, porque e o que muda a leitura dos numeros (o mes ainda nao fechou) e o
-///   Resumo ja faz assim. Em Lancamentos ele leva tambem quantos aparelhos enviaram ("· 2
-///   aparelhos"): sao eles que ainda podem mandar o resto do mes;
-/// - fora disso, o subtitulo de `titles`, que nas telas de dados e a pergunta que a tela
-///   responde ("O que entrou e saiu em agosto?", "Quanto está guardado, e para quê?");
-/// - sem nada sincronizado, "Nada sincronizado ainda": uma pergunta sobre dado que nao existe
-///   nao faz sentido.
-pub fn header_line(app: &App) -> (&str, String) {
-    let (title, subtitle) = titles(app);
-    let Some(partial) = partial_chip(app) else {
-        return (title, subtitle);
-    };
-    let devices = app.transactions.synced_devices;
-    let line = if app.screen == Screen::Transactions && devices > 0 {
-        format!("{partial} · {}", plural(devices, "aparelho", "aparelhos"))
-    } else {
-        partial.to_string()
-    };
-    (title, line)
 }
 
 /// Icone do card de status: forma + cor, nunca so cor (spec §5). O anel girando do design e
@@ -647,95 +513,6 @@ mod tests {
     }
 
     #[test]
-    fn ultimo_sync_e_o_maior_entre_envio_e_recebimento() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut app, _rx, _tx) = app_with(Snapshot::default(), dir.path().to_path_buf());
-        assert_eq!(last_sync_line(&app), "Nenhum sync ainda");
-        app.snapshot.devices = vec![
-            device("iPhone do Luiz", Some("2026-09-01T10:00:00Z"), None, false),
-            device("Pixel da Ana", None, Some("2026-09-02T10:00:00Z"), false),
-        ];
-        assert!(
-            last_sync_line(&app).ends_with("· Pixel da Ana"),
-            "{}",
-            last_sync_line(&app)
-        );
-    }
-
-    #[test]
-    fn contagem_de_aparelhos_ignora_revogados() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut app, _rx, _tx) = app_with(Snapshot::default(), dir.path().to_path_buf());
-        app.snapshot.devices = vec![
-            device("A", None, None, false),
-            device("B", None, None, true),
-        ];
-        assert_eq!(active_devices(&app), 1);
-    }
-
-    #[test]
-    fn subtitulo_dos_lancamentos_e_a_pergunta_do_mes() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut app, _rx, _tx) = crate::ui_model::app::tests::app_with_fixtures(dir.path());
-        app.screen = Screen::Transactions;
-        assert_eq!(titles(&app).1, "O que entrou e saiu em setembro?");
-        // A pergunta acompanha o mes escolhido.
-        let _ = crate::ui_model::app::update(&mut app, Msg::PrevMonth);
-        assert_eq!(titles(&app).1, "O que entrou e saiu em agosto?");
-        app.screen = Screen::Dashboard;
-        assert_eq!(titles(&app).1, "Somente leitura · dados do último sync");
-    }
-
-    #[test]
-    fn subtitulos_das_reservas() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut app, _rx, _tx) = app_with(Snapshot::default(), dir.path().to_path_buf());
-        app.screen = Screen::Reserves;
-        // Boot: a pergunta da tela, nunca o vazio.
-        assert_eq!(titles(&app).1, "Quanto está guardado, e para quê?");
-        app.snapshot.status = Status::Running;
-        assert_eq!(
-            titles(&app),
-            ("Reservas", "Nada sincronizado ainda".to_string())
-        );
-        app.screen = Screen::Transactions;
-        assert_eq!(titles(&app).1, "Nada sincronizado ainda");
-        app.snapshot.status = Status::Starting;
-        assert!(titles(&app).1.starts_with("O que entrou e saiu em "));
-        let (mut app, _rx, _tx) = crate::ui_model::app::tests::app_with_reserves(dir.path());
-        app.screen = Screen::Reserves;
-        assert_eq!(
-            titles(&app),
-            ("Reservas", "Quanto está guardado, e para quê?".to_string())
-        );
-        assert_eq!(app.dashboard.sidebar.reserves, 6);
-    }
-
-    #[test]
-    fn chip_parcial_so_no_mes_corrente_com_dados() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut app, _rx, _tx) = crate::ui_model::app::tests::app_with_fixtures(dir.path());
-        assert_eq!(partial_chip(&app), Some("Parcial · até 24 set"));
-        assert_eq!(app.dashboard.header.month_label, "Set 2026");
-        app.screen = Screen::Transactions;
-        assert_eq!(partial_chip(&app), Some("Parcial · até 24 set"));
-        // Reservas e Aparelhos nao tem seletor de mes.
-        app.screen = Screen::Reserves;
-        assert_eq!(partial_chip(&app), None);
-        app.screen = Screen::Connection;
-        assert_eq!(partial_chip(&app), None);
-
-        app.screen = Screen::Dashboard;
-        let _ = crate::ui_model::app::update(&mut app, Msg::PrevMonth);
-        assert_eq!(partial_chip(&app), None);
-        assert_eq!(app.dashboard.header.month_label, "Ago 2026");
-
-        let (mut empty, _rx, _tx) = app_with(Snapshot::default(), dir.path().to_path_buf());
-        empty.set_today("2026-09-24".into());
-        assert_eq!(partial_chip(&empty), None);
-    }
-
-    #[test]
     fn chip_do_cabecalho_gpui_acompanha_o_seletor_de_mes() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _rx, _tx) = crate::ui_model::app::tests::app_with_fixtures(dir.path());
@@ -755,80 +532,6 @@ mod tests {
         app.screen = Screen::Reserves;
         let _ = crate::ui_model::app::update(&mut app, Msg::PrevMonth);
         assert_eq!(header_chip(&app), None);
-    }
-
-    #[test]
-    fn parcial_vira_a_linha_do_cabecalho() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut app, _rx, _tx) = crate::ui_model::app::tests::app_with_fixtures(dir.path());
-        assert_eq!(
-            header_line(&app),
-            ("Resumo da casa", "Parcial · até 24 set".to_string())
-        );
-        app.screen = Screen::Transactions;
-        assert_eq!(
-            header_line(&app),
-            (
-                "Lançamentos",
-                "Parcial · até 24 set · 1 aparelho".to_string()
-            )
-        );
-        app.transactions.synced_devices = 2;
-        assert_eq!(header_line(&app).1, "Parcial · até 24 set · 2 aparelhos");
-        // Nenhum aparelho conhecido: sem o "· 0 aparelhos".
-        app.transactions.synced_devices = 0;
-        assert_eq!(header_line(&app).1, "Parcial · até 24 set");
-        // Mes fechado: volta o subtitulo.
-        let _ = crate::ui_model::app::update(&mut app, Msg::PrevMonth);
-        assert_eq!(header_line(&app), titles(&app));
-        // Telas sem seletor de mes: sempre o subtitulo.
-        for screen in [
-            Screen::Reserves,
-            Screen::Analysis,
-            Screen::Connection,
-            Screen::Settings,
-        ] {
-            app.screen = screen;
-            assert_eq!(header_line(&app), titles(&app));
-        }
-    }
-
-    #[test]
-    fn subtitulos() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut app, _rx, _tx) = app_with(Snapshot::default(), dir.path().to_path_buf());
-        // No boot o vazio nao e verdade ainda: a linha nao diz "Nada sincronizado", nem promete
-        // "dados do último sync" antes de o banco abrir.
-        assert_eq!(titles(&app).1, "Somente leitura");
-        app.snapshot.status = Status::Running;
-        assert_eq!(titles(&app).1, "Nada sincronizado ainda");
-        app.screen = Screen::Connection;
-        assert_eq!(
-            titles(&app),
-            ("Aparelhos", "Quem sincroniza com esta casa?".to_string())
-        );
-    }
-
-    #[test]
-    fn titulo_do_dashboard_e_resumo_da_casa_e_a_nav_diz_resumo() {
-        let dir = tempfile::tempdir().unwrap();
-        let (app, _rx, _tx) = crate::ui_model::app::tests::app_with_fixtures(dir.path());
-        assert_eq!(
-            titles(&app),
-            (
-                "Resumo da casa",
-                "Somente leitura · dados do último sync".to_string()
-            )
-        );
-        let snap = Snapshot {
-            status: Status::Running,
-            ..Snapshot::default()
-        };
-        let (empty, _rx, _tx) = app_with(snap, dir.path().to_path_buf());
-        assert_eq!(
-            titles(&empty),
-            ("Resumo da casa", "Nada sincronizado ainda".to_string())
-        );
     }
 
     #[test]
@@ -868,37 +571,10 @@ mod tests {
     }
 
     #[test]
-    fn so_reservas_liga_o_status_mas_nao_o_dashboard() {
-        use crate::dashboard::dataset::{Dataset, RESERVES, RawRow};
-        let dir = tempfile::tempdir().unwrap();
-        let mut ds = Dataset::default();
-        ds.apply([RawRow {
-            table: RESERVES.into(),
-            id: "RP1".into(),
-            deleted_at: None,
-            seq: 1,
-            data: serde_json::json!({ "kind": "goal", "name": "X", "icon": "tag", "color": "sky" })
-                .to_string(),
-        }]);
-        let snap = Snapshot {
-            status: Status::Running,
-            dashboard: std::sync::Arc::new(ds),
-            ..Snapshot::default()
-        };
-        let (mut app, _rx, _tx) = app_with(snap, dir.path().to_path_buf());
-        app.screen = Screen::Dashboard;
-        assert_eq!(titles(&app).1, "Nada sincronizado ainda");
-        app.screen = Screen::Reserves;
-        assert_eq!(titles(&app).1, "Quanto está guardado, e para quê?");
-    }
-
-    #[test]
     fn nav_sem_contagens_exceto_os_alertas_da_analise() {
         use crate::advisor::{Finding, FindingKind};
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _rx, _tx) = crate::ui_model::app::tests::app_with_fixtures(dir.path());
-        // Com dois aparelhos ativos, a conta de aparelhos e a dos ativos.
-        assert_eq!(active_devices(&app), 2);
         let finding = |severity| Finding {
             kind: FindingKind::Pace,
             severity,
@@ -931,7 +607,6 @@ mod tests {
         app.screen = Screen::Dashboard;
         let _ = crate::ui_model::app::update(&mut app, status_card_press());
         assert_eq!(app.screen, STATUS_CARD_TARGET);
-        assert_eq!(titles(&app).0, "Aparelhos");
     }
 
     #[test]

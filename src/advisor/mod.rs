@@ -1,6 +1,6 @@
 //! Achados de "onde melhorar" (spec do assistente, seção 4). Puro como `dashboard/`: recebe a
 //! visao de UMA conta (`Dataset::for_book`) e "hoje" por parametro, sem relogio, rusqlite, axum,
-//! tokio nem iced. Cada numero vem de uma funcao do `dashboard/`, para o achado bater com o
+//! tokio nem toolkit de janela. Cada numero vem de uma funcao do `dashboard/`, para o achado bater com o
 //! que o dashboard mostra; aqui so se decide o que vira achado e com que severidade.
 
 mod rules;

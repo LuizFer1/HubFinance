@@ -39,8 +39,8 @@ pub enum State {
     Rest,
     Hover,
     Pressed,
+    // O Button usa o flag `disabled`; o estado so e nomeado pelos testes de mapeamento de cor.
     #[allow(dead_code)]
-    // usado na Tarefa 39a (o Button usa o flag `disabled`; o estado so a vitrine nomeia)
     Disabled,
 }
 

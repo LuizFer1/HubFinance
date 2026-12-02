@@ -5,8 +5,7 @@
 //! O contrato de campos ja recusa `occurredOn` mal formado, mas dia impossivel (`2026-02-31`)
 //! passa de proposito (o hub nao julga regra de negocio) e precisa aparecer como veio.
 
-use time::format_description::well_known::Rfc3339;
-use time::{Date, Month, OffsetDateTime, UtcOffset, Weekday};
+use time::{Date, Month, Weekday};
 
 const LONG: [&str; 12] = [
     "janeiro",
@@ -192,19 +191,6 @@ pub fn partial_label(date: &str) -> String {
             SHORT[usize::from(u8::from(d.month())) - 1]
         ),
         None => date.to_string(),
-    }
-}
-
-/// "12 mar 2026" no fuso de quem olha (um pareamento as 22 h de Brasilia e do dia em que a
-/// pessoa pareou, nao do dia seguinte em UTC). Data ilegivel volta crua.
-pub fn paired_label(rfc3339: &str, offset: UtcOffset) -> String {
-    match OffsetDateTime::parse(rfc3339, &Rfc3339) {
-        Ok(t) => {
-            let t = t.to_offset(offset);
-            let month = SHORT[usize::from(u8::from(t.month())) - 1];
-            format!("{} {month} {}", t.day(), t.year())
-        }
-        Err(_) => rfc3339.to_string(),
     }
 }
 
@@ -420,18 +406,6 @@ mod tests {
         assert_eq!(month_short_year("2027-07"), "jul 2027");
         assert_eq!(month_short_year("2026-11"), "nov 2026");
         assert_eq!(month_short_year("2027-13"), "2027-13");
-    }
-
-    #[test]
-    fn rotulo_de_pareamento() {
-        assert_eq!(
-            paired_label("2026-03-12T18:00:00Z", UtcOffset::UTC),
-            "12 mar 2026"
-        );
-        // No fuso de Brasilia, 01:00 UTC ainda e o dia anterior.
-        let brt = UtcOffset::from_hms(-3, 0, 0).unwrap();
-        assert_eq!(paired_label("2026-03-12T01:00:00Z", brt), "11 mar 2026");
-        assert_eq!(paired_label("ontem", UtcOffset::UTC), "ontem");
     }
 
     #[test]

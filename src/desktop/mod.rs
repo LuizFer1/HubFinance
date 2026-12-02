@@ -1,5 +1,5 @@
 //! Integracao com o sistema: bandeja, instancia unica e "iniciar com o Windows". Unico modulo
-//! que conhece `tray-icon`, `image` e `windows-sys`; `ui/` continua o unico com iced e recebe
+//! que conhece `tray-icon`, `image` e `windows-sys`; `gui/` recebe
 //! daqui so mensagens simples por canal. O que decide algo e funcao pura e testada; o que
 //! toca o sistema fica atras de `cfg(windows)` e do trait `Desktop`, para teste nenhum criar
 //! bandeja, mutex nem chave de registro.
@@ -37,8 +37,8 @@ pub enum DesktopEvent {
     Quit,
 }
 
-/// `futures::channel`, e nao tokio: o lado que le e uma `Task` do iced, cujo executor nao e
-/// tokio; o lado que escreve e um callback Win32 na thread principal, que nunca pode bloquear.
+/// `futures::channel`, e nao tokio: o lado que le e uma tarefa do executor do GPUI, que nao
+/// e tokio; o lado que escreve e um callback Win32 na thread principal, que nunca pode bloquear.
 pub type EventSender = futures::channel::mpsc::UnboundedSender<DesktopEvent>;
 pub type EventReceiver = futures::channel::mpsc::UnboundedReceiver<DesktopEvent>;
 
@@ -47,7 +47,7 @@ pub fn channel() -> (EventSender, EventReceiver) {
 }
 
 /// Porta da UI para o sistema. `Rc`, nao `Arc`: o `TrayIcon` nao e `Send` e vive na thread
-/// principal, a mesma do `update` do iced.
+/// principal, a mesma do `update` da janela.
 pub trait Desktop {
     /// Com bandeja, fechar a janela nao desliga o hub (ha como voltar). Sem bandeja, fechar
     /// desliga, como na 1.0.0.
@@ -95,7 +95,7 @@ impl Desktop for Headless {
     fn set_menu(&self, _entries: &[tray::MenuEntry]) -> bool {
         true
     }
-    /// Sem bandeja nao ha menu que peca a copia; a janela copia pelo iced.
+    /// Sem bandeja nao ha menu que peca a copia; a janela copia pelo toolkit.
     fn copy_text(&self, _text: &str) -> Result<(), String> {
         Err("sem suporte neste sistema".into())
     }

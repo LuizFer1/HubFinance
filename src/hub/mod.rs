@@ -101,7 +101,7 @@ pub struct HubHandle {
 /// Cria a thread "nucleo" com um runtime tokio proprio e devolve os dois canais. A thread
 /// termina quando `Shutdown` e processado; `join` e opcional.
 ///
-/// Runtime proprio, e nao o executor do iced: o servidor nao deve depender do ciclo de vida
+/// Runtime proprio, e nao o executor da janela: o servidor nao deve depender do ciclo de vida
 /// da UI, e o desligamento ordenado fica explicito. `tokio::sync` funciona de qualquer
 /// executor, entao a ponte e so um canal.
 pub fn start(

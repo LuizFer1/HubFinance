@@ -16,7 +16,6 @@ mod protocol;
 mod server;
 mod store;
 mod tls;
-mod ui;
 mod ui_model;
 mod update;
 
@@ -121,20 +120,7 @@ fn main() -> std::process::ExitCode {
         )));
     // `instance` (mutex e evento) vive ate o fim de `main`, e o kernel so solta os handles
     // quando o processo acaba: a segunda execucao so passa depois disso.
-    // So durante a migracao (spec 2026-11-28): a Tarefa 39a apaga a escolha e a iced.
-    if std::env::var_os("HUBFINANCE_UI").is_some_and(|v| v == "gpui") {
-        gui::run(
-            handle,
-            offset,
-            prefs,
-            prefs_dir,
-            desktop,
-            events_rx,
-            open_window,
-        );
-        return std::process::ExitCode::SUCCESS;
-    }
-    match ui::run(
+    gui::run(
         handle,
         offset,
         prefs,
@@ -142,11 +128,6 @@ fn main() -> std::process::ExitCode {
         desktop,
         events_rx,
         open_window,
-    ) {
-        Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(err) => {
-            tracing::error!("iced: {err}");
-            std::process::ExitCode::FAILURE
-        }
-    }
+    );
+    std::process::ExitCode::SUCCESS
 }

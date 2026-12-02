@@ -13,35 +13,6 @@ use crate::assistant::view::{ConversationSummary, MessageRole, MessageView, Open
 use crate::dashboard::money::{MASK, MASK_DIGITS, MINUS, group_thousands};
 use crate::ui_model::app::{App, Msg};
 
-/// A pergunta que a tela responde, no cabecalho fixo da casca.
-pub const QUESTION: &str = "Onde dá para melhorar?";
-
-/// Texto da sobreposicao; constante para um teste conferir que a quebra de linha no fonte nao
-/// deixou espacos soltos no meio da frase.
-pub const INTRO: &str = "Este é o texto exato que o assistente recebe: resumos e totais, sem \
-lançamentos, descrições, nomes de pessoas, aparelhos ou formas de pagamento, nem datas \
-exatas.";
-
-/// "2 alertas, 3 atenções, 1 bom sinal. Calculado no seu PC." Grupo vazio nao entra: "0
-/// alertas" chamaria atencao para o que nao existe.
-pub fn summary_line(findings: &[Finding]) -> String {
-    let count = |s: Severity| findings.iter().filter(|f| f.severity == s).count();
-    let parts: Vec<String> = [
-        (count(Severity::Alert), "alerta", "alertas"),
-        (count(Severity::Attention), "atenção", "atenções"),
-        (count(Severity::GoodSign), "bom sinal", "bons sinais"),
-    ]
-    .into_iter()
-    .filter(|(n, ..)| *n > 0)
-    .map(|(n, one, many)| format!("{n} {}", if n == 1 { one } else { many }))
-    .collect();
-    if parts.is_empty() {
-        "Nada a apontar. Calculado no seu PC.".to_string()
-    } else {
-        format!("{}. Calculado no seu PC.", parts.join(", "))
-    }
-}
-
 /// Titulo do grupo: plural, como na linha-resumo ("Alertas 2").
 pub fn group_title(s: Severity) -> &'static str {
     match s {
@@ -100,20 +71,6 @@ pub fn tokens_label((tokens_in, tokens_out): (u32, u32)) -> String {
         group_thousands(u64::from(tokens_in)),
         group_thousands(u64::from(tokens_out))
     )
-}
-
-/// Total do cabecalho. Sem nenhuma resposta que tenha informado uso (modelo local que nao manda
-/// `usage`, ou conversa so com a abertura), "0 → 0" afirmaria um zero que ninguem mediu.
-pub fn tokens_total_label(open: &OpenConversation) -> String {
-    if open
-        .messages
-        .iter()
-        .any(|m| m.tokens_in.is_some() || m.tokens_out.is_some())
-    {
-        tokens_label(open.tokens_total())
-    } else {
-        "—".to_string()
-    }
 }
 
 /// A mascara do texto chegando (`plain_text` do parcial). O numero no fim pode estar pela
@@ -1586,19 +1543,6 @@ pub(crate) mod tests {
     fn total_do_cabecalho_agrupa_milhares_e_some_sem_uso_informado() {
         assert_eq!(tokens_label((1240, 380)), "1.240 → 380 tokens");
         assert_eq!(tokens_label((1_234_567, 0)), "1.234.567 → 0 tokens");
-        let none = conversation_with(vec![
-            msg(MessageRole::User, None),
-            msg(MessageRole::Assistant, None),
-        ]);
-        assert_eq!(tokens_total_label(&none), "—");
-        let some = conversation_with(vec![
-            msg(MessageRole::User, None),
-            msg(MessageRole::Assistant, Some(1500)),
-        ]);
-        assert_eq!(tokens_total_label(&some), "1.500 → 1.500 tokens");
-        // Uso informado como zero e uma medida, nao ausencia.
-        let zero = conversation_with(vec![msg(MessageRole::Assistant, Some(0))]);
-        assert_eq!(tokens_total_label(&zero), "0 → 0 tokens");
     }
 
     #[test]
@@ -1639,48 +1583,6 @@ pub(crate) mod tests {
         assert!(MODELS_NOT_LISTED.starts_with("Clique em Testar conexão"));
         assert!(NO_MODELS_HINT.contains("ollama pull llama3.1:8b no terminal"));
         assert_eq!(PREVIEW_SEND, "Enviar ao OpenRouter");
-    }
-
-    #[test]
-    fn texto_da_previa_nao_tem_espaco_duplo() {
-        assert!(!INTRO.contains("  "), "{INTRO:?}");
-        assert!(INTRO.contains("sem lançamentos, descrições"));
-    }
-
-    #[test]
-    fn linha_resumo_conta_por_gravidade_no_singular_e_no_plural() {
-        use crate::advisor::FindingKind;
-        let f = |severity| Finding {
-            kind: FindingKind::Pace,
-            severity,
-            title: String::new(),
-            detail: String::new(),
-            action: None,
-            figures: Vec::new(),
-            impact_minor: 0,
-        };
-        let many = vec![
-            f(Severity::Alert),
-            f(Severity::Alert),
-            f(Severity::Attention),
-            f(Severity::Attention),
-            f(Severity::Attention),
-            f(Severity::GoodSign),
-        ];
-        assert_eq!(
-            summary_line(&many),
-            "2 alertas, 3 atenções, 1 bom sinal. Calculado no seu PC."
-        );
-        let few = vec![
-            f(Severity::Attention),
-            f(Severity::GoodSign),
-            f(Severity::GoodSign),
-        ];
-        assert_eq!(
-            summary_line(&few),
-            "1 atenção, 2 bons sinais. Calculado no seu PC."
-        );
-        assert_eq!(summary_line(&[]), "Nada a apontar. Calculado no seu PC.");
     }
 
     #[test]

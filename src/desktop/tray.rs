@@ -259,7 +259,7 @@ mod win {
             .map_err(|e| format!("icone da bandeja: {e}"))
     }
 
-    /// Chamar na thread principal, antes de `iced::daemon(..).run()`: a crate cria um HWND
+    /// Chamar na thread principal, antes de o laco de eventos da janela subir: a crate cria um HWND
     /// oculto na thread chamadora e as mensagens dele sao entregues pelo laco do winit, que
     /// roda nessa mesma thread. Os handlers rodam dentro desse laco e so empurram no canal.
     pub fn install(tx: EventSender, taskbar_dark: Option<bool>) -> Result<Tray, String> {
@@ -368,8 +368,8 @@ mod win {
         }
     }
 
-    /// Texto na area de transferencia pelo Win32. Nao pelo iced: o `Clipboard` do iced_winit
-    /// nasce desconectado e volta a isso quando a janela fecha, e ai a escrita some calada; o
+    /// Texto na area de transferencia pelo Win32. Nao pelo toolkit: a area de transferencia dele
+    /// pode nascer desconectada e volta a isso quando a janela fecha, e ai a escrita some calada; o
     /// "Copiar endereco" da bandeja e justamente o caso sem janela.
     ///
     /// O bloco e alocado e preenchido **antes** de abrir a area: uma falha de memoria nao pode

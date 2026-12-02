@@ -1797,7 +1797,7 @@ mod tests {
         }
     }
 
-    /// As larguras do teste da iced (`dashboard_monta_em_todos_os_estados_e_larguras`) cobrem
+    /// As larguras escolhidas cobrem
     /// os dois lados de cada corte; aqui a conta é só das áreas, sem janela. Com qualquer
     /// combinação de áreas ausentes a grade fica inteira coberta: coluna vazia ou linha vazia
     /// (que ainda paga o `gap`) é o defeito que o CSS do design não tem.

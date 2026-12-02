@@ -206,15 +206,6 @@ pub fn primary_label(setup: &AssistantSetup) -> &'static str {
     }
 }
 
-/// Rotulo da linha de progresso.
-pub fn step_caption(setup: &AssistantSetup) -> &'static str {
-    match (setup.step, setup.draft.choice) {
-        (SetupStep::Where, _) => "Onde roda, passo 1 de 2",
-        (SetupStep::Details, ProviderChoice::Local) => "No meu computador, passo 2 de 2",
-        (SetupStep::Details, _) => "Na nuvem, passo 2 de 2",
-    }
-}
-
 /// As tres opcoes do passo 1, com a descricao de cada uma.
 pub const CHOICES: [(ProviderChoice, &str, &str); 3] = [
     (

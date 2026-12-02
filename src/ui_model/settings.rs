@@ -28,7 +28,7 @@ pub fn folder_path(snap: &Snapshot, target: FolderTarget) -> PathBuf {
     }
 }
 
-/// "Versão 1.5.0": o destaque de Sobre (`about_lines` traz o nome junto, para a iced).
+/// "Versão 1.5.0": o destaque de Sobre (`about_lines` traz o nome junto).
 pub fn version_label() -> String {
     format!("Versão {}", config::VERSION)
 }
@@ -202,15 +202,6 @@ pub fn update_row(
     }
 }
 
-/// Resumo de uma linha da configuracao do assistente, o mesmo criterio de `Settings`: o que
-/// esta escolhido, e se a nuvem esta com o envio desligado.
-pub fn assistant_summary(settings: &Settings) -> String {
-    match assistant_parts(settings) {
-        (head, Some(model), tail) => format!("{head} · {model}{tail}"),
-        (head, None, tail) => format!("{head}{tail}"),
-    }
-}
-
 /// O mesmo resumo em pedacos: `(provedor, modelo, sufixo)`. O modelo vem separado porque o
 /// design o desenha em mono de 12 px; o separador entre provedor e modelo e o " · " do design.
 pub fn assistant_parts(settings: &Settings) -> (String, Option<String>, &'static str) {
@@ -244,17 +235,6 @@ pub fn about_lines(snap: &Snapshot) -> AboutLines {
         version: format!("{} v{}", config::HUB_NAME, config::VERSION),
         data_dir: snap.data_dir.display().to_string(),
         logs_dir: config::logs_dir(&snap.data_dir).display().to_string(),
-    }
-}
-
-/// Rodape de "Sobre". Com a nuvem do assistente como destino, "nunca consulta a internet"
-/// deixaria de ser verdade; o criterio e o mesmo do envio (`Settings::destination`), entao o
-/// texto muda exatamente quando algo pode sair.
-pub fn network_note(settings: &Settings) -> &'static str {
-    if settings.destination().is_some_and(|d| d.is_cloud()) {
-        "Só o assistente na nuvem sai da rede, e só quando você envia."
-    } else {
-        "Este programa nunca consulta a internet"
     }
 }
 
@@ -404,44 +384,6 @@ mod tests {
         let lines = leave_lines(&Settings::default());
         assert_eq!(lines[2].title, "Atualizações");
         assert!(lines[2].leaves);
-    }
-
-    #[test]
-    fn resumo_do_assistente_por_escolha() {
-        let mut s = Settings::default();
-        assert_eq!(
-            assistant_summary(&s),
-            "Desligado · só os achados, sem conversa"
-        );
-        s.provider = ProviderChoice::Local;
-        assert_eq!(
-            assistant_summary(&s),
-            "Ollama local · nenhum modelo escolhido"
-        );
-        s.local.model = Some("llama3.1:8b".into());
-        assert_eq!(assistant_summary(&s), "Ollama local · llama3.1:8b");
-        s.provider = ProviderChoice::Cloud;
-        s.cloud.model = "x/y".into();
-        assert_eq!(assistant_summary(&s), "OpenRouter · x/y · envio desligado");
-        s.cloud.enabled = true;
-        assert_eq!(assistant_summary(&s), "OpenRouter · x/y");
-    }
-
-    #[test]
-    fn rodape_diz_que_so_a_nuvem_sai_da_rede() {
-        let mut s = Settings::default();
-        assert_eq!(network_note(&s), "Este programa nunca consulta a internet");
-        s.provider = ProviderChoice::Local;
-        s.cloud.enabled = true;
-        assert_eq!(network_note(&s), "Este programa nunca consulta a internet");
-        s.provider = ProviderChoice::Cloud;
-        s.cloud.enabled = false;
-        assert_eq!(network_note(&s), "Este programa nunca consulta a internet");
-        s.cloud.enabled = true;
-        assert_eq!(
-            network_note(&s),
-            "Só o assistente na nuvem sai da rede, e só quando você envia."
-        );
     }
 
     #[test]

@@ -16,11 +16,8 @@ pub enum Effect {
     /// Desminimiza e pede foco para a janela que ja existe.
     FocusWindow,
     CloseWindow,
-    Minimize,
-    ToggleMaximize,
     /// Pergunta ao sistema se a janela esta maximizada; a resposta volta como mensagem.
     QueryMaximized,
-    StartDrag,
     /// Devolve a mensagem ao `update` depois do prazo (toasts, "Copiado", desligamento com garantia).
     After(Duration, Msg),
     SavePrefs(UiPrefs),

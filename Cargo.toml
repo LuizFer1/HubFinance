@@ -8,7 +8,6 @@ authors = ["Luiz Fernando"]
 repository = "https://github.com/LuizFer1/HubFinance"
 
 [dependencies]
-iced = { version = "0.14", features = ["qr_code", "canvas", "image", "markdown"] }
 base64 = "0.23"
 axum = "0.8"
 axum-server = { version = "0.8", default-features = false, features = ["tls-rustls-no-provider"] }
@@ -21,8 +20,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ulid = "3"
 sha2 = "0.11"
-# QR do pareamento sem iced (Tarefa 24). Mesma matriz do widget da iced: nivel M. Sem features:
-# so a matriz de modulos, sem svg/image.
+# QR do pareamento: so a matriz de modulos, que a interface pinta (nivel M). Sem features:
+# sem svg/image.
 qrcode = { version = "0.14", default-features = false }
 rand = "0.10"
 hex = "0.4"
@@ -39,8 +38,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "time"] }
 tracing-appender = "0.2"
 open = "5"
 # Le os eventos do Markdown das respostas para a mascara de "Ocultar valores" conferir o texto
-# desenhado, tabelas inclusive (o iced nao expoe as celulas). Ja vem na arvore pelo `markdown`
-# do iced; mesma versao do lock.
+# desenhado, tabelas inclusive (o Markdown pronto de uma biblioteca de widgets nao expoe as
+# celulas). Sem features: so o analisador de eventos.
 pulldown-cmark = { version = "0.12.2", default-features = false }
 # Cliente HTTP do assistente (Ollama local e OpenRouter). Bloqueante e pequeno: roda em
 # `spawn_blocking`. A feature `rustls` do ureq ja usa ring (mesmo provedor do servidor) e traz
@@ -58,7 +57,7 @@ tempfile = "3"
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
-# Le a tabela `name` das fontes vendorizadas no teste; ja vem na arvore pelo iced (fontdb).
+# Le a tabela `name` das fontes vendorizadas no teste (confere os nomes de familia).
 ttf-parser = "0.25"
 # Teste do caminho `log` -> `tracing` do ureq; as duas ja vem na arvore (tracing-subscriber, ureq).
 log = "0.4"
@@ -75,7 +74,7 @@ debug-assertions = false
 # tres sistemas; fora do Windows o hub continua sem bandeja (fechar a janela desliga).
 [target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.26", default-features = false }
-# Decodifica o PNG do icone da bandeja; ja esta na arvore pela feature `image` do iced.
+# Decodifica o PNG do icone da bandeja.
 image = { version = "0.25", default-features = false, features = ["png"] }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
@@ -130,21 +129,20 @@ installer-mode = "currentUser"
 [package.metadata.packager.deb]
 package-name = "hubfinance"
 section = "utils"
-# O winit, o wgpu e o softbuffer abrem estas bibliotecas por dlopen em tempo de execucao, entao
-# nada aparece no `ldd` do binario e o dpkg nao deduziria. Sem elas a janela nao abre: X11 e
-# Wayland (janela e teclado), Vulkan e EGL (wgpu; sem eles cai no renderizador por software).
+# O GPUI abre algumas destas bibliotecas por dlopen em tempo de execucao, entao nem tudo aparece
+# no `ldd` do binario e o dpkg nao deduziria. E o par runtime dos pacotes `-dev` que o CI instala:
+# X11/XCB e xkbcommon (janela e teclado), Wayland, fontconfig e freetype (texto) e Vulkan (desenho;
+# sem ele a janela nao abre).
 depends = [
   "libc6",
   "libgcc-s1",
   "libx11-6",
   "libx11-xcb1",
   "libxcb1",
-  "libxcursor1",
-  "libxrandr2",
-  "libxi6",
   "libxkbcommon0",
   "libxkbcommon-x11-0",
   "libwayland-client0",
+  "libfontconfig1",
+  "libfreetype6",
   "libvulkan1",
-  "libegl1",
 ]

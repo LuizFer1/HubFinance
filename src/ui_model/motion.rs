@@ -216,11 +216,6 @@ impl Motion {
         !self.reduce && self.scene.streaming
     }
 
-    /// Fracao da opacidade final do scrim (0 a 1).
-    pub fn scrim(&self) -> f32 {
-        self.scrim.value(self.now)
-    }
-
     /// Quanto do toast aparece (0 = abaixo da borda, 1 = no lugar), e qual: o atual, ou o que
     /// esta descendo. `None` = nenhum na tela.
     pub fn toast(&self) -> Option<(f32, &ShownToast, bool)> {
@@ -266,7 +261,6 @@ mod tests {
         let t0 = Instant::now();
         let m = Motion::new(false, t0);
         assert!(!m.animating());
-        assert_eq!(m.scrim(), 0.0);
         assert!(m.toast().is_none());
         assert!(m.cursor_on());
     }
@@ -283,12 +277,9 @@ mod tests {
             t0,
         );
         assert!(m.animating());
-        assert!(m.scrim() < 0.05);
         m.frame(t0 + SCRIM_IN / 2);
-        let half = m.scrim();
-        assert!(half > 0.05 && half < 1.0, "{half}");
+        assert!(m.animating(), "ainda no meio da entrada");
         m.frame(t0 + SCRIM_IN);
-        assert_eq!(m.scrim(), 1.0);
         assert!(!m.animating());
     }
 
@@ -303,10 +294,8 @@ mod tests {
         m.sync(open.clone(), t0);
         m.frame(t0 + SCRIM_IN);
         m.sync(open, t0 + SCRIM_IN);
-        assert_eq!(m.scrim(), 1.0);
         assert!(!m.animating());
         m.sync(Scene::default(), t0 + SCRIM_IN * 2);
-        assert_eq!(m.scrim(), 0.0);
         assert!(!m.animating());
     }
 
@@ -400,7 +389,6 @@ mod tests {
             t0,
         );
         assert!(!m.animating());
-        assert_eq!(m.scrim(), 1.0);
         assert_eq!(m.toast().unwrap().0, 1.0);
         m.frame(t0 + BLINK + BLINK / 2);
         assert!(m.cursor_on(), "parado e aceso");
@@ -442,7 +430,6 @@ mod tests {
         assert!(m.animating());
         m.set_reduce(true);
         assert!(!m.animating());
-        assert_eq!(m.scrim(), 1.0);
         assert!(!m.blinking());
         m.set_reduce(false);
         assert!(

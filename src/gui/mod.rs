@@ -1,6 +1,6 @@
 //! Interface em GPUI (migracao da spec 2026-11-28). E o unico modulo com `gpui`.
 //!
-//! O estado da janela e o `update` moram em `ui_model` e sao os mesmos da iced: aqui so se
+//! O estado da janela e o `update` moram em `ui_model`, puros: aqui so se
 //! recebe snapshot, tique e eventos da bandeja, se executam os efeitos (`effects`) e se
 //! desenha (`root`). As telas chegam nas tarefas seguintes.
 

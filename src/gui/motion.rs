@@ -1,5 +1,5 @@
 //! Animacoes do GPUI (spec 11): scrim entrando e toast subindo/descendo. As duracoes e as curvas
-//! sao as de `ui_model::motion`, a mesma fonte da iced; aqui so se liga cada uma a um
+//! sao as de `ui_model::motion`; aqui so se liga cada uma a um
 //! `with_animation`. Com "Reduzir movimento" nenhuma anima: o estado final aparece na hora,
 //! porque uma animacao ligada pela metade e pior que nenhuma para quem pediu isso.
 

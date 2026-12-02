@@ -17,7 +17,6 @@ pub fn fraction(value: f64, total: f64) -> f32 {
 pub struct Progress {
     fraction: f32,
     fill: Option<Hsla>,
-    track: Option<Hsla>,
     height: f32,
     tokens: &'static Tokens,
 }
@@ -27,7 +26,6 @@ impl Progress {
         Progress {
             fraction: fraction(value, total),
             fill: None,
-            track: None,
             height: 6.0,
             tokens,
         }
@@ -43,13 +41,6 @@ impl Progress {
         self.height = px;
         self
     }
-
-    /// Trilho sobre um card que nao e `surface` (o do Negocio).
-    #[allow(dead_code)] // usado na Tarefa 39a (so o card Negocio o usaria; a 18 nao usou, a 39a remove se ninguem usar)
-    pub fn track(mut self, color: Hsla) -> Progress {
-        self.track = Some(color);
-        self
-    }
 }
 
 impl RenderOnce for Progress {
@@ -59,7 +50,7 @@ impl RenderOnce for Progress {
             .h(px(self.height))
             .w_full()
             .rounded_full()
-            .bg(self.track.unwrap_or(t.divider))
+            .bg(t.divider)
             .overflow_hidden()
             .child(
                 div()

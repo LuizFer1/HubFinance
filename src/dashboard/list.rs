@@ -16,14 +16,6 @@ pub const NONE_KEY: &str = "";
 /// Icone de forma de pagamento nula ou apagada.
 pub const NO_PAYMENT_ICON: &str = "circle-dashed";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TypeFilter {
-    #[default]
-    All,
-    Income,
-    Expense,
-}
-
 /// Filtros da tela Lancamentos. Valem so nela e sobrevivem a troca de mes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filters {
@@ -31,12 +23,11 @@ pub struct Filters {
     pub category: Option<String>,
     /// Vazio = todos; `""` = sem autor (nulo ou perfil apagado, que colapsam como `findUser`).
     pub authors: BTreeSet<String>,
-    pub kind: TypeFilter,
 }
 
 impl Filters {
     pub fn is_active(&self) -> bool {
-        self.category.is_some() || !self.authors.is_empty() || self.kind != TypeFilter::All
+        self.category.is_some() || !self.authors.is_empty()
     }
 
     pub fn clear(&mut self) {
@@ -56,11 +47,6 @@ impl Filters {
     }
 
     fn matches(&self, dataset: &Dataset, tx: &Transaction) -> bool {
-        let kind_ok = match self.kind {
-            TypeFilter::All => true,
-            TypeFilter::Income => tx.kind == Kind::Income,
-            TypeFilter::Expense => tx.kind == Kind::Expense,
-        };
         let category_ok = self.category.as_deref().is_none_or(|wanted| {
             let actual = dataset
                 .find_category(tx.category_id.as_deref())
@@ -73,7 +59,7 @@ impl Filters {
                 .map_or(NONE_KEY, |u| u.id.as_str());
             self.authors.contains(actual)
         };
-        kind_ok && category_ok && author_ok
+        category_ok && author_ok
     }
 }
 
@@ -359,11 +345,10 @@ mod tests {
             .collect()
     }
 
-    fn filters(category: Option<&str>, authors: &[&str], kind: TypeFilter) -> Filters {
+    fn filters(category: Option<&str>, authors: &[&str]) -> Filters {
         Filters {
             category: category.map(Into::into),
             authors: authors.iter().map(|a| a.to_string()).collect(),
-            kind,
         }
     }
 
@@ -421,11 +406,10 @@ mod tests {
     #[test]
     fn filtros_ativos_e_limpar() {
         assert!(!Filters::default().is_active());
-        assert!(filters(Some("C1"), &[], TypeFilter::All).is_active());
-        assert!(filters(Some(""), &[], TypeFilter::All).is_active());
-        assert!(filters(None, &["U1"], TypeFilter::All).is_active());
-        assert!(filters(None, &[], TypeFilter::Expense).is_active());
-        let mut f = filters(Some("C1"), &["U1"], TypeFilter::Income);
+        assert!(filters(Some("C1"), &[]).is_active());
+        assert!(filters(Some(""), &[]).is_active());
+        assert!(filters(None, &["U1"]).is_active());
+        let mut f = filters(Some("C1"), &["U1"]);
         f.clear();
         assert_eq!(f, Filters::default());
     }
@@ -492,20 +476,10 @@ mod tests {
     #[test]
     fn filtro_de_categoria() {
         let ds = fixtures();
-        let one = list_month(
-            &ds,
-            "2026-09",
-            &filters(Some("C1"), &[], TypeFilter::All),
-            Money::SHOWN,
-        );
+        let one = list_month(&ds, "2026-09", &filters(Some("C1"), &[]), Money::SHOWN);
         assert_eq!(ids(&one), vec!["T08"]);
         // "Sem categoria" pega a nula e a apagada.
-        let none = list_month(
-            &ds,
-            "2026-09",
-            &filters(Some(""), &[], TypeFilter::All),
-            Money::SHOWN,
-        );
+        let none = list_month(&ds, "2026-09", &filters(Some(""), &[]), Money::SHOWN);
         assert_eq!(ids(&none), vec!["T10", "T11"]);
         assert_eq!(none.totals.expense_minor, 5_000);
     }
@@ -513,56 +487,17 @@ mod tests {
     #[test]
     fn filtro_de_autor_e_tipo() {
         let ds = fixtures();
-        let ana = list_month(
-            &ds,
-            "2026-09",
-            &filters(None, &["U1"], TypeFilter::All),
-            Money::SHOWN,
-        );
+        let ana = list_month(&ds, "2026-09", &filters(None, &["U1"]), Money::SHOWN);
         assert_eq!(ids(&ana), vec!["T10", "T08", "T06"]);
-        let both = list_month(
-            &ds,
-            "2026-09",
-            &filters(None, &["U1", "U2"], TypeFilter::All),
-            Money::SHOWN,
-        );
+        let both = list_month(&ds, "2026-09", &filters(None, &["U1", "U2"]), Money::SHOWN);
         assert_eq!(ids(&both), vec!["T10", "T09", "T08", "T07", "T06"]);
         // Sem autor e autor apagado colapsam.
-        let nobody = list_month(
-            &ds,
-            "2026-09",
-            &filters(None, &[""], TypeFilter::All),
-            Money::SHOWN,
-        );
+        let nobody = list_month(&ds, "2026-09", &filters(None, &[""]), Money::SHOWN);
         assert_eq!(ids(&nobody), vec!["T13", "T11"]);
-        let income = list_month(
-            &ds,
-            "2026-09",
-            &filters(None, &[], TypeFilter::Income),
-            Money::SHOWN,
-        );
-        assert_eq!(ids(&income), vec!["T06"]);
-        let expense = list_month(
-            &ds,
-            "2026-09",
-            &filters(None, &[], TypeFilter::Expense),
-            Money::SHOWN,
-        );
-        assert_eq!(expense.count, 6);
-        // Combinados: Ana + despesa + Alimentacao.
-        let combo = list_month(
-            &ds,
-            "2026-09",
-            &filters(Some("C1"), &["U1"], TypeFilter::Expense),
-            Money::SHOWN,
-        );
+        // Combinados: Ana + Alimentacao.
+        let combo = list_month(&ds, "2026-09", &filters(Some("C1"), &["U1"]), Money::SHOWN);
         assert_eq!(ids(&combo), vec!["T08"]);
-        let nothing = list_month(
-            &ds,
-            "2026-09",
-            &filters(Some("C1"), &["U2"], TypeFilter::All),
-            Money::SHOWN,
-        );
+        let nothing = list_month(&ds, "2026-09", &filters(Some("C1"), &["U2"]), Money::SHOWN);
         assert_eq!(nothing.count, 0);
         assert!(nothing.groups.is_empty());
     }
@@ -644,19 +579,9 @@ mod tests {
     #[test]
     fn filtro_de_categoria_inclui_a_copia_fundida() {
         let ds = crate::dashboard::fixtures_with_merged();
-        let view = list_month(
-            &ds,
-            "2026-09",
-            &filters(Some("C1"), &[], TypeFilter::All),
-            Money::SHOWN,
-        );
+        let view = list_month(&ds, "2026-09", &filters(Some("C1"), &[]), Money::SHOWN);
         assert_eq!(ids(&view), vec!["T08", "T20"]);
-        let none = list_month(
-            &ds,
-            "2026-09",
-            &filters(Some(""), &[], TypeFilter::All),
-            Money::SHOWN,
-        );
+        let none = list_month(&ds, "2026-09", &filters(Some(""), &[]), Money::SHOWN);
         assert!(!ids(&none).contains(&"T20"));
     }
 

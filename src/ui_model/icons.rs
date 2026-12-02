@@ -5,40 +5,11 @@
 //! trocar a versao da fonte sem conferir a tabela desenharia glifos errados sem erro nenhum.
 
 // Interface.
-pub const HOUSE_LINE: &str = "\u{E2C4}";
-pub const CHART_PIE_SLICE: &str = "\u{E15A}";
-pub const LIST_BULLETS: &str = "\u{E2F2}";
-pub const QR_CODE: &str = "\u{E3E6}";
-pub const MINUS: &str = "\u{E32A}";
-pub const SQUARE: &str = "\u{E45E}";
-pub const X: &str = "\u{E4F6}";
-pub const CARET_LEFT: &str = "\u{E138}";
-pub const CARET_RIGHT: &str = "\u{E13A}";
 pub const CARET_DOWN: &str = "\u{E136}";
-pub const TREND_UP: &str = "\u{E4AE}";
-pub const TREND_DOWN: &str = "\u{E4AC}";
-pub const CHECK: &str = "\u{E182}";
-pub const FUNNEL_X: &str = "\u{E26C}";
-pub const REPEAT: &str = "\u{E3F6}";
-pub const LOCK_SIMPLE: &str = "\u{E308}";
-pub const COPY: &str = "\u{E1CA}";
-pub const HOUSE_SIMPLE: &str = "\u{E2C6}";
 pub const DEVICE_MOBILE: &str = "\u{E1E0}";
-pub const USER_MINUS: &str = "\u{E4CE}";
-pub const CHECK_CIRCLE: &str = "\u{E184}";
-pub const WARNING_CIRCLE: &str = "\u{E4E2}";
-pub const CERTIFICATE: &str = "\u{E766}";
 pub const CIRCLE_DASHED: &str = "\u{E602}";
-/// Item "Reservas" da lateral.
-pub const VAULT: &str = "\u{E76E}";
 /// Reserva de emergencia (sempre este, nao uma chave do app).
 pub const LIFEBUOY: &str = "\u{E63A}";
-pub const CALENDAR_CHECK: &str = "\u{E712}";
-/// Item "Análise" da lateral.
-pub const LIGHTBULB: &str = "\u{E2DC}";
-/// Deposito (guardar) e retirada nas reservas.
-pub const ARROW_DOWN: &str = "\u{E03E}";
-pub const ARROW_UP: &str = "\u{E08E}";
 
 // Alvos das chaves do app (`icon-set.ts`).
 pub const BABY: &str = "\u{E774}";
@@ -75,47 +46,14 @@ pub const FORK_KNIFE: &str = "\u{E262}";
 pub const WALLET: &str = "\u{E68A}";
 pub const WIFI_HIGH: &str = "\u{E4EA}";
 pub const LIGHTNING: &str = "\u{E2DE}";
-pub const INFO: &str = "\u{E2CE}";
-pub const ARROW_SQUARE_OUT: &str = "\u{E5DE}";
-/// Olho do cabecalho: `eye` com valores visiveis, `eye-slash` com valores ocultos.
-pub const EYE: &str = "\u{E220}";
-pub const EYE_SLASH: &str = "\u{E224}";
-/// Ajustes na navegacao (`gear`).
-pub const GEAR: &str = "\u{E270}";
 
 /// Todas as constantes, para o teste garantir que nenhuma ficou vazia.
 #[cfg(test)]
-pub const ALL: [&str; 69] = [
-    HOUSE_LINE,
-    CHART_PIE_SLICE,
-    LIST_BULLETS,
-    QR_CODE,
-    MINUS,
-    SQUARE,
-    X,
-    CARET_LEFT,
-    CARET_RIGHT,
+pub const ALL: [&str; 38] = [
     CARET_DOWN,
-    TREND_UP,
-    TREND_DOWN,
-    CHECK,
-    FUNNEL_X,
-    REPEAT,
-    LOCK_SIMPLE,
-    COPY,
-    HOUSE_SIMPLE,
     DEVICE_MOBILE,
-    USER_MINUS,
-    CHECK_CIRCLE,
-    WARNING_CIRCLE,
-    CERTIFICATE,
     CIRCLE_DASHED,
-    VAULT,
     LIFEBUOY,
-    CALENDAR_CHECK,
-    LIGHTBULB,
-    ARROW_DOWN,
-    ARROW_UP,
     BABY,
     MONEY,
     BOOK_OPEN,
@@ -150,11 +88,6 @@ pub const ALL: [&str; 69] = [
     WALLET,
     WIFI_HIGH,
     LIGHTNING,
-    INFO,
-    ARROW_SQUARE_OUT,
-    EYE,
-    EYE_SLASH,
-    GEAR,
 ];
 
 /// As 36 chaves de `HomeFinance_Mobile/src/features/icons/icon-set.ts`.

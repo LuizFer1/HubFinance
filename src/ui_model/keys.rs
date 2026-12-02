@@ -6,7 +6,6 @@
 
 use crate::ui_model::analysis;
 use crate::ui_model::app::{App, Msg, Screen};
-use crate::ui_model::connect;
 use crate::ui_model::shell::NAV_ORDER;
 
 /// A tecla, ja resolvida para o que os atalhos precisam saber.
@@ -97,9 +96,6 @@ pub fn shortcut(app: &App, press: &KeyPress) -> Option<Msg> {
 fn escape(app: &App) -> Option<Msg> {
     if app.confirm_remove.is_some() {
         Some(Msg::CancelRemove)
-    } else if connect::dialog_open(app) {
-        // Pelo mesmo caminho do "x": cancela o codigo pendente.
-        Some(Msg::ConnectClose)
     } else if app.envelope_preview.is_some() {
         Some(Msg::CloseEnvelope)
     } else if analysis::shown_consent(app).is_some() {
@@ -371,20 +367,5 @@ mod tests {
         let before = app.month_idx;
         let _ = update(&mut app, Msg::KeyPressed(alt(Key::ArrowLeft)));
         assert_eq!(app.month_idx, before - 1);
-    }
-
-    #[test]
-    fn esc_fecha_o_conectar_um_celular_e_os_atalhos_param_por_baixo() {
-        use crate::ui_model::connect::ConnectFlow;
-        let (mut app, _dir) = app();
-        app.screen = Screen::Connection;
-        app.connect = Some(ConnectFlow::new(true));
-        assert!(matches!(shortcut(&app, &esc()), Some(Msg::ConnectClose)));
-        assert!(shortcut(&app, &ctrl_digit(1)).is_none());
-        assert!(shortcut(&app, &tab(false)).is_none());
-        // O fluxo em tela (sem modal) nao e dialogo: Esc nao faz nada e os atalhos valem.
-        app.connect = Some(ConnectFlow::new(false));
-        assert!(shortcut(&app, &esc()).is_none());
-        assert!(shortcut(&app, &ctrl_digit(1)).is_some());
     }
 }

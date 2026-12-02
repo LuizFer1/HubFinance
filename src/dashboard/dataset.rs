@@ -920,7 +920,7 @@ const AVATAR_PREFIXES: [&str; 3] = [
 
 /// `data:image/webp;base64,...` -> bytes. Prefixo fora da lista, base64 quebrado ou bytes que
 /// nao comecam com a assinatura de PNG, JPEG ou WebP -> `None` (a tela mostra a inicial). A
-/// assinatura e conferida aqui porque o iced nao avisa quando uma imagem nao decodifica: sem
+/// assinatura e conferida aqui porque o toolkit nao avisa quando uma imagem nao decodifica: sem
 /// ela, foto corrompida viraria um circulo vazio em vez da inicial.
 pub fn avatar_bytes(data_uri: &str) -> Option<Vec<u8>> {
     let payload = AVATAR_PREFIXES

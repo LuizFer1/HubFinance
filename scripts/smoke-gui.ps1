@@ -33,7 +33,6 @@ if ($Light) {
     Set-Content -Path (Join-Path $data 'ui.json') -Value '{"theme":"light"}' -Encoding ascii
 }
 
-$env:HUBFINANCE_UI = 'gpui'
 $env:HUBFINANCE_DATA_DIR = $data
 $env:HUBFINANCE_PORT = "$Port"
 $env:HUBFINANCE_BIND = '127.0.0.1'

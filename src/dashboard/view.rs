@@ -61,7 +61,7 @@ pub struct TransactionsView {
     /// (aqui fica 0).
     pub synced_devices: usize,
     /// Quantas linhas a tabela mostra (as mais recentes). `list` guarda o mes inteiro: a
-    /// paginacao e so de desenho, e a iced (que nao pagina) segue lendo `list.groups`.
+    /// paginacao e so de desenho; quem precisa do mes inteiro le `list.groups`.
     pub visible_rows: usize,
     /// Saldo do mes menos o do mes anterior (mesmos filtros): "+R$ 611,75" / "vs. out" / tom.
     /// `None` quando nao ha lancamento antes do mes: e a mesma regra do "Como estou" do
@@ -248,7 +248,7 @@ pub struct RichSentence {
 
 /// "Faltam R$ 15.690,00. No ritmo atual (R$ 1.300,00/mes), a meta e atingida em dez 2027." (artboard
 /// Estados, "Ainda nao coberta"). So com projecao; nos outros casos a tela usa `remaining_label`
-/// e `eta_label`. `eta_label` continua como esta porque a iced e os testes dela o usam.
+/// e `eta_label`. `eta_label` fica como esta.
 pub fn eta_sentence(e: &EmergencyView, recurring: i64, m: Money) -> Option<RichSentence> {
     let EmergencyEta::Projected { month } = &e.eta else {
         return None;
@@ -315,17 +315,17 @@ pub struct ReservesView {
     pub emergency: Option<EmergencyView>,
     /// "+R$ 1.080,00": quanto o saldo da emergencia passa da meta, so com a meta alcancada e
     /// ultrapassada ("103% da meta (+R$ 1.080,00)"). Fica aqui e nao no `EmergencyView` porque
-    /// esse tipo tem literais em testes da iced congelada.
+    /// esse tipo tem literais em varios testes.
     pub emergency_surplus: Option<String>,
     pub pots: Vec<PotRow>,
     pub pots_note: String,
     /// "4 caixinhas · R$ 11.480,00": cabecalho do card Caixinhas no design (quantas e quanto
-    /// guardado nelas). `pots_note` (com objetivo / sem meta) segue para a iced.
+    /// guardado nelas). `pots_note` (com objetivo / sem meta) segue como texto proprio.
     pub pots_summary: String,
     /// Rodape de cada caixinha como o artboard Reservas, na mesma ordem de `pots`.
     pub pot_foots: Vec<PotFoot>,
     /// "R$ 5.420,00/mês": custo essencial com centavos, como o design o mostra. `total_label`
-    /// (reais inteiros) segue para a iced.
+    /// (reais inteiros) segue como texto proprio.
     pub emergency_cost_label: Option<String>,
     /// Frase do ETA com destaques; `None` fora do caso "projetada".
     pub emergency_eta: Option<RichSentence>,
@@ -333,8 +333,8 @@ pub struct ReservesView {
     pub axis_top: i64,
     /// Rotulos do eixo do grafico: teto, metade e zero ("•••" ocultos).
     pub y_labels: [String; 3],
-    /// Os mesmos rotulos sem o "R$ " (o artboard Reservas mostra "50 mil"); a iced congelada
-    /// segue lendo `y_labels`. Oculto continua a mascara.
+    /// Os mesmos rotulos sem o "R$ " (o artboard Reservas mostra "50 mil"); quem quer o
+    /// "R$ " le `y_labels`. Oculto continua a mascara.
     pub y_labels_plain: [String; 3],
     /// "Total" do tooltip de cada mes da janela (soma dos saldos positivos).
     pub month_totals: Vec<String>,
@@ -349,7 +349,7 @@ pub struct ReservesView {
 }
 
 /// Rodape da caixinha no design: "51,7% de R$ 12.000,00" a esquerda e "faltam R$ 5.800,00" a
-/// direita; sem meta, so "Sem meta". `PotRow.meta_left/meta_right` seguem para a iced.
+/// direita; sem meta, so "Sem meta". `PotRow.meta_left/meta_right` seguem como texto proprio.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PotFoot {
     pub left: String,
@@ -556,7 +556,7 @@ mod tests {
     use super::*;
     use crate::dashboard::fixtures;
     use crate::dashboard::fixtures_with_reserves;
-    use crate::dashboard::list::{TypeFilter, category_options, list_month};
+    use crate::dashboard::list::{category_options, list_month};
     use crate::dashboard::reserves::{month_movements, total_until};
 
     fn so_autor(key: &str) -> Filters {
@@ -741,7 +741,7 @@ mod tests {
         assert_eq!(g.day_label, "Ontem · qua, 18 nov");
         assert_eq!(
             g.heading, "Qua, 18 de novembro",
-            "a iced segue com o heading"
+            "o heading continua o do dia por extenso"
         );
         assert_eq!(v.list.groups[1].day_label, "Ter, 17 nov");
         // 20 linhas cabem no passo de 50: a fixture nao chega a 50 (o corte esta no teste abaixo).
@@ -819,7 +819,6 @@ mod tests {
         // Chip "Sem autor" fica enquanto estiver marcado, mesmo num mes sem esse caso.
         let filters = Filters {
             authors: [String::new()].into(),
-            kind: TypeFilter::All,
             ..Filters::default()
         };
         assert!(build_transactions(&ds, "2026-09-24", "2026-08", &filters, false).unauthored_chip);

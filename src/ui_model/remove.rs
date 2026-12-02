@@ -12,33 +12,6 @@ use crate::dashboard::people::Person;
 use crate::hub::snapshot::DeviceView;
 use crate::store::erase::{Area, AreaSet, DeviceData};
 
-pub fn area_title(area: Area) -> &'static str {
-    match area {
-        Area::Budgets => "Metas",
-        Area::Transactions => "Transferências",
-        Area::Reserves => "Reservas",
-        Area::Recurrences => "Recorrências",
-    }
-}
-
-/// "128 lançamentos", "2 reservas e 14 movimentos": o que a area apaga.
-pub fn area_count_text(area: Area, d: &DeviceData) -> String {
-    match area {
-        Area::Budgets => plural(d.budgets, "meta", "metas"),
-        Area::Transactions => plural(d.transactions, "lançamento", "lançamentos"),
-        Area::Reserves => format!(
-            "{} e {}",
-            plural(d.reserves, "reserva", "reservas"),
-            plural(d.reserve_movements, "movimento", "movimentos")
-        ),
-        Area::Recurrences => format!(
-            "{} e {}",
-            plural(d.recurrences, "série", "séries"),
-            plural(d.adjustments, "reajuste", "reajustes")
-        ),
-    }
-}
-
 /// Linhas de apoio de cada area: o que a contagem nao diz sozinha (internas, cascata, o que
 /// fica).
 pub fn area_notes(area: Area, d: &DeviceData) -> Vec<String> {
@@ -82,53 +55,6 @@ pub fn area_notes(area: Area, d: &DeviceData) -> Vec<String> {
         }
     }
     notes
-}
-
-/// "128 lançamentos, 3 metas, 2 reservas com 14 movimentos e 1 recorrência com 2 reajustes".
-pub fn selected_list(d: &DeviceData, selected: AreaSet) -> String {
-    let mut parts = Vec::new();
-    for area in selected.iter() {
-        let part = match area {
-            Area::Transactions => plural(d.transactions, "lançamento", "lançamentos"),
-            Area::Budgets => plural(d.budgets, "meta", "metas"),
-            Area::Reserves => format!(
-                "{} com {}",
-                plural(d.reserves, "reserva", "reservas"),
-                plural(d.reserve_movements, "movimento", "movimentos")
-            ),
-            Area::Recurrences => format!(
-                "{} com {}",
-                plural(d.recurrences, "recorrência", "recorrências"),
-                plural(d.adjustments, "reajuste", "reajustes")
-            ),
-        };
-        parts.push(part);
-    }
-    match parts.len() {
-        0 => String::new(),
-        1 => parts.remove(0),
-        _ => {
-            let last = parts.pop().unwrap_or_default();
-            format!("{} e {last}", parts.join(", "))
-        }
-    }
-}
-
-/// Texto em vermelho do passo 2.
-pub fn confirm_text(d: &DeviceData, selected: AreaSet) -> String {
-    let mut text = format!(
-        "Isso apaga {}, também dos outros celulares. Se este aparelho for pareado de novo, ele \
-         também perde esses dados. Só se desfaz lançando de novo.",
-        selected_list(d, selected)
-    );
-    // Linha apagada nao e recriada pelo app, mas a serie mantida segue gerando os meses novos.
-    if selected.contains(Area::Transactions) && !selected.contains(Area::Recurrences) {
-        text.push_str(
-            " Séries de recorrência mantidas continuam gerando os próximos meses, mesmo com \
-             lançamentos apagados.",
-        );
-    }
-    text
 }
 
 /// O botao do passo 2 nomeia a acao: "Remover e apagar 150 itens".
@@ -538,16 +464,6 @@ mod tests {
     #[test]
     fn contagem_e_notas_por_area() {
         let d = data();
-        assert_eq!(area_count_text(Area::Budgets, &d), "3 metas");
-        assert_eq!(area_count_text(Area::Transactions, &d), "128 lançamentos");
-        assert_eq!(
-            area_count_text(Area::Reserves, &d),
-            "2 reservas e 14 movimentos"
-        );
-        assert_eq!(
-            area_count_text(Area::Recurrences, &d),
-            "1 série e 2 reajustes"
-        );
         assert_eq!(
             area_notes(Area::Transactions, &d),
             vec!["das quais 4 transferências internas"]
@@ -572,34 +488,11 @@ mod tests {
             reserves_kept: 1200,
             ..data()
         };
-        assert_eq!(area_count_text(Area::Transactions, &d), "4.688 lançamentos");
         assert!(area_notes(Area::Reserves, &d)[0].starts_with("1.200 reservas mantidas"));
         let mut only = AreaSet::default();
         only.insert(Area::Transactions);
         assert!(confirm_label(&d, only, true).contains("4.688 itens"));
         assert!(toast_text("Dados de Pixel", &d, only).ends_with("4.688 itens apagados"));
-    }
-
-    #[test]
-    fn confirmacao_traz_as_contagens_das_areas_marcadas() {
-        let d = data();
-        let all = confirm_text(&d, AreaSet::all());
-        assert!(
-            all.starts_with(
-                "Isso apaga 3 metas, 128 lançamentos, 2 reservas com 14 movimentos e 1 \
-                 recorrência com 2 reajustes, também dos outros celulares."
-            ),
-            "{all}"
-        );
-        assert!(all.contains("pareado de novo, ele também perde esses dados"));
-        assert!(!all.contains("continuam gerando"));
-        let only_tx: AreaSet = [Area::Transactions].into_iter().collect();
-        let text = confirm_text(&d, only_tx);
-        assert!(
-            text.starts_with("Isso apaga 128 lançamentos, também"),
-            "{text}"
-        );
-        assert!(text.contains("Séries de recorrência mantidas continuam gerando"));
     }
 
     #[test]

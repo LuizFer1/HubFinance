@@ -17,6 +17,7 @@ Todas as mudanças relevantes do HubFinance ficam aqui. O formato segue o
 
 - Remover um aparelho com a área Lançamentos marcada apaga também os pagamentos de fatura que ele registrou.
 - Fatura marcada como paga no celular sai de "O que vem" do Dashboard e do achado de faturas da Análise.
+- O QR de pareamento leva a porta HTTPS do hub (`?https=<porta>`), para o leitor de QR do app não supor a 7777.
 
 ## [1.6.0] - 2026-12-01
 

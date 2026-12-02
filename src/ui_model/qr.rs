@@ -45,6 +45,28 @@ mod tests {
         assert_eq!(m.dark.len(), m.width * m.width);
     }
 
+    fn version(m: &QrMatrix) -> usize {
+        (m.width - 17) / 4
+    }
+
+    /// Com `?https=<porta>` a URL vai de 40 bytes (IP curto) a 49 (IP e portas maximos). Nivel M
+    /// em modo byte cabe 42 na versao 3 e 62 na 4: nunca passa da 4. Os lados 168 e 140 sao o
+    /// `QR_SIDE` e o QR do "Código expirado" da tela Conexao (`gui` nao entra no `ui_model`;
+    /// a conta com as constantes reais esta em `gui/screens/connection.rs`).
+    #[test]
+    fn versao_do_qr_com_a_porta_https_fica_entre_3_e_4() {
+        let short = "http://10.0.0.7:7778/p/ABCDEF?https=7777";
+        let long = "http://255.255.255.255:65535/p/ABCDEF?https=65535";
+        assert_eq!((short.len(), long.len()), (40, 49));
+        for (url, v) in [(short, 3), (long, 4)] {
+            let m = matrix(url).unwrap();
+            assert_eq!(version(&m), v, "{url}");
+            let total = (m.width + 8) as f32;
+            assert_eq!((168.0 / total).floor(), 4.0, "{url}");
+            assert_eq!((140.0 / total).floor(), 3.0, "{url}");
+        }
+    }
+
     /// Anel externo escuro de 7x7, anel claro, miolo 3x3 escuro.
     fn finder(m: &QrMatrix, ox: usize, oy: usize) -> bool {
         (0..7).all(|dy| {

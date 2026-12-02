@@ -243,7 +243,9 @@ mod tests {
         assert_eq!(pairing.token.len(), 6);
         assert!(pairing.qr_url.starts_with("http://"), "{}", pairing.qr_url);
         assert!(
-            pairing.qr_url.ends_with(&format!("/p/{}", pairing.token)),
+            pairing
+                .qr_url
+                .contains(&format!("/p/{}?https=", pairing.token)),
             "{}",
             pairing.qr_url
         );

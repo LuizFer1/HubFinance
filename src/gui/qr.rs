@@ -40,11 +40,16 @@ pub fn modules_with_quiet(m: &QrMatrix) -> usize {
     m.width + 2 * QUIET
 }
 
+/// Lado do modulo em px: o maior inteiro que cabe em `side` com a zona de silencio.
+pub fn module_px(m: &QrMatrix, side: f32) -> f32 {
+    (side / modules_with_quiet(m) as f32).floor().max(1.0)
+}
+
 /// QR quadrado de `side` px (zona de silencio incluida), com o modulo no maior tamanho inteiro
 /// que cabe: modulo fracionario borra a borda e alguns leitores falham.
 pub fn qr_view(matrix: QrMatrix, side: f32) -> impl IntoElement {
     let total = modules_with_quiet(&matrix);
-    let module = (side / total as f32).floor().max(1.0);
+    let module = module_px(&matrix, side);
     let runs = dark_runs(&matrix);
     canvas(
         |_, _, _| (),

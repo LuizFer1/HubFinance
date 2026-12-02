@@ -434,9 +434,13 @@ fn network_status(ips: &[Ipv4Addr]) -> Status {
 
 /// URL do QR: o guia da CA com o token, no IP principal. Sem rede, `127.0.0.1` (o QR nao
 /// serve a um celular, mas o endereco continua valido na propria maquina).
-fn qr_url(primary: Option<Ipv4Addr>, http_port: u16, token: &str) -> String {
+///
+/// O guia ignora a query; o leitor de QR do app le `https` para montar o endereco sem supor
+/// 7777 (hub com `HUBFINANCE_PORT` trocada). Vai sempre, mesmo na 7777: o app antigo, que nao
+/// conhece o parametro, so olha o caminho `/p/<token>` e continua lendo o QR.
+fn qr_url(primary: Option<Ipv4Addr>, http_port: u16, https_port: u16, token: &str) -> String {
     let host = primary.map_or_else(|| "127.0.0.1".to_string(), |ip| ip.to_string());
-    format!("http://{host}:{http_port}/p/{token}")
+    format!("http://{host}:{http_port}/p/{token}?https={https_port}")
 }
 
 /// Um push vira linha na atividade e conta como sync (`last_sync_at`), mesmo rejeitado: o
@@ -642,6 +646,7 @@ impl Hub {
             qr_url: qr_url(
                 self.snap.addresses.first().copied(),
                 self.snap.http_port,
+                self.snap.https_port,
                 &token.value,
             ),
             token: token.value,
@@ -985,6 +990,7 @@ impl Hub {
                 pairing.qr_url = qr_url(
                     self.snap.addresses.first().copied(),
                     self.snap.http_port,
+                    self.snap.https_port,
                     &pairing.token,
                 );
             }
@@ -1370,16 +1376,30 @@ mod tests {
     #[test]
     fn url_do_qr_segue_o_ip_principal() {
         assert_eq!(
-            qr_url(Some(Ipv4Addr::new(192, 168, 0, 5)), 7778, "ABCDEF"),
-            "http://192.168.0.5:7778/p/ABCDEF"
+            qr_url(Some(Ipv4Addr::new(192, 168, 0, 5)), 7778, 7777, "ABCDEF"),
+            "http://192.168.0.5:7778/p/ABCDEF?https=7777"
         );
         assert_eq!(
-            qr_url(Some(Ipv4Addr::new(10, 0, 0, 7)), 7778, "ABCDEF"),
-            "http://10.0.0.7:7778/p/ABCDEF"
+            qr_url(Some(Ipv4Addr::new(10, 0, 0, 7)), 7778, 7777, "ABCDEF"),
+            "http://10.0.0.7:7778/p/ABCDEF?https=7777"
         );
         assert_eq!(
-            qr_url(None, 7778, "ABCDEF"),
-            "http://127.0.0.1:7778/p/ABCDEF"
+            qr_url(None, 7778, 7777, "ABCDEF"),
+            "http://127.0.0.1:7778/p/ABCDEF?https=7777"
+        );
+    }
+
+    #[test]
+    fn url_do_qr_leva_a_porta_https() {
+        let ip = Some(Ipv4Addr::new(192, 168, 0, 5));
+        assert_eq!(
+            qr_url(ip, 7778, 7777, "ABCDEF"),
+            "http://192.168.0.5:7778/p/ABCDEF?https=7777"
+        );
+        // Porta nao padrao: e o caso que o parametro existe para resolver.
+        assert_eq!(
+            qr_url(ip, 47778, 47777, "ABCDEF"),
+            "http://192.168.0.5:47778/p/ABCDEF?https=47777"
         );
     }
 }

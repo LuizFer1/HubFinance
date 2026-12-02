@@ -214,6 +214,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn guia_abre_com_a_query_https() {
+        // O QR leva `?https=<porta>` para o leitor do app; a camera do sistema abre a mesma URL
+        // e o guia tem de continuar abrindo (o `Path` do axum ignora a query).
+        let state = state();
+        let token = state.tokens.lock().unwrap().issue(t0()).value;
+        let (status, _, body) = get(&state, &format!("/p/{token}?https=7777")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains(&format!("token={token}")));
+    }
+
+    #[tokio::test]
     async fn guia_com_token_ativo_tem_o_deep_link() {
         let state = state();
         let token = state.tokens.lock().unwrap().issue(t0()).value;

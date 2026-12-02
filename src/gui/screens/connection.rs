@@ -945,6 +945,27 @@ mod tests {
         app
     }
 
+    /// O `?https=<porta>` sobe o QR para a versao 4 nos IPs comuns (192.168.x.y). O `qr_view`
+    /// tem lado fixo, entao o layout da tela nao muda; o que muda e o modulo, e ele tem de
+    /// continuar inteiro (4 px no QR ativo, 3 px no expirado) e o desenho caber no quadro.
+    #[test]
+    fn qr_com_a_porta_https_cabe_no_quadro_com_o_mesmo_modulo() {
+        use crate::gui::qr::{module_px, modules_with_quiet};
+        for url in [
+            "http://192.168.0.5:7778/p/ABCDEF",
+            "http://10.0.0.7:7778/p/ABCDEF?https=7777",
+            "http://192.168.0.12:7778/p/483921?https=7777",
+            "http://255.255.255.255:65535/p/ABCDEF?https=65535",
+        ] {
+            let m = crate::ui_model::qr::matrix(url).unwrap();
+            for (side, module) in [(QR_SIDE, 4.0), (FRAME - 28.0, 3.0)] {
+                assert_eq!(module_px(&m, side), module, "{url} em {side}");
+                let used = module * modules_with_quiet(&m) as f32;
+                assert!(used <= side, "{url}: {used} > {side}");
+            }
+        }
+    }
+
     fn seen_app(dir: &std::path::Path) -> Model {
         let mut app = running_app(dir);
         let mut snap = app.snapshot.clone();
@@ -952,7 +973,7 @@ mod tests {
             token: "483921".into(),
             display: "483 921".into(),
             expires_at: SystemTime::now() + Duration::from_secs(270),
-            qr_url: "http://192.168.0.12:7778/p/483921".into(),
+            qr_url: "http://192.168.0.12:7778/p/483921?https=7777".into(),
         });
         let _ = crate::ui_model::app::update(&mut app, Msg::Snapshot(Box::new(snap)));
         assert!(app.qr_cache.as_ref().is_some_and(|(_, m)| m.is_some()));

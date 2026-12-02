@@ -8,6 +8,11 @@ Todas as mudanças relevantes do HubFinance ficam aqui. O formato segue o
 
 Nenhuma mudança no protocolo `/v1`, no banco de sync nem no `assistant.db`.
 
+O `ui.json` ganha `auto_update` (omitido quando no padrão, então um hub 1.5.0 ainda lê o arquivo).
+A atualização automática vem **ligada por padrão** (`config::AUTO_UPDATE_DEFAULT`): é a primeira
+conexão de saída sem opt-in prévio. Só a instalação NSIS se substitui sozinha; MSI, .deb, AppImage
+e .app apenas mostram um aviso.
+
 ### Adicionado
 
 - **Interface nova em GPUI** conforme o design "App desktop" (tema escuro e claro, casca com
@@ -24,6 +29,8 @@ Nenhuma mudança no protocolo `/v1`, no banco de sync nem no `assistant.db`.
 
 ### Alterado
 
+- Navegação: a 1.5.0 renomeou Dashboard para Resumo e Conexão para Aparelhos; a interface em GPUI
+  volta a chamar de "Dashboard" e "Conexão", como no design.
 - Pareamento fixo na tela Conexão (sem o diálogo de 3 passos).
 - Remover aparelho em 3 passos, tudo ou nada, com "Desfazer" de 10 s que pausa ao passar o mouse.
 - Tab também foca botões.

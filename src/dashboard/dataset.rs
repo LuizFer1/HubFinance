@@ -10,8 +10,8 @@ use std::time::SystemTime;
 use base64::Engine;
 
 use super::contract::{
-    self, AssetKind, Book, Card, ContractError, Kind, MovementKind, RecurrenceRule, ReportState,
-    ReserveKind,
+    self, AssetKind, Book, Card, ContractError, InstallmentPlan, Kind, MovementKind,
+    RecurrenceRule, ReportState, ReserveKind,
 };
 use super::ids::{stable_entity_id_v1, stable_entity_id_v2};
 
@@ -112,6 +112,9 @@ pub struct Recurrence {
     pub variable: bool,
     /// `None` = serie nao projetavel (app antigo ou campo de tipo errado), nunca linha ignorada.
     pub rule: Option<RecurrenceRule>,
+    /// Serie parcelada; `None` = serie comum. Lido mesmo sem `rule`: so da o rotulo, nunca
+    /// entra na projecao.
+    pub installment: Option<InstallmentPlan>,
 }
 
 /// Reajuste de valor de uma serie a partir de `from_period` (`recurrenceAdjustments`).
@@ -180,6 +183,24 @@ pub struct ReserveMovement {
     pub description: Option<String>,
     /// Nulo no JSON vira `false`: sem a tag "Mensal".
     pub recurring: bool,
+    /// So em retirada: o lancamento de despesa criado junto (`expenseId` do app).
+    pub expense_id: Option<String>,
+    /// Conta da linha; ausente ou desconhecido vale `Personal` (ver `Book`).
+    pub book: Book,
+}
+
+/// Pagamento registrado de uma fatura. Nao e receita nem despesa: so o rotulo `Paid` de
+/// `cards::card_invoices`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvoicePayment {
+    pub id: String,
+    pub deleted: bool,
+    pub payment_method_id: String,
+    pub invoice_month: String,
+    pub paid_on: String,
+    pub amount_minor: i64,
+    pub user_id: Option<String>,
+    pub updated_at: Option<String>,
     /// Conta da linha; ausente ou desconhecido vale `Personal` (ver `Book`).
     pub book: Book,
 }
@@ -249,6 +270,7 @@ pub struct Dataset {
     pub books: HashMap<String, BookAccount>,
     pub assets: HashMap<String, Asset>,
     pub debts: HashMap<String, Debt>,
+    pub invoice_payments: HashMap<String, InvoicePayment>,
     /// Tabela -> ids cuja versao mais nova esta fora do contrato. Conjunto, nao contador: uma
     /// versao valida depois tira a linha daqui.
     pub ignored: BTreeMap<String, BTreeSet<String>>,
@@ -275,12 +297,14 @@ pub const BUDGETS: &str = "budgets";
 pub const BOOKS: &str = "books";
 pub const ASSETS: &str = "assets";
 pub const DEBTS: &str = "debts";
+/// Pagamentos de fatura (`invoice-payment.ts` do app).
+pub const INVOICE_PAYMENTS: &str = "invoicePayments";
 
 /// Toda tabela que `apply` interpreta. E a lista que o hub pede a store
 /// (`hub::dashboard::TABLES`): tabela com braco em `apply` e fora daqui nunca sai do banco, e
 /// foi assim que `books`, `assets` e `debts` ficaram de fora do hub real (spec Grafite 1).
 /// Tabela nova: constante, braco em `apply`/`remove` e entrada aqui.
-pub const TABLE_NAMES: [&str; 12] = [
+pub const TABLE_NAMES: [&str; 13] = [
     TRANSACTIONS,
     CATEGORIES,
     USERS,
@@ -293,6 +317,7 @@ pub const TABLE_NAMES: [&str; 12] = [
     BOOKS,
     ASSETS,
     DEBTS,
+    INVOICE_PAYMENTS,
 ];
 
 /// Teto da cadeia de `mergedInto` (o mesmo de `resolve.ts` do app). Nenhuma fusao produz ciclo,
@@ -444,6 +469,7 @@ impl Dataset {
                 }),
                 RECURRENCES => contract::parse_recurrence(&row.data).map(|f| {
                     let owned = |s: Option<&str>| s.map(str::to_string);
+                    let installment = f.installment_plan();
                     let recurrence = Recurrence {
                         id: id.clone(),
                         deleted,
@@ -455,6 +481,7 @@ impl Dataset {
                         user_id: owned(f.user_id()),
                         variable: f.is_variable(),
                         rule: f.rule(),
+                        installment,
                         frequency: f.frequency,
                     };
                     self.recurrences.insert(id.clone(), recurrence);
@@ -513,6 +540,7 @@ impl Dataset {
                             user_id: f.user_id,
                             description: f.description,
                             recurring: f.recurring.unwrap_or(false),
+                            expense_id: f.expense_id,
                             book: f.book,
                         },
                     );
@@ -573,6 +601,23 @@ impl Dataset {
                             principal_minor: f.principal_minor,
                             balance_minor: f.balance_minor,
                             due_on: f.due_on,
+                            book,
+                        },
+                    );
+                }),
+                INVOICE_PAYMENTS => contract::parse_invoice_payment(&row.data).map(|f| {
+                    let book = f.book();
+                    self.invoice_payments.insert(
+                        id.clone(),
+                        InvoicePayment {
+                            id: id.clone(),
+                            deleted,
+                            payment_method_id: f.payment_method_id,
+                            invoice_month: f.invoice_month,
+                            paid_on: f.paid_on,
+                            amount_minor: f.amount_minor,
+                            user_id: f.user_id,
+                            updated_at: f.updated_at,
                             book,
                         },
                     );
@@ -640,6 +685,9 @@ impl Dataset {
             }
             DEBTS => {
                 self.debts.remove(id);
+            }
+            INVOICE_PAYMENTS => {
+                self.invoice_payments.remove(id);
             }
             _ => {}
         }
@@ -749,6 +797,7 @@ impl Dataset {
             books: self.books.clone(),
             assets: only(&self.assets, |r| r.book == book),
             debts: only(&self.debts, |r| r.book == book),
+            invoice_payments: only(&self.invoice_payments, |r| r.book == book),
             ignored: self.ignored.clone(),
             loaded_seq: self.loaded_seq,
             refreshed_at: self.refreshed_at,
@@ -864,6 +913,11 @@ impl Dataset {
     /// `deleted_at IS NULL`; a escolha de uma meta por categoria e de `budgets`.
     pub fn alive_budgets(&self) -> impl Iterator<Item = &Budget> {
         self.budgets.values().filter(|b| !b.deleted)
+    }
+
+    #[allow(dead_code)] // usado na Tarefa H2a
+    pub fn alive_invoice_payments(&self) -> impl Iterator<Item = &InvoicePayment> {
+        self.invoice_payments.values().filter(|p| !p.deleted)
     }
 
     pub fn alive_reserves(&self) -> impl Iterator<Item = &Reserve> {
@@ -1181,6 +1235,55 @@ mod tests {
             "reason": null,
             "recurring": null
         })
+    }
+
+    fn payment(amount: i64) -> Value {
+        json!({ "paymentMethodId": "M1", "invoiceMonth": "2026-10",
+            "paidOn": "2026-11-10", "amountMinor": amount })
+    }
+
+    #[test]
+    fn aplica_e_remove_pagamento_de_fatura() {
+        let mut ds = Dataset::default();
+        ds.apply([raw(INVOICE_PAYMENTS, "P1", None, 1, payment(5000))]);
+        assert_eq!(ds.invoice_payments.len(), 1);
+        assert_eq!(ds.alive_invoice_payments().count(), 1);
+        ds.apply([raw(INVOICE_PAYMENTS, "P1", Some("x"), 2, payment(5000))]);
+        assert_eq!(ds.invoice_payments.len(), 1);
+        assert!(ds.invoice_payments["P1"].deleted);
+        assert_eq!(ds.alive_invoice_payments().count(), 0);
+        ds.apply([raw(INVOICE_PAYMENTS, "P1", None, 3, payment(0))]);
+        assert!(ds.invoice_payments.is_empty());
+        assert!(ds.ignored[INVOICE_PAYMENTS].contains("P1"));
+        ds.apply([raw(INVOICE_PAYMENTS, "P1", None, 4, payment(7))]);
+        assert_eq!(ds.alive_invoice_payments().count(), 1);
+        assert!(!ds.ignored.contains_key(INVOICE_PAYMENTS));
+    }
+
+    #[test]
+    fn campos_novos_chegam_ao_dataset() {
+        let serie = |n: Option<i64>| {
+            let mut v = json!({ "frequency": "monthly", "startOn": "2026-11-27" });
+            if let Some(n) = n {
+                v["installments"] = json!(n);
+            }
+            v
+        };
+        let mut mv = movement("RV");
+        mv["amountMinor"] = json!(-700);
+        mv["expenseId"] = json!("TX1");
+        let mut ds = Dataset::default();
+        ds.apply([
+            raw(RECURRENCES, "RA", None, 1, serie(Some(10))),
+            raw(RECURRENCES, "RB", None, 2, serie(None)),
+            raw(RESERVE_MOVEMENTS, "M1", None, 3, mv),
+        ]);
+        assert_eq!(ds.recurrences["RA"].installment.as_ref().unwrap().count, 10);
+        assert_eq!(ds.recurrences["RB"].installment, None);
+        assert_eq!(
+            ds.reserve_movements["M1"].expense_id.as_deref(),
+            Some("TX1")
+        );
     }
 
     #[test]
@@ -1560,6 +1663,19 @@ mod tests {
     fn biz(mut v: Value) -> Value {
         v["book"] = json!("business");
         v
+    }
+
+    #[test]
+    fn pagamento_fica_na_propria_conta() {
+        let pay = json!({ "paymentMethodId": "M1", "invoiceMonth": "2026-10",
+            "paidOn": "2026-11-10", "amountMinor": 5000 });
+        let mut ds = Dataset::default();
+        ds.apply([
+            raw(INVOICE_PAYMENTS, "P1", None, 1, pay.clone()),
+            raw(INVOICE_PAYMENTS, "P2", None, 2, biz(pay)),
+        ]);
+        assert_eq!(ds.for_book(Book::Personal).invoice_payments.len(), 1);
+        assert_eq!(ds.for_book(Book::Business).invoice_payments.len(), 1);
     }
 
     fn tx_in(kind: &str, amount: i64, category: Option<&str>, method: Option<&str>) -> Value {

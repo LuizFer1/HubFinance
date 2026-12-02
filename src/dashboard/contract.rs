@@ -335,7 +335,7 @@ pub struct RecurrenceRule {
 }
 
 /// `src/domain/model/recurrence.ts`. `frequency` continua obrigatorio como sempre foi (e o
-/// rotulo da tag); os outros 13 sao etapa 1 (`Option<Value>`) e so `rule()` os interpreta.
+/// rotulo da tag); os outros 14 sao etapa 1 (`Option<Value>`) e so `rule()` os interpreta.
 /// Nao lidos: `currency`, `cashbackMinor`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -371,9 +371,56 @@ pub struct RecurrenceFields {
     pub first_amount_minor: Option<serde_json::Value>,
     #[serde(default)]
     pub user_id: Option<serde_json::Value>,
+    /// Numero de parcelas da serie parcelada; ver `installment_plan`.
+    #[serde(default)]
+    pub installments: Option<serde_json::Value>,
+}
+
+/// Mesmos limites de `installments.ts` do app.
+pub const MIN_INSTALLMENTS: i64 = 2;
+pub const MAX_INSTALLMENTS: i64 = 48;
+
+/// Serie parcelada (`installments` do app): `count` de 2 a 48 e o mes (`YYYY-MM`) da 1a parcela.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallmentPlan {
+    pub count: u8,
+    pub start_month: String,
+}
+
+impl InstallmentPlan {
+    /// Posicao `(k, N)` da parcela da competencia `period` (`YYYY-MM` ou `YYYY-MM-DD`); `None`
+    /// fora de 1..=N. Exige mes valido antes: `months_between` devolve 0 para mes invalido, o
+    /// que viraria "parcela 1" em silencio.
+    #[allow(dead_code)] // usado na Tarefa H2b
+    pub fn position(&self, period: &str) -> Option<(u8, u8)> {
+        let month = period.get(..7).filter(|m| is_iso_month(m))?;
+        let k = super::periods::months_between(&self.start_month, month) + 1;
+        if k < 1 || k > i32::from(self.count) {
+            return None;
+        }
+        Some((u8::try_from(k).ok()?, self.count))
+    }
 }
 
 impl RecurrenceFields {
+    /// Parcelas da serie, lidas a parte de `rule()` de proposito: o app mostra a parcela mesmo
+    /// com a serie nao projetavel ou apagada, e fora de `RecurrenceRule` a projecao fica
+    /// impedida de ler o campo. Valor fora de 2..=48, serie nao mensal ou `startOn` invalido
+    /// valem "serie comum", nunca derrubam a linha. `3.0` vale `None` aqui (mesma regra de
+    /// `int_of`); o app grava com `JSON.stringify`, que nunca escreve `3.0`.
+    pub fn installment_plan(&self) -> Option<InstallmentPlan> {
+        let count = int_of(self.installments.as_ref())
+            .filter(|n| (MIN_INSTALLMENTS..=MAX_INSTALLMENTS).contains(n))?;
+        if self.frequency != "monthly" {
+            return None;
+        }
+        let start_on = str_of(self.start_on.as_ref()).filter(|d| is_iso_date(d))?;
+        Some(InstallmentPlan {
+            count: u8::try_from(count).ok()?,
+            start_month: start_on.get(..7)?.to_string(),
+        })
+    }
+
     pub fn book(&self) -> Book {
         Book::from_field(self.book.as_ref())
     }
@@ -587,6 +634,31 @@ impl BudgetFields {
     }
 }
 
+/// Linha de `invoicePayments` (`invoice-payment.ts` do app): pagamento registrado de uma
+/// fatura. Tabela nova no contrato: os campos que o app sempre grava sao obrigatorios e linha
+/// sem eles e "fora do contrato" (ignorada e contada). Nao e receita nem despesa.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvoicePaymentFields {
+    pub payment_method_id: String,
+    pub invoice_month: String,
+    pub paid_on: String,
+    pub amount_minor: i64,
+    #[serde(default)]
+    pub user_id: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    /// `book` do app; ver `Book::from_field`.
+    #[serde(default)]
+    pub book: Option<serde_json::Value>,
+}
+
+impl InvoicePaymentFields {
+    pub fn book(&self) -> Book {
+        Book::from_field(self.book.as_ref())
+    }
+}
+
 /// Linha de `books` (`book.ts` do app): nome, cor e icone da conta comercial, sincronizados
 /// (o `meta` do app e local). So a conta `business` tem linha; a pessoal e implicita.
 ///
@@ -681,6 +753,9 @@ pub struct ReserveMovementFields {
     pub user_id: Option<String>,
     pub description: Option<String>,
     pub recurring: Option<bool>,
+    /// So em retirada: o lancamento de despesa criado junto (`expenseId` do app). Num deposito
+    /// e ignorado.
+    pub expense_id: Option<String>,
     pub book: Book,
 }
 
@@ -698,6 +773,10 @@ struct RawMovementFields {
     description: Option<String>,
     #[serde(default)]
     recurring: Option<bool>,
+    /// `Value` e nao `String`: tipo errado so zera o campo, nunca derruba o movimento (o que
+    /// mudaria o saldo da reserva).
+    #[serde(default)]
+    expense_id: Option<serde_json::Value>,
     #[serde(default)]
     book: Option<serde_json::Value>,
 }
@@ -724,6 +803,12 @@ pub enum ContractError {
     AcquiredOnShape,
     #[error("dueOn fora do formato YYYY-MM-DD")]
     DueOnShape,
+    #[error("invoiceMonth fora do formato YYYY-MM")]
+    InvoiceMonthShape,
+    #[error("paidOn fora do formato YYYY-MM-DD")]
+    PaidOnShape,
+    #[error("amountMinor deve ser positivo")]
+    AmountNotPositive,
 }
 
 pub fn parse_transaction(data: &str) -> Result<TransactionFields, ContractError> {
@@ -760,6 +845,20 @@ pub fn parse_budget(data: &str) -> Result<BudgetFields, ContractError> {
     let fields: BudgetFields = serde_json::from_str(data)?;
     if fields.limit_minor <= 0 {
         return Err(ContractError::LimitNotPositive);
+    }
+    Ok(fields)
+}
+
+pub fn parse_invoice_payment(data: &str) -> Result<InvoicePaymentFields, ContractError> {
+    let fields: InvoicePaymentFields = serde_json::from_str(data)?;
+    if !is_iso_month(&fields.invoice_month) {
+        return Err(ContractError::InvoiceMonthShape);
+    }
+    if !is_iso_date(&fields.paid_on) {
+        return Err(ContractError::PaidOnShape);
+    }
+    if fields.amount_minor <= 0 {
+        return Err(ContractError::AmountNotPositive);
     }
     Ok(fields)
 }
@@ -816,6 +915,13 @@ pub fn parse_reserve_movement(data: &str) -> Result<ReserveMovementFields, Contr
         // Linha com 0 e corrupta (o app nunca grava): contar em "fora do contrato", nao somar.
         std::cmp::Ordering::Equal => return Err(ContractError::AmountZero),
     };
+    let expense_id = if kind == MovementKind::Withdrawal {
+        str_of(raw.expense_id.as_ref())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    } else {
+        None
+    };
     Ok(ReserveMovementFields {
         reserve_id: raw.reserve_id,
         kind,
@@ -824,6 +930,7 @@ pub fn parse_reserve_movement(data: &str) -> Result<ReserveMovementFields, Contr
         user_id: raw.user_id,
         description: raw.description,
         recurring: raw.recurring,
+        expense_id,
         book: Book::from_field(raw.book.as_ref()),
     })
 }
@@ -1936,5 +2043,142 @@ mod tests {
             );
         }
         assert!(parse_debt(&without(debt, "principalMinor")).is_err());
+    }
+
+    fn serie(extra: Value) -> String {
+        let mut v = json!({ "frequency": "monthly", "startOn": "2026-11-27",
+            "scheduleType": "dayOfMonth", "scheduleN": 27, "amountMinor": 100 });
+        for (k, val) in extra.as_object().unwrap() {
+            v[k] = val.clone();
+        }
+        v.to_string()
+    }
+
+    #[test]
+    fn parcelas_validas_de_2_a_48() {
+        for n in [2, 48] {
+            let f = parse_recurrence(&serie(json!({ "installments": n }))).unwrap();
+            let plan = f.installment_plan().unwrap();
+            assert_eq!(i64::from(plan.count), n);
+            assert_eq!(plan.start_month, "2026-11");
+        }
+    }
+
+    #[test]
+    fn parcelas_fora_do_contrato_nao_derrubam_a_serie() {
+        let base = parse_recurrence(&serie(json!({}))).unwrap().rule();
+        for v in [
+            json!(1),
+            json!(49),
+            json!(0),
+            json!(-3),
+            json!("3"),
+            json!(3.0),
+            json!(2.5),
+            json!(null),
+            json!(true),
+        ] {
+            let f = parse_recurrence(&serie(json!({ "installments": v }))).unwrap();
+            assert_eq!(f.installment_plan(), None, "{v}");
+            assert_eq!(f.rule(), base, "{v}");
+        }
+        let f = parse_recurrence(&serie(json!({}))).unwrap();
+        assert_eq!(f.installment_plan(), None);
+    }
+
+    #[test]
+    fn parcela_so_em_serie_mensal() {
+        let f =
+            parse_recurrence(&serie(json!({ "frequency": "weekly", "installments": 4 }))).unwrap();
+        assert_eq!(f.installment_plan(), None);
+    }
+
+    #[test]
+    fn parcela_sem_start_on_valido() {
+        let f = parse_recurrence(&serie(json!({ "installments": 4, "startOn": null }))).unwrap();
+        assert_eq!(f.installment_plan(), None);
+        let f = parse_recurrence(&serie(
+            json!({ "installments": 4, "startOn": "27/11/2026" }),
+        ))
+        .unwrap();
+        assert_eq!(f.installment_plan(), None);
+    }
+
+    #[test]
+    fn posicao_da_parcela_igual_ao_app() {
+        let p = |count, m: &str| InstallmentPlan {
+            count,
+            start_month: m.into(),
+        };
+        let a = p(10, "2026-11");
+        assert_eq!(a.position("2026-11"), Some((1, 10)));
+        assert_eq!(a.position("2027-08"), Some((10, 10)));
+        assert_eq!(a.position("2027-01"), Some((3, 10)));
+        assert_eq!(a.position("2027-02-27"), Some((4, 10)));
+        assert_eq!(a.position("2026-10"), None);
+        assert_eq!(a.position("2027-09"), None);
+        let b = p(4, "2026-01");
+        assert_eq!(b.position("2026-02"), Some((2, 4)));
+        assert_eq!(b.position("2026-04"), Some((4, 4)));
+        assert_eq!(b.position("lixo"), None);
+        assert_eq!(b.position(""), None);
+    }
+
+    #[test]
+    fn expense_id_em_retirada_deposito_e_ausente() {
+        let mv = |amount: i64, extra: Option<Value>| {
+            let mut v = json!({ "reserveId": "R1", "amountMinor": amount,
+                "occurredOn": "2026-11-10" });
+            if let Some(e) = extra {
+                v["expenseId"] = e;
+            }
+            parse_reserve_movement(&v.to_string())
+        };
+        assert_eq!(
+            mv(-700, Some(json!("TX1"))).unwrap().expense_id.as_deref(),
+            Some("TX1")
+        );
+        assert_eq!(mv(-700, None).unwrap().expense_id, None);
+        assert_eq!(mv(700, Some(json!("TX1"))).unwrap().expense_id, None);
+        for bad in [json!(5), json!(null), json!("")] {
+            assert_eq!(mv(-700, Some(bad)).unwrap().expense_id, None);
+        }
+    }
+
+    #[test]
+    fn pagamento_de_fatura_valido_e_fora_do_contrato() {
+        let base = json!({ "paymentMethodId": "M1", "invoiceMonth": "2026-10",
+            "paidOn": "2026-11-10", "amountMinor": 210487, "userId": "U1",
+            "updatedAt": "h", "book": "business", "extra": 1 });
+        let with = |k: &str, v: Value| {
+            let mut b = base.clone();
+            b[k] = v;
+            parse_invoice_payment(&b.to_string())
+        };
+        let ok = parse_invoice_payment(&base.to_string()).unwrap();
+        assert_eq!(ok.book(), Book::Business);
+        let mut b = base.clone();
+        b.as_object_mut().unwrap().remove("invoiceMonth");
+        assert!(parse_invoice_payment(&b.to_string()).is_err());
+        for m in ["2026-13", "2026-1"] {
+            assert!(matches!(
+                with("invoiceMonth", json!(m)),
+                Err(ContractError::InvoiceMonthShape)
+            ));
+        }
+        assert!(matches!(
+            with("paidOn", json!("2026-11")),
+            Err(ContractError::PaidOnShape)
+        ));
+        for a in [0, -5] {
+            assert!(matches!(
+                with("amountMinor", json!(a)),
+                Err(ContractError::AmountNotPositive)
+            ));
+        }
+        assert!(matches!(
+            with("amountMinor", json!(12.5)),
+            Err(ContractError::Json(_))
+        ));
     }
 }

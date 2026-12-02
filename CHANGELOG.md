@@ -13,6 +13,7 @@ Todas as mudanças relevantes do HubFinance ficam aqui. O formato segue o
 ### Alterado
 
 - Remover um aparelho com a área Lançamentos marcada apaga também os pagamentos de fatura que ele registrou.
+- Fatura marcada como paga no celular sai de "O que vem" do Dashboard e do achado de faturas da Análise.
 
 ## [1.6.0] - 2026-12-01
 

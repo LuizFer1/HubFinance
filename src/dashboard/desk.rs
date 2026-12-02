@@ -1607,6 +1607,29 @@ mod tests {
         assert!(!r.sentence.contains("Cat6"));
     }
 
+    #[test]
+    fn o_que_vem_sem_a_fatura_paga() {
+        let mut ds = fixtures_grafite();
+        ds.apply([crate::dashboard::dataset::RawRow {
+            table: "invoicePayments".into(),
+            id: "PGPMP".into(),
+            deleted_at: None,
+            seq: ds.loaded_seq + 1,
+            data: serde_json::json!({ "paymentMethodId": "PMP", "invoiceMonth": "2026-11",
+                "paidOn": "2026-11-18", "amountMinor": 51515 })
+            .to_string(),
+        }]);
+        let u = build_desk(&ds, None, GRAFITE_TODAY, "2026-11", false)
+            .upcoming
+            .expect("mes corrente");
+        assert!(u.items.iter().all(|d| !d.invoice));
+        assert!(
+            u.later
+                .as_ref()
+                .is_none_or(|l| l.title != "Fatura Mercado Pago")
+        );
+    }
+
     /// Hoje é 19/11: a janela de 15 dias vai até 4/dez, e só entram saídas (R$ 50,52 + 9,99 +
     /// 19,99 + 168,62 = R$ 249,12, com centavos). A fatura do Mercado Pago vence
     /// 8/dez, fora da janela, e vira o "Depois:".

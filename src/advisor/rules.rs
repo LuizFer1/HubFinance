@@ -998,6 +998,21 @@ mod tests {
     }
 
     #[test]
+    fn fatura_paga_nao_vira_achado() {
+        let mut ds = fixtures_grafite();
+        ds.apply([crate::dashboard::dataset::RawRow {
+            table: "invoicePayments".into(),
+            id: "PGPMP".into(),
+            deleted_at: None,
+            seq: ds.loaded_seq + 1,
+            data: serde_json::json!({ "paymentMethodId": "PMP", "invoiceMonth": "2026-11",
+                "paidOn": "2026-11-18", "amountMinor": 51515 })
+            .to_string(),
+        }]);
+        assert!(invoices(&ds, "2026-11-28").is_none());
+    }
+
+    #[test]
     fn fatura_a_vencer_vira_um_achado_somado_sem_nome_nem_data() {
         let ds = fixtures_grafite();
         // 2026-11-28: a fatura da fixture vence dentro da janela de INVOICE_DAYS.

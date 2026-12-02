@@ -7,14 +7,20 @@
 use std::collections::BTreeMap;
 
 use super::contract::Kind;
-use super::dataset::{Dataset, PaymentMethod, Transaction};
+use super::dataset::{Dataset, InvoicePayment, PaymentMethod, Transaction};
 use super::periods::{day_of_month_clamped, days_in_month, shift_month};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InvoiceStatus {
     /// Ainda nao fechou em `today` (fecha hoje conta como aberta): o valor e estimativa.
     Open,
+    /// Fechou e ainda nao venceu. No dia do vencimento ainda esta `Closed`: so passa a `Overdue`
+    /// no dia seguinte (`due_on < today`).
     Closed,
+    /// Venceu sem pagamento registrado e com total positivo (fatura so de estorno nunca vence).
+    Overdue,
+    /// Tem pagamento vivo registrado no app; vence qualquer outro status, inclusive o de aberta.
+    Paid,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +36,20 @@ pub struct Invoice {
     pub total_minor: i64,
     /// Mais recentes primeiro (data, depois id, decrescentes).
     pub items: Vec<Transaction>,
+    /// Pagamento vivo escolhido para esta fatura. A tela mostraria "Paga em ..." com ele; hoje
+    /// nenhuma tela do hub lista faturas.
+    pub payment: Option<InvoicePayment>,
+}
+
+/// Pagamento vivo de uma fatura (cartao + mes em que fecha). So vivas: um pagamento apagado
+/// mais novo da mesma chave nao anula o vivo (o `rowForKey` do app). Entre vivas vale a regra
+/// R, a mesma de `budgets::current_budgets`: maior `(updated_at, id)`, com `None` perdendo de
+/// qualquer `Some`; o id desempata porque a ordem do `HashMap` muda a cada execucao. Compara o
+/// `payment_method_id` cru, sem seguir `mergedInto`, como `card_invoices` faz com os lancamentos.
+fn payment_of<'a>(ds: &'a Dataset, card_id: &str, month: &str) -> Option<&'a InvoicePayment> {
+    ds.alive_invoice_payments()
+        .filter(|p| p.payment_method_id == card_id && p.invoice_month == month)
+        .max_by(|a, b| (a.updated_at.as_deref(), &a.id).cmp(&(b.updated_at.as_deref(), &b.id)))
 }
 
 /// `invoiceMonthOf` do app: compra ate o dia do fechamento (inclusive) cai na fatura que fecha
@@ -96,8 +116,15 @@ pub fn card_invoices(ds: &Dataset, method: &PaymentMethod, today: &str) -> Vec<I
                 Kind::Expense => sum.saturating_add(t.amount_minor),
                 Kind::Income => sum.saturating_sub(t.amount_minor),
             });
-            let status = if closes_on.as_str() >= today {
+            // Pagamento vence qualquer status; fatura so de estorno (total <= 0) nunca vence,
+            // como em `invoice.ts`.
+            let payment = payment_of(ds, &method.id, &month).cloned();
+            let status = if payment.is_some() {
+                InvoiceStatus::Paid
+            } else if closes_on.as_str() >= today {
                 InvoiceStatus::Open
+            } else if due_on.as_str() < today && total_minor > 0 {
+                InvoiceStatus::Overdue
             } else {
                 InvoiceStatus::Closed
             };
@@ -109,6 +136,7 @@ pub fn card_invoices(ds: &Dataset, method: &PaymentMethod, today: &str) -> Vec<I
                 status,
                 total_minor,
                 items: items.into_iter().cloned().collect(),
+                payment,
             }
         })
         .collect()
@@ -139,12 +167,16 @@ pub const INVOICE_WARNING_PERCENT: i64 = 30;
 /// vencimento e depois id do cartao. E **saida de caixa**, nao despesa nova: cada compra ja e
 /// despesa no dia dela; nada daqui entra em total, previsao ou ritmo. Como no app, nao ha dedupe
 /// com "Proximas saidas" de recorrencia: uma serie paga no cartao aparece la pela ocorrencia que
-/// ainda vem, e a fatura so soma o que ja foi lancado.
+/// ainda vem, e a fatura so soma o que ja foi lancado. A paga sai (o painel nao pode cobrar o
+/// que o celular ja mostra como pago); a vencida sem pagamento sai pela janela, que comeca hoje.
 pub fn upcoming_invoices(ds: &Dataset, today: &str, days: i64) -> Vec<UpcomingInvoice> {
     let limit = super::periods::shift_day(today, days);
     let mut found = Vec::new();
     for method in ds.payment_methods.values().filter(|m| !m.deleted) {
         for invoice in card_invoices(ds, method, today) {
+            if invoice.status == InvoiceStatus::Paid {
+                continue;
+            }
             if invoice.due_on.as_str() < today || invoice.due_on > limit || invoice.total_minor <= 0
             {
                 continue;
@@ -237,6 +269,21 @@ mod upcoming_tests {
                 income_percent: Some(15),
             }]
         );
+    }
+
+    #[test]
+    fn fatura_paga_sai_das_proximas() {
+        let mut ds = fixtures_grafite();
+        ds.apply([crate::dashboard::dataset::RawRow {
+            table: "invoicePayments".into(),
+            id: "PGPMP".into(),
+            deleted_at: None,
+            seq: ds.loaded_seq + 1,
+            data: serde_json::json!({ "paymentMethodId": "PMP", "invoiceMonth": "2026-11",
+                "paidOn": "2026-11-18", "amountMinor": 51515 })
+            .to_string(),
+        }]);
+        assert!(upcoming_invoices(&ds, GRAFITE_TODAY, 30).is_empty());
     }
 
     #[test]
@@ -841,5 +888,292 @@ mod tests {
                 ("2026-11-28", "2026-12-08")
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::dashboard::aggregate::{in_month, totals};
+    use crate::dashboard::contract::Book;
+    use crate::dashboard::dataset::{INVOICE_PAYMENTS, PAYMENT_METHODS, TRANSACTIONS};
+    use crate::dashboard::dataset_of;
+
+    type Row = (&'static str, &'static str, bool, Value);
+
+    fn card(id: &'static str, closing: u8, due: u8) -> Row {
+        (
+            PAYMENT_METHODS,
+            id,
+            false,
+            json!({ "name": "Nubank", "icon": "credit-card", "kind": "credit", "bank": "Nubank",
+                    "closingDay": closing, "dueDay": due }),
+        )
+    }
+
+    fn purchase(id: &'static str, method: &str, on: &str, amount: i64, kind: &str) -> Row {
+        (
+            TRANSACTIONS,
+            id,
+            false,
+            json!({ "kind": kind, "description": "Compra", "amountMinor": amount,
+                    "occurredOn": on, "paymentMethodId": method }),
+        )
+    }
+
+    fn buy(id: &'static str, method: &str, on: &str) -> Row {
+        purchase(id, method, on, 1_000, "expense")
+    }
+
+    fn payment(id: &'static str, card: &str, month: &str, deleted: bool, extra: Value) -> Row {
+        let mut v = json!({ "paymentMethodId": card, "invoiceMonth": month,
+                            "paidOn": "2026-10-10", "amountMinor": 1000 });
+        for (k, val) in extra.as_object().into_iter().flatten() {
+            v[k] = val.clone();
+        }
+        (INVOICE_PAYMENTS, id, deleted, v)
+    }
+
+    fn nu() -> Row {
+        card("nu", 5, 12)
+    }
+
+    fn invoices_of(ds: &Dataset, today: &str) -> Vec<Invoice> {
+        card_invoices(ds, &ds.payment_methods["nu"], today)
+    }
+
+    fn invoice(ds: &Dataset, today: &str, month: &str) -> Invoice {
+        invoices_of(ds, today)
+            .into_iter()
+            .find(|i| i.month == month)
+            .expect("fatura do mes")
+    }
+
+    const U_A: &str = "1754568000000-0000-01J9F3K2M7QX8YB4TVWZ0DCEHZ";
+    const U_B: &str = "1754568000009-0000-01J9F3K2M7QX8YB4TVWZ0DCEHZ";
+
+    #[test]
+    fn status_aberta_fechada_vencida_e_paga() {
+        let ds = dataset_of(vec![
+            nu(),
+            purchase("a", "nu", "2026-09-02", 1_000, "expense"),
+            purchase("b", "nu", "2026-10-02", 2_000, "expense"),
+            purchase("c", "nu", "2026-11-02", 3_000, "expense"),
+            purchase("d", "nu", "2026-11-20", 4_000, "expense"),
+            payment("p", "nu", "2026-10", false, json!({})),
+        ]);
+        let got: Vec<(String, InvoiceStatus)> = invoices_of(&ds, "2026-11-20")
+            .into_iter()
+            .map(|i| (i.month, i.status))
+            .collect();
+        let m = |s: &str| s.to_string();
+        assert_eq!(
+            got,
+            [
+                (m("2026-12"), InvoiceStatus::Open),
+                (m("2026-11"), InvoiceStatus::Overdue),
+                (m("2026-10"), InvoiceStatus::Paid),
+                (m("2026-09"), InvoiceStatus::Overdue),
+            ]
+        );
+    }
+
+    #[test]
+    fn no_dia_do_vencimento_ainda_nao_venceu() {
+        let ds = dataset_of(vec![nu(), buy("a", "nu", "2026-10-02")]);
+        let s = |today| invoice(&ds, today, "2026-10").status;
+        assert_eq!(s("2026-10-06"), InvoiceStatus::Closed);
+        assert_eq!(s("2026-10-12"), InvoiceStatus::Closed);
+        assert_eq!(s("2026-10-13"), InvoiceStatus::Overdue);
+    }
+
+    #[test]
+    fn fatura_so_de_estorno_nao_vence() {
+        let ds = dataset_of(vec![nu(), purchase("a", "nu", "2026-10-02", 500, "income")]);
+        let inv = invoice(&ds, "2026-10-20", "2026-10");
+        assert_eq!((inv.total_minor, inv.status), (-500, InvoiceStatus::Closed));
+    }
+
+    #[test]
+    fn pagamento_vence_qualquer_status_inclusive_aberta() {
+        let ds = dataset_of(vec![
+            nu(),
+            buy("a", "nu", "2026-10-02"),
+            payment("p", "nu", "2026-10", false, json!({})),
+        ]);
+        let list = invoices_of(&ds, "2026-10-04");
+        assert_eq!(
+            (list[0].month.as_str(), list[0].status),
+            ("2026-10", InvoiceStatus::Paid)
+        );
+    }
+
+    #[test]
+    fn pagamento_apagado_volta_a_fechada_ou_vencida() {
+        let ds = dataset_of(vec![
+            nu(),
+            buy("a", "nu", "2026-10-02"),
+            payment("p", "nu", "2026-10", true, json!({})),
+        ]);
+        assert_eq!(
+            invoice(&ds, "2026-10-08", "2026-10").status,
+            InvoiceStatus::Closed
+        );
+        assert_eq!(
+            invoice(&ds, "2026-10-20", "2026-10").status,
+            InvoiceStatus::Overdue
+        );
+    }
+
+    #[test]
+    fn pagamento_de_outro_cartao_nao_conta() {
+        let ds = dataset_of(vec![
+            nu(),
+            card("outro", 5, 12),
+            buy("a", "nu", "2026-10-02"),
+            payment("p", "outro", "2026-10", false, json!({})),
+        ]);
+        assert_eq!(
+            invoice(&ds, "2026-10-20", "2026-10").status,
+            InvoiceStatus::Overdue
+        );
+    }
+
+    #[test]
+    fn duplicata_viva_vale_mesmo_com_apagada_mais_nova() {
+        let ds = dataset_of(vec![
+            nu(),
+            buy("x", "nu", "2026-10-02"),
+            payment("A", "nu", "2026-10", false, json!({ "updatedAt": U_A })),
+            payment("B", "nu", "2026-10", true, json!({ "updatedAt": U_B })),
+        ]);
+        let inv = invoice(&ds, "2026-10-20", "2026-10");
+        assert_eq!(inv.status, InvoiceStatus::Paid);
+        assert_eq!(inv.payment.as_ref().map(|p| p.id.as_str()), Some("A"));
+    }
+
+    #[test]
+    fn duas_vivas_da_mesma_chave_pela_regra_r() {
+        let amount = |rows: Vec<Row>| {
+            let mut all = vec![nu(), buy("x", "nu", "2026-10-02")];
+            all.extend(rows);
+            let ds = dataset_of(all);
+            invoice(&ds, "2026-10-20", "2026-10")
+                .payment
+                .map(|p| p.amount_minor)
+        };
+        let p = |id, a, u: Option<&str>| {
+            let mut extra = json!({ "amountMinor": a });
+            if let Some(u) = u {
+                extra["updatedAt"] = json!(u);
+            }
+            payment(id, "nu", "2026-10", false, extra)
+        };
+        assert_eq!(
+            amount(vec![p("A", 900, Some(U_A)), p("B", 1_200, Some(U_B))]),
+            Some(1_200)
+        );
+        assert_eq!(
+            amount(vec![p("B", 1_200, Some(U_B)), p("A", 900, Some(U_A))]),
+            Some(1_200)
+        );
+        // Mesmo updatedAt: vence o id maior.
+        assert_eq!(
+            amount(vec![p("A", 900, Some(U_A)), p("B", 1_200, Some(U_A))]),
+            Some(1_200)
+        );
+        // Sem updatedAt perde para qualquer um com.
+        assert_eq!(
+            amount(vec![p("Z", 777, None), p("A", 900, Some(U_A))]),
+            Some(900)
+        );
+    }
+
+    #[test]
+    fn devolve_o_pagamento_vivo() {
+        let base = || {
+            vec![
+                nu(),
+                buy("a", "nu", "2026-10-02"),
+                buy("b", "nu", "2026-11-02"),
+            ]
+        };
+        let mut rows = base();
+        rows.push(payment(
+            "p",
+            "nu",
+            "2026-10",
+            false,
+            json!({ "amountMinor": 900 }),
+        ));
+        let with = dataset_of(rows);
+        let without = dataset_of(base());
+        let a = invoices_of(&with, "2026-11-20");
+        let paid = invoice(&with, "2026-11-20", "2026-10");
+        let p = paid.payment.as_ref().expect("pagamento");
+        assert_eq!((p.paid_on.as_str(), p.amount_minor), ("2026-10-10", 900));
+        assert_eq!(a[0].payment, None);
+        assert_eq!(
+            paid.total_minor,
+            invoice(&without, "2026-11-20", "2026-10").total_minor
+        );
+    }
+
+    #[test]
+    fn pagamento_de_outra_conta_nao_conta_na_visao() {
+        let ds = dataset_of(vec![
+            nu(),
+            buy("a", "nu", "2026-10-02"),
+            payment("p", "nu", "2026-10", false, json!({ "book": "business" })),
+        ]);
+        assert_eq!(ds.invoice_payments["p"].book, Book::Business);
+        let personal = ds.for_book(Book::Personal);
+        assert_ne!(
+            invoice(&personal, "2026-10-20", "2026-10").status,
+            InvoiceStatus::Paid
+        );
+    }
+
+    #[test]
+    fn upcoming_sem_a_paga_e_com_a_nao_paga() {
+        let ds = dataset_of(vec![
+            card("nu", 5, 12),
+            card("outro", 5, 12),
+            buy("a", "nu", "2026-11-02"),
+            buy("b", "outro", "2026-11-02"),
+            payment("p", "nu", "2026-11", false, json!({})),
+        ]);
+        let got: Vec<String> = upcoming_invoices(&ds, "2026-11-08", 30)
+            .into_iter()
+            .map(|i| i.card_id)
+            .collect();
+        assert_eq!(got, ["outro"]);
+    }
+
+    #[test]
+    fn pagar_nao_muda_total_nem_despesa() {
+        let base = || {
+            vec![
+                nu(),
+                buy("a", "nu", "2026-10-02"),
+                buy("b", "nu", "2026-11-02"),
+            ]
+        };
+        let totals_of = |ds: &Dataset| {
+            (
+                totals(in_month(ds, "2026-10")).expense_minor,
+                totals(in_month(ds, "2026-11")).expense_minor,
+                invoices_of(ds, "2026-11-20")
+                    .into_iter()
+                    .map(|i| i.total_minor)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let before = totals_of(&dataset_of(base()));
+        let mut rows = base();
+        rows.push(payment("p", "nu", "2026-10", false, json!({})));
+        assert_eq!(totals_of(&dataset_of(rows)), before);
     }
 }

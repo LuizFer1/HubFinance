@@ -915,7 +915,6 @@ impl Dataset {
         self.budgets.values().filter(|b| !b.deleted)
     }
 
-    #[allow(dead_code)] // usado na Tarefa H2a
     pub fn alive_invoice_payments(&self) -> impl Iterator<Item = &InvoicePayment> {
         self.invoice_payments.values().filter(|p| !p.deleted)
     }

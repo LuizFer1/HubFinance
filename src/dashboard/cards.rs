@@ -152,7 +152,8 @@ pub struct UpcomingInvoice {
     /// Mes em que a fatura fecha.
     pub month: String,
     pub due_on: String,
-    /// Aberta = estimativa ("~"); fechada = valor certo.
+    /// Aberta = estimativa ("~"); fechada = valor certo. Nunca `Paid`: a fatura paga sai da
+    /// lista antes de chegar aqui.
     pub status: InvoiceStatus,
     pub total_minor: i64,
     /// Fatura / renda fixa do mes do vencimento, em %; `None` sem renda fixa.
@@ -1130,9 +1131,33 @@ mod status_tests {
         ]);
         assert_eq!(ds.invoice_payments["p"].book, Book::Business);
         let personal = ds.for_book(Book::Personal);
-        assert_ne!(
+        // Compra de 2/out fecha na fatura de out (vence 12/out): sem pagamento na visao, vencida.
+        assert_eq!(
             invoice(&personal, "2026-10-20", "2026-10").status,
-            InvoiceStatus::Paid
+            InvoiceStatus::Overdue
+        );
+    }
+
+    /// O pagamento casa pelo mes da fatura (`invoiceMonth`), nunca pelo mes do `paidOn`: pagar a
+    /// fatura de outubro em dezembro continua quitando a de outubro.
+    #[test]
+    fn pagamento_casa_pelo_mes_da_fatura_e_nao_pelo_paid_on() {
+        let ds = dataset_of(vec![
+            nu(),
+            buy("a", "nu", "2026-10-02"),
+            payment(
+                "p",
+                "nu",
+                "2026-10",
+                false,
+                json!({ "paidOn": "2026-12-03" }),
+            ),
+        ]);
+        let got = invoice(&ds, "2026-12-10", "2026-10");
+        assert_eq!(got.status, InvoiceStatus::Paid);
+        assert_eq!(
+            got.payment.as_ref().expect("pagamento").paid_on,
+            "2026-12-03"
         );
     }
 

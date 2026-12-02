@@ -1623,6 +1623,8 @@ mod tests {
             .upcoming
             .expect("mes corrente");
         assert!(u.items.iter().all(|d| !d.invoice));
+        // Quem guarda a mudanca e este assert: a fatura do MP vence fora da janela, entao ela
+        // so apareceria em `later`; o assert acima passaria mesmo sem o filtro de paga.
         assert!(
             u.later
                 .as_ref()

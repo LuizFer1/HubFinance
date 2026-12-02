@@ -173,7 +173,7 @@ pub enum AnalysisTab {
     Chat,
 }
 
-/// Data URI da foto que ja foi conferida (decodifica). Sobra da iced: a GUI atual nao desenha
+/// Data URI da foto que ja foi conferida (decodifica). Sobra da interface anterior: a GUI atual nao desenha
 /// fotos (so a inicial), entao nada le o conteudo; guardar o URI so evita conferir de novo o
 /// que nao mudou e deixa a base pronta para quando a GUI voltar a mostrar fotos.
 pub struct Avatar {

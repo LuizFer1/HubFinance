@@ -112,6 +112,42 @@ pub fn build(analysis: &Analysis, ds: &Dataset, today: &str, book: Book) -> Enve
     }
 }
 
+/// Quantos itens de cada grupo vao no envelope, para o "Vai junto" do dialogo "O que o assistente
+/// ve". Conta o que `render` escreve (nao o que o design de exemplo mostra): o dialogo nunca
+/// pode prometer um grupo que o texto nao leva.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Meses com algum valor (mes sem lancamento sai como "sem lancamentos", sem numero).
+    pub months: usize,
+    /// Categorias distintas nos meses fechados.
+    pub categories: usize,
+    pub budgets: usize,
+    /// Reservas e caixinhas, sem a meta (que e um numero a mais na mesma secao).
+    pub reserves: usize,
+    pub findings: usize,
+}
+
+pub fn counts(e: &Envelope) -> Counts {
+    let mut names: Vec<&str> = e
+        .categories
+        .iter()
+        .flat_map(|(_, cats)| cats.iter().map(|(n, _)| n.as_str()))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    Counts {
+        months: e
+            .months
+            .iter()
+            .filter(|(_, i, x)| *i != 0 || *x != 0)
+            .count(),
+        categories: names.len(),
+        budgets: e.budgets.len(),
+        reserves: e.reserves.len(),
+        findings: e.findings.len(),
+    }
+}
+
 pub fn render(e: &Envelope) -> String {
     let mut s = String::new();
     let conta = match e.book {
@@ -187,6 +223,40 @@ pub fn render(e: &Envelope) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn contagens_seguem_o_que_o_envelope_leva() {
+        let e = Envelope {
+            book: Book::Personal,
+            month: "2026-11".into(),
+            findings: vec!["a".into(), "b".into()],
+            months: vec![
+                ("2026-09".into(), 0, 0),
+                ("2026-10".into(), 100, 50),
+                ("2026-11".into(), 0, 7),
+            ],
+            categories: vec![
+                (
+                    "2026-10".into(),
+                    vec![("Mercado".into(), 5), ("Lazer".into(), 1)],
+                ),
+                ("2026-11".into(), vec![("Mercado".into(), 9)]),
+            ],
+            budgets: vec![("Lazer".into(), 10, 1)],
+            reserves: vec![("Emergencia".into(), 3), ("Viagem".into(), 1)],
+            emergency_goal_minor: Some(100),
+        };
+        assert_eq!(
+            counts(&e),
+            Counts {
+                months: 2,
+                categories: 2,
+                budgets: 1,
+                reserves: 2,
+                findings: 2
+            }
+        );
+    }
+
     use crate::advisor::{FindingKind, analyze};
     use crate::dashboard::dataset::{
         BOOKS, BUDGETS, CATEGORIES, PAYMENT_METHODS, RECURRENCES, RESERVE_MOVEMENTS, RESERVES,

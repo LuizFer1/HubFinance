@@ -5,8 +5,7 @@
 //! O contrato de campos ja recusa `occurredOn` mal formado, mas dia impossivel (`2026-02-31`)
 //! passa de proposito (o hub nao julga regra de negocio) e precisa aparecer como veio.
 
-use time::format_description::well_known::Rfc3339;
-use time::{Date, Month, OffsetDateTime, UtcOffset, Weekday};
+use time::{Date, Month, Weekday};
 
 const LONG: [&str; 12] = [
     "janeiro",
@@ -133,17 +132,28 @@ fn weekday(date: Date) -> &'static str {
     WEEKDAY_SHORT[usize::from(date.weekday().number_days_from_sunday())]
 }
 
-/// "Qui, 24 de setembro": cabecalho do grupo do dia.
-pub fn day_heading(date: &str) -> String {
-    match parse_date(date) {
-        Some(d) => format!(
-            "{}, {} de {}",
-            weekday(d),
-            d.day(),
-            LONG[usize::from(u8::from(d.month())) - 1]
-        ),
-        None => date.to_string(),
-    }
+/// Cabecalho do grupo do dia na tabela de Lancamentos: "Hoje · sex, 27 nov", "Ontem · qui, 26
+/// nov" e, nos demais, "Qua, 25 nov". Data invalida volta crua. `today` entra por parametro
+/// (nunca o relogio): e o mesmo "hoje" que o resto do modelo usa.
+pub fn day_label(date: &str, today: &str) -> String {
+    let short = short_date(date);
+    let (Some(d), Some(t)) = (parse_date(date), parse_date(today)) else {
+        return short;
+    };
+    let prefix = if d == t {
+        "Hoje"
+    } else if t.previous_day() == Some(d) {
+        "Ontem"
+    } else {
+        return short;
+    };
+    // Com prefixo o dia da semana vai em minuscula, como no design.
+    let mut chars = short.chars();
+    let lowered: String = chars
+        .next()
+        .map(|c| c.to_lowercase().chain(chars).collect())
+        .unwrap_or_default();
+    format!("{prefix} · {lowered}")
 }
 
 /// "Qui, 24 set": linha compacta (dia sem zero a esquerda).
@@ -168,19 +178,6 @@ pub fn partial_label(date: &str) -> String {
             SHORT[usize::from(u8::from(d.month())) - 1]
         ),
         None => date.to_string(),
-    }
-}
-
-/// "12 mar 2026" no fuso de quem olha (um pareamento as 22 h de Brasilia e do dia em que a
-/// pessoa pareou, nao do dia seguinte em UTC). Data ilegivel volta crua.
-pub fn paired_label(rfc3339: &str, offset: UtcOffset) -> String {
-    match OffsetDateTime::parse(rfc3339, &Rfc3339) {
-        Ok(t) => {
-            let t = t.to_offset(offset);
-            let month = SHORT[usize::from(u8::from(t.month())) - 1];
-            format!("{} {month} {}", t.day(), t.year())
-        }
-        Err(_) => rfc3339.to_string(),
     }
 }
 
@@ -308,6 +305,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rotulo_do_dia_hoje_ontem_e_demais() {
+        assert_eq!(day_label("2026-11-27", "2026-11-27"), "Hoje · sex, 27 nov");
+        assert_eq!(day_label("2026-11-26", "2026-11-27"), "Ontem · qui, 26 nov");
+        assert_eq!(day_label("2026-11-25", "2026-11-27"), "Qua, 25 nov");
+        assert_eq!(day_label("2025-12-31", "2026-01-01"), "Ontem · qua, 31 dez");
+        assert_eq!(day_label("2026-11-28", "2026-11-27"), "Sáb, 28 nov");
+        assert_eq!(day_label("lixo", "2026-11-27"), "lixo");
+    }
+
+    #[test]
     fn mes_da_data() {
         assert_eq!(month_of("2026-09-14"), "2026-09");
     }
@@ -360,8 +367,6 @@ mod tests {
     #[test]
     fn cabecalho_do_dia_e_data_curta() {
         // 2026-09-24 e quinta.
-        assert_eq!(day_heading("2026-09-24"), "Qui, 24 de setembro");
-        assert_eq!(day_heading("2026-02-31"), "2026-02-31");
         assert_eq!(short_date("2026-09-24"), "Qui, 24 set");
         assert_eq!(short_date("2026-01-04"), "Dom, 4 jan");
         assert_eq!(short_date("2026-08-01"), "Sáb, 1 ago");
@@ -386,18 +391,6 @@ mod tests {
         assert_eq!(month_short_year("2027-07"), "jul 2027");
         assert_eq!(month_short_year("2026-11"), "nov 2026");
         assert_eq!(month_short_year("2027-13"), "2027-13");
-    }
-
-    #[test]
-    fn rotulo_de_pareamento() {
-        assert_eq!(
-            paired_label("2026-03-12T18:00:00Z", UtcOffset::UTC),
-            "12 mar 2026"
-        );
-        // No fuso de Brasilia, 01:00 UTC ainda e o dia anterior.
-        let brt = UtcOffset::from_hms(-3, 0, 0).unwrap();
-        assert_eq!(paired_label("2026-03-12T01:00:00Z", brt), "11 mar 2026");
-        assert_eq!(paired_label("ontem", UtcOffset::UTC), "ontem");
     }
 
     #[test]

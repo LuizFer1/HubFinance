@@ -1,0 +1,1011 @@
+//! Conexão (artboards Conexao e Estados): pareamento fixo na tela (QR, código e contagem), o
+//! endereço do hub, o certificado, os usuários conectados e a atividade.
+//!
+//! Tudo que é decisão (qual dos três estados do pareamento, "expira em", "sync há", hora da
+//! atividade) vem de `ui_model::connect`; aqui só se desenha. O código nunca nasce sozinho ao
+//! entrar na tela: gerar é um clique, e sair da tela o cancela (regra do `step` do modelo).
+
+use std::time::SystemTime;
+
+use gpui::{
+    AnyElement, App, Div, Entity, FocusHandle, IntoElement, ParentElement as _, SharedString,
+    Styled as _, div, prelude::*, px,
+};
+
+use super::dashboard::{card_header, columns};
+use crate::gui::components::avatar::Avatar;
+use crate::gui::components::button::{Button, Variant};
+use crate::gui::components::card::Card;
+use crate::gui::components::empty::EmptyState;
+use crate::gui::components::select_pill::{SelectPill, scrim};
+use crate::gui::fonts;
+use crate::gui::icons::{Icon, icon};
+use crate::gui::qr::qr_view;
+use crate::gui::root::{HubState, dispatch_later};
+use crate::gui::theme::Tokens;
+use crate::hub::snapshot::{ActivityKind, PairingView};
+use crate::ui_model::app::{App as Model, CopyTarget, Msg};
+use crate::ui_model::connect::{
+    ACTIVITY_SHOWN, PairingState, PhoneOs, activity_time, certificate_steps, code_groups,
+    expires_label, fingerprint_label, hub_url, is_up, pairing_state, sync_label,
+};
+use crate::ui_model::shell::plural;
+
+/// Quantos "Remover" têm handle de foco (mais aparelhos que isso é raro numa casa; o excedente
+/// responde só ao mouse em vez de a janela alocar handle por quadro).
+const REMOVE_HANDLES: usize = 8;
+/// Lado do SVG do QR no artboard (`width=168`, já com a zona de silêncio: viewBox 33). O quadro
+/// branco soma o padding de 14 de cada lado em volta dele.
+const QR_SIDE: f32 = 168.0;
+
+pub struct ConnectionFocus {
+    pub generate: FocusHandle,
+    pub copy_address: FocusHandle,
+    pub copy_fingerprint: FocusHandle,
+    pub os_trigger: FocusHandle,
+    pub os: Vec<FocusHandle>,
+    pub remove: Vec<FocusHandle>,
+}
+
+impl ConnectionFocus {
+    pub fn new<T: 'static>(cx: &mut gpui::Context<T>) -> ConnectionFocus {
+        ConnectionFocus {
+            generate: cx.focus_handle().tab_stop(true),
+            copy_address: cx.focus_handle().tab_stop(true),
+            copy_fingerprint: cx.focus_handle().tab_stop(true),
+            os_trigger: cx.focus_handle().tab_stop(true),
+            os: (0..2).map(|_| cx.focus_handle().tab_stop(true)).collect(),
+            remove: (0..REMOVE_HANDLES)
+                .map(|_| cx.focus_handle().tab_stop(true))
+                .collect(),
+        }
+    }
+}
+
+// ---- decisões puras ----
+
+/// Os blocos da grade do design.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Area {
+    Pairing,
+    Stack,
+    Users,
+    Activity,
+}
+
+/// `(coluna inicial, coluna final, linha)`, contadas de 1 como no CSS, pelas três faixas de
+/// `columns()`. Com três colunas o pareamento ocupa duas e a pilha (endereço + certificado) a
+/// terceira; em seguida usuários e atividade (duas). Com duas (760 a 1180 px) o pareamento ocupa
+/// as duas, a pilha vira uma linha com endereço e certificado lado a lado (`.stk{display:
+/// contents}` do design) e usuários e atividade dividem a linha de baixo. Abaixo de 760 tudo
+/// empilha em largura cheia.
+pub fn cell(columns: u8, area: Area) -> (i16, i16, i16) {
+    match (columns, area) {
+        (3, Area::Pairing) => (1, 3, 1),
+        (3, Area::Stack) => (3, 4, 1),
+        (3, Area::Users) => (1, 2, 2),
+        (3, Area::Activity) => (2, 4, 2),
+        (2, Area::Pairing) => (1, 3, 1),
+        (2, Area::Stack) => (1, 3, 2),
+        (2, Area::Users) => (1, 2, 3),
+        (2, Area::Activity) => (2, 3, 3),
+        (_, Area::Pairing) => (1, 2, 1),
+        (_, Area::Stack) => (1, 2, 2),
+        (_, Area::Users) => (1, 2, 3),
+        (_, Area::Activity) => (1, 2, 4),
+    }
+}
+
+fn place(el: impl IntoElement, columns: u8, area: Area) -> Div {
+    let (c0, c1, row) = cell(columns, area);
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .child(el)
+        .col_start(c0)
+        .col_end(c1)
+        .row_start(row)
+        .row_end(row + 1)
+}
+
+/// "3 aparelhos" / "1 aparelho".
+pub fn devices_count(n: usize) -> String {
+    plural(n, "aparelho", "aparelhos")
+}
+
+// ---- raiz ----
+
+pub fn render(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &ConnectionFocus,
+) -> AnyElement {
+    let cols = columns(app.window_size.w);
+    let now = SystemTime::now();
+    let close = state.clone();
+    div()
+        .id("conexao-tela")
+        .grid()
+        .grid_cols(u16::from(cols))
+        .gap(px(20.0))
+        .w_full()
+        .child(place(
+            pairing_card(t, app, state, focus, now),
+            cols,
+            Area::Pairing,
+        ))
+        .child(place(
+            div()
+                .flex()
+                .when(cols == 2, |d| d.flex_row().items_stretch())
+                .when(cols != 2, |d| d.flex_col())
+                .gap(px(20.0))
+                .child(address_card(t, app, state, focus))
+                .child(certificate_card(t, app, state, focus)),
+            cols,
+            Area::Stack,
+        ))
+        .child(place(users_card(t, app, state, focus), cols, Area::Users))
+        .child(place(activity_card(t, app, now), cols, Area::Activity))
+        .when(app.cert_menu_open, |d| {
+            // Camada que fecha o menu "Ver como" ao clicar fora (mesmo padrão dos Lançamentos).
+            d.child(scrim("conexao-fecha-menu", move |_, cx: &mut App| {
+                dispatch_later(&close, Msg::CloseCertMenu, cx);
+            }))
+        })
+        .into_any_element()
+}
+
+fn muted(t: &Tokens, size: f32, text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(size))
+        .text_color(t.muted)
+        .child(text.into())
+}
+
+// ---- pareamento ----
+
+fn pairing_card(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &ConnectionFocus,
+    now: SystemTime,
+) -> AnyElement {
+    let up = is_up(&app.snapshot);
+    let side = match (pairing_state(app, now), &app.snapshot.pairing) {
+        (PairingState::Active, Some(p)) => active_side(t, app, state, focus, p, now),
+        (PairingState::Expired, _) => expired_side(t, app, state, focus, up),
+        _ => idle_side(t, state, focus, up),
+    };
+    Card::new(t)
+        .flex()
+        .flex_col()
+        .gap(px(20.0))
+        .h_full()
+        .child(card_header(t, Icon::Phone, "Parear um aparelho", None))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(28.0))
+                .items_stretch()
+                .child(steps_column(t))
+                .child(side),
+        )
+        .into_any_element()
+}
+
+/// Os quatro passos do artboard Conexao.
+const STEPS: [(&str, &str); 4] = [
+    (
+        "Conecte o celular ao mesmo Wi-Fi",
+        "O hub só aceita aparelhos da sua rede local.",
+    ),
+    (
+        "Instale o certificado do hub",
+        "Uma vez por aparelho. Veja o passo a passo ao lado.",
+    ),
+    ("No app, abra Ajustes", "Menu inferior › Ajustes."),
+    (
+        "Toque em “Sincronizar com o hub”",
+        "Aponte a câmera para o QR code ou digite o código.",
+    ),
+];
+
+fn steps_column(t: &'static Tokens) -> Div {
+    // A linha vertical que liga os números: 2 px na cor do divisor, de 14 a 30 px das pontas.
+    let mut list = div().relative().flex().flex_col().gap(px(26.0)).child(
+        div()
+            .absolute()
+            .left(px(13.0))
+            .top(px(14.0))
+            .bottom(px(30.0))
+            .w(px(2.0))
+            .bg(t.divider),
+    );
+    for (i, (title, detail)) in STEPS.iter().enumerate() {
+        list = list.child(
+            div()
+                .flex()
+                .gap(px(14.0))
+                .items_start()
+                .child(
+                    div()
+                        .size(px(28.0))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(t.accent_900)
+                        .text_color(t.accent_200)
+                        // Anel de 4 px na cor do cartão: recorta a linha vertical ao redor do disco.
+                        .shadow(vec![gpui::BoxShadow {
+                            color: t.surface,
+                            offset: gpui::point(px(0.0), px(0.0)),
+                            blur_radius: px(0.0),
+                            spread_radius: px(4.0),
+                            inset: false,
+                        }])
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(13.0))
+                        .font_weight(fonts::weight(700))
+                        .child(format!("{}", i + 1)),
+                )
+                .child(
+                    div()
+                        .pt(px(3.0))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .font_weight(fonts::weight(600))
+                                .child(SharedString::from(*title)),
+                        )
+                        .child(muted(t, 12.0, *detail).mt(px(3.0)).line_height(px(18.0))),
+                ),
+        );
+    }
+    div()
+        .flex_1()
+        .min_w(px(280.0))
+        .flex()
+        .flex_col()
+        .gap(px(22.0))
+        .child(muted(
+            t,
+            13.0,
+            "Leva menos de um minuto e só precisa ser feito uma vez por celular.",
+        ))
+        .child(list)
+        .child(
+            div()
+                .mt_auto()
+                .flex()
+                .gap(px(10.0))
+                .px(px(14.0))
+                .py(px(12.0))
+                .rounded(px(14.0))
+                .bg(t.surface_2)
+                .text_size(px(12.0))
+                .line_height(px(18.0))
+                .text_color(t.muted)
+                .child(icon(Icon::Info, px(16.0), t.text))
+                .child(
+                    "Não conectou? Confira se o certificado está instalado e se o celular não \
+                     está na rede de convidados.",
+                ),
+        )
+}
+
+fn side_column() -> Div {
+    div()
+        .flex_none()
+        .mx_auto()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(14.0))
+}
+
+fn generate_button(
+    t: &'static Tokens,
+    state: &Entity<HubState>,
+    focus: &ConnectionFocus,
+    label: &'static str,
+    variant: Variant,
+    up: bool,
+    ring_gap: gpui::Hsla,
+) -> Button {
+    let state = state.clone();
+    Button::new("conexao-gerar", label, variant, t)
+        .focus(&focus.generate)
+        .disabled(!up)
+        .ring_gap(ring_gap)
+        .on_click(move |_, cx: &mut App| dispatch_later(&state, Msg::IssueToken, cx))
+}
+
+/// Moldura de 168 px dos estados sem código (artboard Estados).
+const FRAME: f32 = 168.0;
+
+/// "Antes de gerar" (artboard Estados): nada de QR falso, só o convite para gerar.
+fn idle_side(
+    t: &'static Tokens,
+    state: &Entity<HubState>,
+    focus: &ConnectionFocus,
+    up: bool,
+) -> Div {
+    let hint = if up {
+        "O código vale por 5 minutos e só funciona na sua rede."
+    } else {
+        "O hub precisa estar ligado para gerar um código."
+    };
+    side_column()
+        .w(px(QR_SIDE))
+        .child(
+            div()
+                .size(px(FRAME))
+                .rounded(px(16.0))
+                .border_2()
+                .border_dashed()
+                .border_color(t.divider)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(Icon::QrCode, px(40.0), t.muted)),
+        )
+        .child(muted(t, 13.0, hint).max_w(px(240.0)).text_center())
+        .child(generate_button(
+            t,
+            state,
+            focus,
+            "Gerar código",
+            Variant::Primary,
+            up,
+            t.surface,
+        ))
+}
+
+/// "Código expirado" (artboard Estados): o QR desbotado sob uma camada escura, o último código
+/// riscado e o botão para gerar outro.
+fn expired_side(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &ConnectionFocus,
+    up: bool,
+) -> Div {
+    let qr = app
+        .qr_cache
+        .as_ref()
+        .and_then(|(_, m)| m.clone())
+        .map(|m| qr_view(m, FRAME - 28.0));
+    let last = app.pairing_last.clone().unwrap_or_default();
+    side_column()
+        .w(px(QR_SIDE))
+        .child(
+            div()
+                .relative()
+                .size(px(FRAME))
+                .p(px(14.0))
+                .rounded(px(14.0))
+                .bg(gpui::white())
+                .overflow_hidden()
+                .child(div().opacity(0.6).when_some(qr, |d, q| d.child(q)))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(crate::gui::theme::rgba(19, 19, 19, 0.72))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(13.0))
+                        .text_color(crate::gui::theme::rgba(242, 242, 242, 1.0))
+                        .font_weight(fonts::weight(600))
+                        .child("Código expirado"),
+                ),
+        )
+        .child(
+            div()
+                .font_family("Consolas")
+                .text_size(px(24.0))
+                .text_color(t.muted)
+                .font_weight(fonts::weight(600))
+                .line_through()
+                .child(SharedString::from(last)),
+        )
+        .child(generate_button(
+            t,
+            state,
+            focus,
+            "Gerar outro código",
+            Variant::Primary,
+            up,
+            t.surface,
+        ))
+}
+
+fn active_side(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &ConnectionFocus,
+    p: &PairingView,
+    now: SystemTime,
+) -> Div {
+    // A matriz vem do cache do modelo (uma vez por token). `None` = URL que não cabe num QR:
+    // o código digitado ainda serve, então o quadro branco simplesmente fica sem QR.
+    let qr = app
+        .qr_cache
+        .as_ref()
+        .filter(|(url, _)| *url == p.qr_url)
+        .and_then(|(_, m)| m.clone())
+        .map(|m| qr_view(m, QR_SIDE));
+    // Painel `surface-2` (padding 20, raio 20, gap 14) em volta da coluna inteira, como no
+    // artboard Conexao: QR, "ou digite o código", "Expira em" e "Gerar outro código".
+    side_column()
+        .p(px(20.0))
+        .rounded(px(20.0))
+        .bg(t.surface_2)
+        .child(
+            div()
+                .p(px(14.0))
+                .rounded(px(14.0))
+                .bg(gpui::white())
+                .when_some(qr, |d, q| d.child(q)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .mt(px(4.0))
+                .child(muted(t, 12.0, "ou digite o código"))
+                .child(
+                    div()
+                        .font_family("Consolas")
+                        .text_size(px(28.0))
+                        .font_weight(fonts::weight(600))
+                        .child(SharedString::from(code_groups(&p.display))),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_size(px(12.0))
+                .text_color(t.muted)
+                .child(icon(Icon::Timer, px(14.0), t.muted))
+                .child(format!("Expira em {}", expires_label(p.expires_at, now))),
+        )
+        .child(generate_button(
+            t,
+            state,
+            focus,
+            "Gerar outro código",
+            Variant::Outline,
+            true,
+            t.surface_2,
+        ))
+}
+
+// ---- endereço e certificado ----
+
+fn field(t: &'static Tokens, value: Option<String>) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .h(px(40.0))
+        .flex()
+        .items_center()
+        .px(px(14.0))
+        .rounded(px(12.0))
+        .bg(t.surface_2)
+        .text_size(px(13.0))
+        .font_family("Consolas")
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .child(match value {
+            Some(v) => div().truncate().child(SharedString::from(v)),
+            None => muted(t, 13.0, "indisponível"),
+        })
+}
+
+fn copy_button(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    handle: &FocusHandle,
+    id: &'static str,
+    target: CopyTarget,
+    available: bool,
+) -> Button {
+    let state = state.clone();
+    let copied = app.is_copied(target);
+    Button::new(
+        id,
+        if copied { "Copiado" } else { "Copiar" },
+        Variant::Outline,
+        t,
+    )
+    .icon(if copied { Icon::Check } else { Icon::CopyW2 })
+    .focus(handle)
+    .disabled(!available)
+    .ring_gap(t.surface)
+    .on_click(move |_, cx: &mut App| dispatch_later(&state, Msg::Copy(target), cx))
+}
+
+fn address_card(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &ConnectionFocus,
+) -> AnyElement {
+    let url = hub_url(&app.snapshot);
+    let others: Vec<String> = app
+        .snapshot
+        .addresses
+        .iter()
+        .skip(1)
+        .map(ToString::to_string)
+        .collect();
+    let has_url = url.is_some();
+    Card::new(t)
+        .flex_1()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(card_header(t, Icon::Globe, "Endereço do hub", None))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(field(t, url))
+                .child(copy_button(
+                    t,
+                    app,
+                    state,
+                    &focus.copy_address,
+                    "conexao-copiar-endereco",
+                    CopyTarget::Address,
+                    has_url,
+                )),
+        )
+        .child(muted(
+            t,
+            12.0,
+            if has_url {
+                "Use se o app não encontrar o hub sozinho."
+            } else {
+                "Sem rede local: conecte este computador ao Wi-Fi da casa."
+            },
+        ))
+        .when(!others.is_empty(), |d| {
+            d.child(muted(
+                t,
+                12.0,
+                format!("Outros endereços: {}", others.join(", ")),
+            ))
+        })
+        .into_any_element()
+}
+
+fn certificate_card(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &ConnectionFocus,
+) -> AnyElement {
+    let label = fingerprint_label(app.snapshot.ca_fingerprint.as_deref());
+    let has = label.is_some();
+    let os = app.cert_os;
+    let steps = certificate_steps(os);
+    let picker = {
+        let toggle = state.clone();
+        let pick = state.clone();
+        SelectPill::new(
+            "conexao-os",
+            "Ver como",
+            vec!["Android".into(), "iPhone".into()],
+            usize::from(os == PhoneOs::Iphone),
+            app.cert_menu_open,
+            t,
+        )
+        .ring_gap(t.surface_2)
+        .focus_handles(&focus.os_trigger, focus.os.clone())
+        .on_toggle(move |_, cx: &mut App| dispatch_later(&toggle, Msg::ToggleCertMenu, cx))
+        .on_pick(move |i, _, cx: &mut App| {
+            let os = if i == 1 {
+                PhoneOs::Iphone
+            } else {
+                PhoneOs::Android
+            };
+            dispatch_later(&pick, Msg::ConnectOs(os), cx);
+        })
+    };
+    let mut list = div().flex().flex_col().gap(px(4.0));
+    for (i, step) in steps.iter().enumerate() {
+        list = list.child(
+            div()
+                .flex()
+                .gap(px(8.0))
+                .text_size(px(12.0))
+                .line_height(px(20.0))
+                .text_color(t.muted)
+                .child(format!("{}.", i + 1))
+                .child(div().flex_1().min_w_0().child(SharedString::from(*step))),
+        );
+    }
+    Card::new(t)
+        .flex_1()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(card_header(
+            t,
+            Icon::ShieldCheck,
+            "Certificado do hub",
+            None,
+        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(field(t, label))
+                .child(copy_button(
+                    t,
+                    app,
+                    state,
+                    &focus.copy_fingerprint,
+                    "conexao-copiar-impressao",
+                    CopyTarget::Fingerprint,
+                    has,
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .p(px(14.0))
+                .rounded(px(16.0))
+                .bg(t.surface_2)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(fonts::weight(600))
+                                .child("Como instalar"),
+                        )
+                        .child(picker),
+                )
+                .child(list),
+        )
+        .into_any_element()
+}
+
+// ---- usuários e atividade ----
+
+fn users_card(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &ConnectionFocus,
+) -> AnyElement {
+    let now = time::OffsetDateTime::now_utc();
+    let people: Vec<_> = app.visible_people().collect();
+    let right = muted(t, 13.0, devices_count(people.len())).into_any_element();
+    let mut card = Card::new(t).h_full().flex().flex_col().child(card_header(
+        t,
+        Icon::People,
+        "Usuários conectados",
+        Some(right),
+    ));
+    if people.is_empty() {
+        card = card.child(div().pt(px(12.0)).child(EmptyState::new(
+            Icon::Phone,
+            "Nenhum aparelho conectado",
+            "Gere um código ao lado e siga os passos no celular.",
+            t,
+        )));
+    }
+    for (i, p) in people.iter().enumerate() {
+        let (sync, warn) = sync_label(p.last_seen_at.as_deref(), now);
+        let remove = {
+            let state = state.clone();
+            let id = p.device_id.clone();
+            let b = Button::new(
+                SharedString::from(format!("conexao-remover-{i}")),
+                "Remover",
+                Variant::Outline,
+                t,
+            )
+            .ring_gap(t.surface)
+            .on_click(move |_, cx: &mut App| {
+                dispatch_later(&state, Msg::AskRemove(id.clone()), cx);
+            });
+            match focus.remove.get(i) {
+                Some(h) => b.focus(h),
+                None => b,
+            }
+        };
+        card = card.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(14.0))
+                .py(px(14.0))
+                .mt(px(if i == 0 { 12.0 } else { 0.0 }))
+                .border_t_1()
+                .border_color(t.divider)
+                .child(
+                    Avatar::new(
+                        p.display_name.clone(),
+                        p.color.clone().unwrap_or_default(),
+                        t,
+                    )
+                    .size(44.0),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .font_weight(fonts::weight(600))
+                                .truncate()
+                                .child(SharedString::from(p.display_name.clone())),
+                        )
+                        .child(muted(t, 12.0, p.device_name.clone()).mt(px(2.0)).truncate())
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(if warn { t.warning } else { t.muted })
+                                .child(SharedString::from(sync)),
+                        ),
+                )
+                .child(remove),
+        );
+    }
+    card.child(
+        muted(
+            t,
+            12.0,
+            "Para adicionar um celular, use o pareamento acima.",
+        )
+        .mt_auto()
+        .pt(px(12.0)),
+    )
+    .into_any_element()
+}
+
+fn activity_card(t: &'static Tokens, app: &Model, now: SystemTime) -> AnyElement {
+    let right = muted(t, 13.0, format!("Últimas {ACTIVITY_SHOWN} entradas")).into_any_element();
+    let mut list = div()
+        .id("conexao-atividade")
+        .flex()
+        .flex_col()
+        .max_h(px(300.0))
+        .overflow_y_scroll();
+    for (i, e) in app
+        .snapshot
+        .activity
+        .iter()
+        .take(ACTIVITY_SHOWN)
+        .enumerate()
+    {
+        let (color, dot) = match e.kind {
+            ActivityKind::Warning => (t.warning, true),
+            ActivityKind::Error => (t.danger, true),
+            ActivityKind::Info | ActivityKind::Sync => (t.text, false),
+        };
+        list = list.child(
+            div()
+                .flex()
+                .gap(px(14.0))
+                .py(px(10.0))
+                .border_t_1()
+                .border_color(t.divider)
+                .text_size(px(13.0))
+                .child(
+                    div()
+                        .w(px(92.0))
+                        .flex_none()
+                        .font_family("Consolas")
+                        .text_size(px(12.0))
+                        .text_color(t.muted)
+                        .child(SharedString::from(activity_time(e.at, now, app.offset))),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("atv-{i}")))
+                        .flex()
+                        .items_baseline()
+                        .gap(px(8.0))
+                        .min_w_0()
+                        .text_color(color)
+                        .when(dot, |d| {
+                            d.child(div().size(px(7.0)).flex_none().rounded_full().bg(color))
+                        })
+                        .child(SharedString::from(e.text.clone())),
+                ),
+        );
+    }
+    if app.snapshot.activity.is_empty() {
+        list = list.child(muted(t, 13.0, "Nada aconteceu ainda."));
+    }
+    Card::new(t)
+        .h_full()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(card_header(t, Icon::Pulse, "Atividade", Some(right)))
+        .child(list)
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grade_de_tres_colunas_e_uma_coluna() {
+        assert_eq!(cell(3, Area::Pairing), (1, 3, 1));
+        assert_eq!(cell(3, Area::Stack), (3, 4, 1));
+        assert_eq!(cell(3, Area::Activity), (2, 4, 2));
+        // Duas colunas: pareamento nas duas, pilha em linha, usuários e atividade lado a lado.
+        assert_eq!(cell(2, Area::Pairing), (1, 3, 1));
+        assert_eq!(cell(2, Area::Stack), (1, 3, 2));
+        assert_eq!(cell(2, Area::Users), (1, 2, 3));
+        assert_eq!(cell(2, Area::Activity), (2, 3, 3));
+        // Uma coluna: cada bloco na sua linha.
+        let rows: Vec<i16> = [Area::Pairing, Area::Stack, Area::Users, Area::Activity]
+            .iter()
+            .map(|a| cell(1, *a).2)
+            .collect();
+        assert_eq!(rows, vec![1, 2, 3, 4]);
+        assert_eq!(cell(1, Area::Users), (1, 2, 3));
+    }
+
+    #[test]
+    fn contagem_de_aparelhos() {
+        assert_eq!(devices_count(0), "0 aparelhos");
+        assert_eq!(devices_count(1), "1 aparelho");
+        assert_eq!(devices_count(3), "3 aparelhos");
+    }
+
+    // ---- montagem ----
+
+    use std::time::Duration;
+
+    use gpui::{Render, TestAppContext, Window};
+
+    use crate::hub::snapshot::{ActivityEntry, Snapshot, Status};
+    use crate::ui_model::app::Screen;
+    use crate::ui_model::app::tests::{app_with, app_with_two_people};
+    use crate::ui_model::window::Size;
+
+    struct Probe {
+        state: Entity<HubState>,
+        focus: ConnectionFocus,
+        dark: bool,
+    }
+
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let app = &self.state.read(cx).app;
+            div()
+                .w(px(1200.0))
+                .h(px(1400.0))
+                .flex()
+                .flex_col()
+                .child(render(Tokens::of(self.dark), app, &self.state, &self.focus))
+        }
+    }
+
+    fn mount(mut app: Model, dark: bool, width: f32) {
+        app.window_size = Size::new(width, 900.0);
+        let mut cx = TestAppContext::single();
+        let state = cx.new(|_| HubState::new(app));
+        let (_view, window) = cx.add_window_view(|_, cx| Probe {
+            state,
+            focus: ConnectionFocus::new(cx),
+            dark,
+        });
+        window.update(|w, cx| w.draw(cx).clear(cx));
+    }
+
+    fn running_app(dir: &std::path::Path) -> Model {
+        let snap = Snapshot {
+            status: Status::Running,
+            addresses: vec![std::net::Ipv4Addr::new(192, 168, 0, 12)],
+            https_port: 7777,
+            http_port: 7778,
+            ca_fingerprint: Some("4F:9A:11:22:33:44:E2:07".into()),
+            activity: vec![ActivityEntry {
+                at: SystemTime::now(),
+                kind: ActivityKind::Warning,
+                text: "Conexão recusada".into(),
+            }],
+            ..Snapshot::default()
+        };
+        let (mut app, _rx, _tx) = app_with(snap, dir.to_path_buf());
+        app.screen = Screen::Connection;
+        app
+    }
+
+    /// O `?https=<porta>` sobe o QR para a versao 4 nos IPs comuns (192.168.x.y). O `qr_view`
+    /// tem lado fixo, entao o layout da tela nao muda; o que muda e o modulo, e ele tem de
+    /// continuar inteiro (4 px no QR ativo, 3 px no expirado) e o desenho caber no quadro.
+    #[test]
+    fn qr_com_a_porta_https_cabe_no_quadro_com_o_mesmo_modulo() {
+        use crate::gui::qr::{module_px, modules_with_quiet};
+        for url in [
+            "http://192.168.0.5:7778/p/ABCDEF",
+            "http://10.0.0.7:7778/p/ABCDEF?https=7777",
+            "http://192.168.0.12:7778/p/483921?https=7777",
+            "http://255.255.255.255:65535/p/ABCDEF?https=65535",
+        ] {
+            let m = crate::ui_model::qr::matrix(url).unwrap();
+            for (side, module) in [(QR_SIDE, 4.0), (FRAME - 28.0, 3.0)] {
+                assert_eq!(module_px(&m, side), module, "{url} em {side}");
+                let used = module * modules_with_quiet(&m) as f32;
+                assert!(used <= side, "{url}: {used} > {side}");
+            }
+        }
+    }
+
+    fn seen_app(dir: &std::path::Path) -> Model {
+        let mut app = running_app(dir);
+        let mut snap = app.snapshot.clone();
+        snap.pairing = Some(PairingView {
+            token: "483921".into(),
+            display: "483 921".into(),
+            expires_at: SystemTime::now() + Duration::from_secs(270),
+            qr_url: "http://192.168.0.12:7778/p/483921?https=7777".into(),
+        });
+        let _ = crate::ui_model::app::update(&mut app, Msg::Snapshot(Box::new(snap)));
+        assert!(app.qr_cache.as_ref().is_some_and(|(_, m)| m.is_some()));
+        app
+    }
+
+    #[test]
+    fn monta_os_tres_estados_do_pareamento_e_os_vazios() {
+        for dark in [true, false] {
+            for width in [1440.0, 900.0, 700.0] {
+                let dir = tempfile::tempdir().unwrap();
+                // Antes de gerar.
+                mount(running_app(dir.path()), dark, width);
+                // Ativo.
+                // O snapshot passa pelo `update` (como em producao) para o `step` marcar a
+                // visita e guardar o QR: sem isso o `qr_view` nunca e desenhado.
+                let mut app = seen_app(dir.path());
+                let _ = crate::ui_model::app::update(&mut app, Msg::ToggleCertMenu);
+                mount(app, dark, width);
+                // Expirado: o codigo sumiu do snapshot depois de visto (QR ainda em cache).
+                let mut app = seen_app(dir.path());
+                let mut snap = app.snapshot.clone();
+                snap.pairing = None;
+                let _ = crate::ui_model::app::update(&mut app, Msg::Snapshot(Box::new(snap)));
+                assert!(app.pairing_seen && app.pairing_last.is_some());
+                mount(app, dark, width);
+            }
+        }
+        // Com aparelhos.
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx, _tx) = app_with_two_people(dir.path());
+        app.screen = Screen::Connection;
+        mount(app, true, 1440.0);
+    }
+}

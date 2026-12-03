@@ -45,9 +45,10 @@ impl Area {
 }
 
 /// Tabelas do app que alguma area pode apagar; o `GROUP BY` de deteccao olha so estas.
-const AREA_TABLES: [&str; 6] = [
+const AREA_TABLES: [&str; 7] = [
     "budgets",
     "transactions",
+    "invoicePayments",
     "reserves",
     "reserveMovements",
     "recurrences",
@@ -69,10 +70,6 @@ impl AreaSet {
 
     pub fn insert(&mut self, area: Area) {
         self.0 |= area.bit();
-    }
-
-    pub fn toggle(&mut self, area: Area) {
-        self.0 ^= area.bit();
     }
 
     pub fn is_empty(self) -> bool {
@@ -102,6 +99,10 @@ pub struct DeviceData {
     pub transactions: usize,
     /// Das `transactions`, quantas sao transferencias internas (`reportState = "transfer"`).
     pub internal_transfers: usize,
+    /// Pagamentos de fatura do aparelho: caem com a area Lancamentos, porque pagamento sem os
+    /// lancamentos daquela fatura nao tem sentido. Apagar um pagamento "despaga" a fatura em
+    /// todos os aparelhos.
+    pub invoice_payments: usize,
     /// Reservas que caem (todas com os seus movimentos).
     pub reserves: usize,
     pub reserve_movements: usize,
@@ -122,7 +123,7 @@ impl DeviceData {
     pub fn items(&self, area: Area) -> usize {
         match area {
             Area::Budgets => self.budgets,
-            Area::Transactions => self.transactions,
+            Area::Transactions => self.transactions + self.invoice_payments,
             Area::Reserves => self.reserves + self.reserve_movements,
             Area::Recurrences => self.recurrences + self.adjustments,
         }
@@ -146,6 +147,7 @@ impl DeviceData {
             budgets: keep(Area::Budgets, self.budgets),
             transactions: keep(Area::Transactions, self.transactions),
             internal_transfers: keep(Area::Transactions, self.internal_transfers),
+            invoice_payments: keep(Area::Transactions, self.invoice_payments),
             reserves: keep(Area::Reserves, self.reserves),
             reserve_movements: keep(Area::Reserves, self.reserve_movements),
             reserves_kept: keep(Area::Reserves, self.reserves_kept),
@@ -267,6 +269,16 @@ fn plan(conn: &Connection, device_id: &str) -> rusqlite::Result<Plan> {
         targets.push(Target {
             area: Area::Transactions,
             table: "transactions",
+            id,
+        });
+    }
+
+    // Pagamentos de fatura: caem com Lancamentos; ninguem os referencia.
+    for id in owned_ids(conn, device_id, "invoicePayments")? {
+        summary.invoice_payments += 1;
+        targets.push(Target {
+            area: Area::Transactions,
+            table: "invoicePayments",
             id,
         });
     }
@@ -684,6 +696,39 @@ mod tests {
     }
 
     // --- contagem ---
+
+    #[test]
+    fn lancamentos_apagam_pagamentos_de_fatura_do_aparelho() {
+        let store = store_with_devices();
+        own(&store, "invoicePayments", &id("PG", 1), json!({}));
+        put(&store, B, "invoicePayments", &id("PG", 2), B, json!({}));
+        let d = store.device_data(A).unwrap();
+        assert_eq!(d.invoice_payments, 1);
+        assert_eq!(d.items(Area::Transactions), 1);
+        store
+            .erase_device_rows(A, only(Area::Budgets))
+            .unwrap()
+            .unwrap();
+        assert!(alive(&store, "invoicePayments", &id("PG", 1)));
+        store
+            .erase_device_rows(A, only(Area::Transactions))
+            .unwrap()
+            .unwrap();
+        assert!(!alive(&store, "invoicePayments", &id("PG", 1)));
+        assert!(alive(&store, "invoicePayments", &id("PG", 2)));
+    }
+
+    #[test]
+    fn contagem_por_aparelho_conta_pagamentos_de_fatura() {
+        let store = store_with_devices();
+        own(&store, "invoicePayments", &id("PG", 1), json!({}));
+        let counts = store.device_data_counts().unwrap();
+        assert!(
+            counts[A]
+                .iter()
+                .any(|c| c.table == "invoicePayments" && c.count == 1)
+        );
+    }
 
     #[test]
     fn contagem_agrupa_por_aparelho_e_tabela_e_aplica_o_predicado() {

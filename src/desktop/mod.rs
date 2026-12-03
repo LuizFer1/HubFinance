@@ -1,6 +1,6 @@
 //! Integracao com o sistema: bandeja, instancia unica e "iniciar com o Windows". Unico modulo
-//! que conhece `tray-icon`, `image` e `windows-sys`; `ui/` continua o unico com iced e recebe
-//! daqui so mensagens simples por canal. O que decide algo e funcao pura e testada; o que
+//! que conhece `tray-icon`, `image` e `windows-sys`; `gui/` recebe daqui so mensagens simples
+//! por canal. O que decide algo e funcao pura e testada; o que
 //! toca o sistema fica atras de `cfg(windows)` e do trait `Desktop`, para teste nenhum criar
 //! bandeja, mutex nem chave de registro.
 
@@ -8,6 +8,7 @@ pub mod appearance;
 pub mod args;
 pub mod autostart;
 pub mod instance;
+pub mod process;
 pub mod secret;
 pub mod tray;
 
@@ -20,16 +21,24 @@ use std::rc::Rc;
 pub enum DesktopEvent {
     /// Clique no icone, "Abrir o HubFinance" no menu, ou o programa aberto de novo.
     OpenWindow,
-    /// "Conectar um celular" no menu: abre a janela, se fechada, e o fluxo de Aparelhos.
+    /// Ja nao saem do menu (o design os tirou, presuncao 11 da spec); ficam porque o modelo os
+    /// trata e os testes o cobrem.
+    #[cfg_attr(not(test), allow(dead_code))]
     ConnectPhone,
-    /// "Copiar endereco" no menu: a UI resolve o endereco e copia por `Desktop::copy_text`.
+    #[cfg_attr(not(test), allow(dead_code))]
     CopyAddress,
-    /// "Desligar o hub" no menu da bandeja.
+    /// "Desligar hub": para o servidor e deixa o processo na bandeja.
+    StopServer,
+    /// "Ligar hub": sobe o servidor parado.
+    StartServer,
+    /// "Iniciar com o Windows": inverte o que o sistema diz agora.
+    ToggleAutostart,
+    /// "Sair" no menu da bandeja: desliga o hub e encerra o processo.
     Quit,
 }
 
-/// `futures::channel`, e nao tokio: o lado que le e uma `Task` do iced, cujo executor nao e
-/// tokio; o lado que escreve e um callback Win32 na thread principal, que nunca pode bloquear.
+/// `futures::channel`, e nao tokio: o lado que le e uma tarefa do executor do GPUI, que nao
+/// e tokio; o lado que escreve e um callback Win32 na thread principal, que nunca pode bloquear.
 pub type EventSender = futures::channel::mpsc::UnboundedSender<DesktopEvent>;
 pub type EventReceiver = futures::channel::mpsc::UnboundedReceiver<DesktopEvent>;
 
@@ -38,7 +47,7 @@ pub fn channel() -> (EventSender, EventReceiver) {
 }
 
 /// Porta da UI para o sistema. `Rc`, nao `Arc`: o `TrayIcon` nao e `Send` e vive na thread
-/// principal, a mesma do `update` do iced.
+/// principal, a mesma do `update` da janela.
 pub trait Desktop {
     /// Com bandeja, fechar a janela nao desliga o hub (ha como voltar). Sem bandeja, fechar
     /// desliga, como na 1.0.0.
@@ -46,8 +55,12 @@ pub trait Desktop {
     /// `false` = o sistema recusou e a UI tenta de novo depois (ela so guarda o que foi aceito).
     fn set_tooltip(&self, text: &str) -> bool;
     /// Troca o desenho do icone. A UI so chama quando o estado muda, ou quando a ultima troca
-    /// falhou. `false` = recusado.
-    fn set_icon(&self, icon: tray::TrayIcon) -> bool;
+    /// falhou. `taskbar_dark` e o tema da barra que a UI leu (e guardou); o desenho sai nesse
+    /// tema, para o que a UI compara ser o que a bandeja usa. `false` = recusado.
+    fn set_icon(&self, icon: tray::TrayIcon, taskbar_dark: Option<bool>) -> bool;
+    /// Troca o menu da bandeja pelos itens dados. A UI so chama quando os itens mudam, ou
+    /// quando a ultima troca falhou. `false` = recusado.
+    fn set_menu(&self, entries: &[tray::MenuEntry]) -> bool;
     /// Copia para a area de transferencia sem depender da janela (ver `tray::copy_text`).
     fn copy_text(&self, text: &str) -> Result<(), String>;
     /// `None` = sistema sem a opcao (a linha nao aparece no card).
@@ -57,6 +70,11 @@ pub trait Desktop {
     /// Leitura, sem efeito: vale com ou sem bandeja, por isso o padrao serve aos dois.
     fn system_dark(&self) -> Option<bool> {
         appearance::system_dark()
+    }
+    /// Tema da barra de tarefas (`true` = escura). O icone da bandeja depende dele, e ele muda
+    /// com o hub ligado: a UI confere a cada tique e reaplica o icone quando muda.
+    fn taskbar_dark(&self) -> Option<bool> {
+        appearance::taskbar_dark()
     }
 }
 
@@ -71,10 +89,13 @@ impl Desktop for Headless {
     fn set_tooltip(&self, _text: &str) -> bool {
         true
     }
-    fn set_icon(&self, _icon: tray::TrayIcon) -> bool {
+    fn set_icon(&self, _icon: tray::TrayIcon, _taskbar_dark: Option<bool>) -> bool {
         true
     }
-    /// Sem bandeja nao ha menu que peca a copia; a janela copia pelo iced.
+    fn set_menu(&self, _entries: &[tray::MenuEntry]) -> bool {
+        true
+    }
+    /// Sem bandeja nao ha menu que peca a copia; a janela copia pelo toolkit.
     fn copy_text(&self, _text: &str) -> Result<(), String> {
         Err("sem suporte neste sistema".into())
     }
@@ -91,7 +112,7 @@ impl Desktop for Headless {
 /// motivo vai para o log.
 #[cfg(windows)]
 pub fn install(events: EventSender) -> Rc<dyn Desktop> {
-    match tray::install(events) {
+    match tray::install(events, appearance::taskbar_dark()) {
         Ok(tray) => Rc::new(Windows { tray }),
         Err(e) => {
             tracing::warn!("sem bandeja: {e}");
@@ -120,8 +141,11 @@ impl Desktop for Windows {
     fn set_tooltip(&self, text: &str) -> bool {
         self.tray.set_tooltip(text)
     }
-    fn set_icon(&self, icon: tray::TrayIcon) -> bool {
-        self.tray.set_icon(icon)
+    fn set_icon(&self, icon: tray::TrayIcon, taskbar_dark: Option<bool>) -> bool {
+        self.tray.set_icon(icon, taskbar_dark)
+    }
+    fn set_menu(&self, entries: &[tray::MenuEntry]) -> bool {
+        self.tray.set_menu(entries)
     }
     fn copy_text(&self, text: &str) -> Result<(), String> {
         tray::copy_text(text)
@@ -146,6 +170,10 @@ pub(crate) struct Fake {
     pub tooltip: std::cell::RefCell<String>,
     /// Cada troca de icone pedida, na ordem: o teste confere que a UI nao repete.
     pub icons: std::cell::RefCell<Vec<tray::TrayIcon>>,
+    /// Os mesmos pedidos com o tema da barra recebido, para provar que a UI o repassa.
+    pub icon_bars: std::cell::RefCell<Vec<(tray::TrayIcon, Option<bool>)>>,
+    /// Cada menu pedido, na ordem.
+    pub menus: std::cell::RefCell<Vec<Vec<tray::MenuEntry>>>,
     /// O que foi copiado pela bandeja, na ordem.
     pub copied: std::cell::RefCell<Vec<String>>,
     /// A bandeja recusa tooltip e icone (o pedido fica registrado, mas a resposta e `false`).
@@ -154,6 +182,8 @@ pub(crate) struct Fake {
     pub fail_autostart: std::cell::Cell<bool>,
     /// O tema do sistema que o teste escolhe; nunca le o registro da maquina.
     pub system_dark: std::cell::Cell<Option<bool>>,
+    /// Tema da barra que o teste escolhe.
+    pub taskbar_dark: std::cell::Cell<Option<bool>>,
 }
 
 #[cfg(test)]
@@ -163,11 +193,14 @@ impl Fake {
             tray: true,
             tooltip: Default::default(),
             icons: Default::default(),
+            icon_bars: Default::default(),
+            menus: Default::default(),
             copied: Default::default(),
             fail_tray: Default::default(),
             autostart: std::cell::Cell::new(Some(false)),
             fail_autostart: Default::default(),
             system_dark: Default::default(),
+            taskbar_dark: Default::default(),
         }
     }
 }
@@ -181,8 +214,13 @@ impl Desktop for Fake {
         *self.tooltip.borrow_mut() = text.to_string();
         !self.fail_tray.get()
     }
-    fn set_icon(&self, icon: tray::TrayIcon) -> bool {
+    fn set_icon(&self, icon: tray::TrayIcon, taskbar_dark: Option<bool>) -> bool {
         self.icons.borrow_mut().push(icon);
+        self.icon_bars.borrow_mut().push((icon, taskbar_dark));
+        !self.fail_tray.get()
+    }
+    fn set_menu(&self, entries: &[tray::MenuEntry]) -> bool {
+        self.menus.borrow_mut().push(entries.to_vec());
         !self.fail_tray.get()
     }
     fn copy_text(&self, text: &str) -> Result<(), String> {
@@ -201,6 +239,9 @@ impl Desktop for Fake {
     }
     fn system_dark(&self) -> Option<bool> {
         self.system_dark.get()
+    }
+    fn taskbar_dark(&self) -> Option<bool> {
+        self.taskbar_dark.get()
     }
 }
 
@@ -224,7 +265,8 @@ mod tests {
         assert_eq!(d.system_dark(), None);
         assert!(d.set_autostart(true).is_err());
         assert!(d.set_tooltip("ignorado"));
-        assert!(d.set_icon(tray::TrayIcon::Error));
+        assert!(d.set_icon(tray::TrayIcon::Error, None));
+        assert!(d.set_menu(&[]));
         assert!(d.copy_text("x").is_err());
     }
 
@@ -246,9 +288,9 @@ mod tests {
     #[test]
     fn fake_guarda_icones_e_copias_na_ordem() {
         let d = Fake::with_tray();
-        assert!(d.set_icon(tray::TrayIcon::Attention));
+        assert!(d.set_icon(tray::TrayIcon::Attention, None));
         d.fail_tray.set(true);
-        assert!(!d.set_icon(tray::TrayIcon::Normal));
+        assert!(!d.set_icon(tray::TrayIcon::Normal, None));
         assert!(!d.set_tooltip("y"));
         assert_eq!(
             *d.icons.borrow(),
@@ -265,6 +307,9 @@ mod tests {
             DesktopEvent::OpenWindow,
             DesktopEvent::ConnectPhone,
             DesktopEvent::CopyAddress,
+            DesktopEvent::StopServer,
+            DesktopEvent::StartServer,
+            DesktopEvent::ToggleAutostart,
             DesktopEvent::Quit,
         ];
         for e in sent {

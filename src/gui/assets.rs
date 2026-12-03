@@ -1,0 +1,294 @@
+//! Fonte de assets embutida: o binario nao le disco para desenhar a interface.
+//!
+//! Lista explicita (gerada de `assets/icons/`): `include_bytes!` precisa de caminho literal, e
+//! o teste de `icons.rs` garante que nenhum arquivo ficou de fora.
+
+use std::borrow::Cow;
+
+use gpui::{AssetSource, SharedString};
+
+pub struct HubAssets;
+
+/// (caminho, bytes) de tudo que a interface carrega por nome.
+pub const FILES: &[(&str, &[u8])] = &[
+    (
+        "icons/alert-circle.svg",
+        include_bytes!("../../assets/icons/alert-circle.svg"),
+    ),
+    (
+        "icons/arrow-down-left.svg",
+        include_bytes!("../../assets/icons/arrow-down-left.svg"),
+    ),
+    (
+        "icons/arrow-up-right.svg",
+        include_bytes!("../../assets/icons/arrow-up-right.svg"),
+    ),
+    (
+        "icons/arrow-up-right-w2_2.svg",
+        include_bytes!("../../assets/icons/arrow-up-right-w2_2.svg"),
+    ),
+    (
+        "icons/arrows-updown.svg",
+        include_bytes!("../../assets/icons/arrows-updown.svg"),
+    ),
+    (
+        "icons/box.svg",
+        include_bytes!("../../assets/icons/box.svg"),
+    ),
+    (
+        "icons/briefcase.svg",
+        include_bytes!("../../assets/icons/briefcase.svg"),
+    ),
+    (
+        "icons/bulb.svg",
+        include_bytes!("../../assets/icons/bulb.svg"),
+    ),
+    (
+        "icons/calendar.svg",
+        include_bytes!("../../assets/icons/calendar.svg"),
+    ),
+    (
+        "icons/chart-bars.svg",
+        include_bytes!("../../assets/icons/chart-bars.svg"),
+    ),
+    (
+        "icons/check.svg",
+        include_bytes!("../../assets/icons/check.svg"),
+    ),
+    (
+        "icons/check-w3.svg",
+        include_bytes!("../../assets/icons/check-w3.svg"),
+    ),
+    (
+        "icons/check-w3_2.svg",
+        include_bytes!("../../assets/icons/check-w3_2.svg"),
+    ),
+    (
+        "icons/chevron-down.svg",
+        include_bytes!("../../assets/icons/chevron-down.svg"),
+    ),
+    (
+        "icons/chevron-left.svg",
+        include_bytes!("../../assets/icons/chevron-left.svg"),
+    ),
+    (
+        "icons/chevron-right.svg",
+        include_bytes!("../../assets/icons/chevron-right.svg"),
+    ),
+    (
+        "icons/close.svg",
+        include_bytes!("../../assets/icons/close.svg"),
+    ),
+    (
+        "icons/copy.svg",
+        include_bytes!("../../assets/icons/copy.svg"),
+    ),
+    (
+        "icons/copy-w2.svg",
+        include_bytes!("../../assets/icons/copy-w2.svg"),
+    ),
+    (
+        "icons/dashboard.svg",
+        include_bytes!("../../assets/icons/dashboard.svg"),
+    ),
+    (
+        "icons/external-link.svg",
+        include_bytes!("../../assets/icons/external-link.svg"),
+    ),
+    (
+        "icons/eye.svg",
+        include_bytes!("../../assets/icons/eye.svg"),
+    ),
+    (
+        "icons/eye-off.svg",
+        include_bytes!("../../assets/icons/eye-off.svg"),
+    ),
+    (
+        "icons/filter.svg",
+        include_bytes!("../../assets/icons/filter.svg"),
+    ),
+    (
+        "icons/folder.svg",
+        include_bytes!("../../assets/icons/folder.svg"),
+    ),
+    (
+        "icons/globe.svg",
+        include_bytes!("../../assets/icons/globe.svg"),
+    ),
+    (
+        "icons/half-circle-warning.svg",
+        include_bytes!("../../assets/icons/half-circle-warning.svg"),
+    ),
+    (
+        "icons/info.svg",
+        include_bytes!("../../assets/icons/info.svg"),
+    ),
+    (
+        "icons/list.svg",
+        include_bytes!("../../assets/icons/list.svg"),
+    ),
+    (
+        "icons/lock.svg",
+        include_bytes!("../../assets/icons/lock.svg"),
+    ),
+    (
+        "icons/moon.svg",
+        include_bytes!("../../assets/icons/moon.svg"),
+    ),
+    (
+        "icons/palette.svg",
+        include_bytes!("../../assets/icons/palette.svg"),
+    ),
+    (
+        "icons/people.svg",
+        include_bytes!("../../assets/icons/people.svg"),
+    ),
+    (
+        "icons/phone.svg",
+        include_bytes!("../../assets/icons/phone.svg"),
+    ),
+    (
+        "icons/pie.svg",
+        include_bytes!("../../assets/icons/pie.svg"),
+    ),
+    (
+        "icons/plus.svg",
+        include_bytes!("../../assets/icons/plus.svg"),
+    ),
+    (
+        "icons/power.svg",
+        include_bytes!("../../assets/icons/power.svg"),
+    ),
+    (
+        "icons/pulse.svg",
+        include_bytes!("../../assets/icons/pulse.svg"),
+    ),
+    (
+        "icons/qr-code.svg",
+        include_bytes!("../../assets/icons/qr-code.svg"),
+    ),
+    (
+        "icons/receipt.svg",
+        include_bytes!("../../assets/icons/receipt.svg"),
+    ),
+    (
+        "icons/repeat.svg",
+        include_bytes!("../../assets/icons/repeat.svg"),
+    ),
+    (
+        "icons/scale.svg",
+        include_bytes!("../../assets/icons/scale.svg"),
+    ),
+    (
+        "icons/settings.svg",
+        include_bytes!("../../assets/icons/settings.svg"),
+    ),
+    (
+        "icons/shield.svg",
+        include_bytes!("../../assets/icons/shield.svg"),
+    ),
+    (
+        "icons/shield-check.svg",
+        include_bytes!("../../assets/icons/shield-check.svg"),
+    ),
+    (
+        "icons/sparkle.svg",
+        include_bytes!("../../assets/icons/sparkle.svg"),
+    ),
+    (
+        "icons/status-arc.svg",
+        include_bytes!("../../assets/icons/status-arc.svg"),
+    ),
+    (
+        "icons/status-diamond.svg",
+        include_bytes!("../../assets/icons/status-diamond.svg"),
+    ),
+    (
+        "icons/sun.svg",
+        include_bytes!("../../assets/icons/sun.svg"),
+    ),
+    (
+        "icons/sync.svg",
+        include_bytes!("../../assets/icons/sync.svg"),
+    ),
+    (
+        "icons/sync-w1_8.svg",
+        include_bytes!("../../assets/icons/sync-w1_8.svg"),
+    ),
+    (
+        "icons/timer.svg",
+        include_bytes!("../../assets/icons/timer.svg"),
+    ),
+    (
+        "icons/trash.svg",
+        include_bytes!("../../assets/icons/trash.svg"),
+    ),
+    (
+        "icons/trend-up.svg",
+        include_bytes!("../../assets/icons/trend-up.svg"),
+    ),
+    (
+        "icons/warning.svg",
+        include_bytes!("../../assets/icons/warning.svg"),
+    ),
+    (
+        "icons/wifi.svg",
+        include_bytes!("../../assets/icons/wifi.svg"),
+    ),
+];
+
+/// Marca e glifos dos controles da janela: fora de `FILES` porque o teste de `icons.rs` exige
+/// que tudo ali tenha variante em `Icon`.
+pub const EXTRA_FILES: &[(&str, &[u8])] = &[
+    (
+        "brand/hubfinance-simbolo-app.svg",
+        include_bytes!("../../assets/brand/hubfinance-simbolo-app.svg"),
+    ),
+    (
+        "brand/hubfinance-simbolo-app-160.svg",
+        include_bytes!("../../assets/brand/hubfinance-simbolo-app-160.svg"),
+    ),
+    (
+        "brand/hubfinance-pequeno-telhado.svg",
+        include_bytes!("../../assets/brand/hubfinance-pequeno-telhado.svg"),
+    ),
+    (
+        "brand/hubfinance-pequeno-ponto.svg",
+        include_bytes!("../../assets/brand/hubfinance-pequeno-ponto.svg"),
+    ),
+    (
+        "window/minimize.svg",
+        include_bytes!("../../assets/window/minimize.svg"),
+    ),
+    (
+        "window/maximize.svg",
+        include_bytes!("../../assets/window/maximize.svg"),
+    ),
+    (
+        "window/restore.svg",
+        include_bytes!("../../assets/window/restore.svg"),
+    ),
+    (
+        "window/close.svg",
+        include_bytes!("../../assets/window/close.svg"),
+    ),
+];
+
+impl AssetSource for HubAssets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        Ok(FILES
+            .iter()
+            .chain(EXTRA_FILES)
+            .find(|(name, _)| *name == path)
+            .map(|(_, bytes)| Cow::Borrowed(*bytes)))
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(FILES
+            .iter()
+            .chain(EXTRA_FILES)
+            .filter(|(name, _)| name.starts_with(path))
+            .map(|(name, _)| SharedString::from(*name))
+            .collect())
+    }
+}

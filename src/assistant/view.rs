@@ -73,15 +73,6 @@ impl OpenConversation {
             .collect();
         prompt::messages(&self.envelope, &history)
     }
-
-    pub fn tokens_total(&self) -> (u32, u32) {
-        self.messages.iter().fold((0, 0), |(i, o), m| {
-            (
-                i.saturating_add(m.tokens_in.unwrap_or(0)),
-                o.saturating_add(m.tokens_out.unwrap_or(0)),
-            )
-        })
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -95,6 +86,9 @@ pub struct AssistantView {
     /// A porta do Ollama de onde `models` veio: o dialogo so mostra a lista se for a porta que
     /// esta no campo agora.
     pub models_port: Option<u16>,
+    /// Quanto o ultimo "Testar conexao" levou para responder, em milissegundos: o dialogo diz
+    /// "Respondeu em 1,2 s". Vale para a mesma lista que `models`.
+    pub models_took_ms: Option<u64>,
     /// "Testar conexao" esperando a resposta do Ollama (A7: o botao mostra o carregando).
     pub listing: bool,
     /// A ultima gravacao do dialogo (`AssistantCommand::Configure`): o numero dela e como
@@ -109,40 +103,4 @@ pub struct AssistantView {
     /// Falha de gravacao (configuracao ou chave) em pt-BR, para a tela mostrar em vez de a
     /// escolha do usuario parecer salva. Some na proxima acao que der certo.
     pub last_error: Option<String>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn msg(i: Option<u32>, o: Option<u32>) -> MessageView {
-        MessageView {
-            id: "x".into(),
-            role: MessageRole::Assistant,
-            content: String::new(),
-            sent_to_cloud: false,
-            deny_data_collection: None,
-            provider: None,
-            model: None,
-            tokens_in: i,
-            tokens_out: o,
-            interrupted: false,
-        }
-    }
-
-    #[test]
-    fn total_de_tokens_soma_so_o_que_veio() {
-        let open = OpenConversation {
-            id: "c".into(),
-            book: Book::Personal,
-            envelope: String::new(),
-            messages: vec![
-                msg(Some(10), Some(2)),
-                msg(None, None),
-                msg(Some(5), Some(1)),
-            ],
-            needs_cloud_consent: true,
-        };
-        assert_eq!(open.tokens_total(), (15, 3));
-    }
 }

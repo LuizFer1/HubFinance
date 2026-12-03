@@ -19,7 +19,24 @@ pub enum Status {
     /// Servidores no ar, mas sem IP privado: nenhum celular alcanca o hub ainda.
     NoNetwork,
     Stopping,
+    /// Servidor parado de proposito (`Command::StopServer`); o processo segue vivo. `Stopped` e
+    /// outra coisa: o nucleo terminou.
+    Off,
     Stopped,
+    Failed(String),
+}
+
+/// Estado da atualizacao (spec §10). `Available` e o "so avisa": sem chave publica ou numa
+/// instalacao que nao sabe se atualizar sozinha, nada e baixado.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum UpdateStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Downloading(String),
+    Ready(String),
+    Available(String),
     Failed(String),
 }
 
@@ -118,6 +135,9 @@ pub struct Snapshot {
     pub addresses: Vec<Ipv4Addr>,
     pub https_port: u16,
     pub http_port: u16,
+    /// Impressao digital (SHA-256, hex maiusculo com `:`) da CA, calculada uma vez no boot: a
+    /// tela Conexao mostra para o dono conferir com o que o celular exibe.
+    pub ca_fingerprint: Option<String>,
     pub pairing: Option<PairingView>,
     pub devices: Vec<DeviceView>,
     /// Mais recente primeiro.
@@ -128,6 +148,14 @@ pub struct Snapshot {
     /// Estado da tela Analise. Muda a cada pedaco de resposta; por isso a UI so reconstroi as
     /// telas quando o `dashboard` (por ponteiro) ou os aparelhos mudam, nunca por este campo.
     pub assistant: crate::assistant::view::AssistantView,
+    pub update: UpdateStatus,
+    /// O instalador baixado e conferido, quando `update` e `Ready` (ou `Failed` com a marca de
+    /// uma instalacao anterior): a UI o entrega ao auxiliar ANTES do `Shutdown`.
+    pub update_setup: Option<PathBuf>,
+    /// Instante do ultimo push ou pull de um celular, vazio ou nao, rejeitado ou nao. Campo
+    /// proprio e nao dedutivel da atividade: pull vazio nao entra na lista e um push rejeitado
+    /// e `Warning`, mas ambos contam como sync para a instalacao ociosa.
+    pub last_sync_at: Option<SystemTime>,
 }
 
 impl Snapshot {

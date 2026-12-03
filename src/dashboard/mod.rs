@@ -1,4 +1,4 @@
-//! Interpretacao financeira das linhas: puro, sem rusqlite, iced, axum ou tokio.
+//! Interpretacao financeira das linhas: puro, sem rusqlite, toolkit de janela, axum ou tokio.
 
 pub mod aggregate;
 pub mod budgets;
@@ -7,6 +7,7 @@ pub mod cards;
 pub mod colors;
 pub mod contract;
 pub mod dataset;
+pub mod desk;
 pub mod grafite;
 pub mod ids;
 pub mod insights;
@@ -43,14 +44,14 @@ pub(crate) fn dataset_of(rows: Vec<(&str, &str, bool, serde_json::Value)>) -> da
 pub(crate) const GRAFITE_TODAY: &str = "2026-11-19";
 
 /// Uma linha da fixture Grafite antes de virar `RawRow`: `(tabela, id, data)`, todas vivas.
-#[cfg(test)]
+#[cfg(any(test, debug_assertions))]
 pub(crate) type GrafiteRow = (&'static str, String, serde_json::Value);
 
 /// Linhas da fixture Grafite (spec do dashboard 3.1 e 3.1.1), as mesmas de `grafite.fake.ts` do
 /// app com os mesmos ids: a tabela 3.2 e conferida dos dois lados contra elas. Lista crua para
 /// um teste poder tirar uma linha antes de montar (o `delete` dos testes do app tira a linha do
 /// estado, o que nao e o mesmo que um tombstone para o dedupe de ocorrencia).
-#[cfg(test)]
+#[cfg(any(test, debug_assertions))]
 pub(crate) fn grafite_rows() -> Vec<GrafiteRow> {
     use serde_json::{Value, json};
 
@@ -550,7 +551,7 @@ pub(crate) fn grafite_rows() -> Vec<GrafiteRow> {
 }
 
 /// Monta um `Dataset` das linhas pelo `apply` de verdade (contrato etapa 1 e 2).
-#[cfg(test)]
+#[cfg(any(test, debug_assertions))]
 pub(crate) fn dataset_from(rows: Vec<GrafiteRow>) -> dataset::Dataset {
     let mut ds = dataset::Dataset::default();
     ds.apply(
@@ -568,7 +569,7 @@ pub(crate) fn dataset_from(rows: Vec<GrafiteRow>) -> dataset::Dataset {
 }
 
 /// A fixture Grafite inteira (conta pessoal; `books` vazio).
-#[cfg(test)]
+#[cfg(any(test, debug_assertions))]
 pub(crate) fn fixtures_grafite() -> dataset::Dataset {
     dataset_from(grafite_rows())
 }
@@ -1161,7 +1162,7 @@ mod grafite_tests {
     use super::*;
     use crate::dashboard::aggregate::{in_month, recent, totals};
     use crate::dashboard::contract::Kind;
-    use crate::dashboard::ids::stable_entity_id;
+    use crate::dashboard::ids::stable_entity_id_v1;
     use crate::dashboard::recurrence::project_month;
 
     #[test]
@@ -1193,7 +1194,7 @@ mod grafite_tests {
             ("RCAD:2026-10", "ZWY97REN7CP9ZRPNFWE9QRYNQC"),
             ("RCAD:2026-11", "QZM0FK4WFZC0Q3CWQFMGF34CFF"),
         ] {
-            assert_eq!(stable_entity_id(seed), id, "{seed}");
+            assert_eq!(stable_entity_id_v1(seed), id, "{seed}");
         }
         assert!(
             !ds.occurrence_index()
@@ -1203,7 +1204,7 @@ mod grafite_tests {
             ("budget:CAT-COMPRAS", "P6H9YASDE69SPT1DPPHSYTSXEP"),
             ("budget:CAT-MERCADO", "PM5V2MS3PC532W9VP45B24SKPW"),
         ] {
-            assert_eq!(stable_entity_id(b.0), b.1);
+            assert_eq!(stable_entity_id_v1(b.0), b.1);
         }
     }
 

@@ -10,10 +10,11 @@ use std::time::SystemTime;
 use base64::Engine;
 
 use super::contract::{
-    self, AssetKind, Book, Card, ContractError, Kind, MovementKind, RecurrenceRule, ReportState,
-    ReserveKind,
+    self, AssetKind, Book, Card, ContractError, InstallmentPlan, Kind, MovementKind,
+    RecurrenceRule, ReportState, ReserveKind,
 };
-use super::ids::stable_entity_id;
+use super::ids::{stable_entity_id_v1, stable_entity_id_v2};
+use super::schedule::period_of_key;
 
 /// Uma linha como a store guarda: `id` e `deleted_at` vem das colunas ja validadas pela
 /// fatia 1; `data` e o JSON opaco do app.
@@ -112,6 +113,9 @@ pub struct Recurrence {
     pub variable: bool,
     /// `None` = serie nao projetavel (app antigo ou campo de tipo errado), nunca linha ignorada.
     pub rule: Option<RecurrenceRule>,
+    /// Serie parcelada; `None` = serie comum. Lido mesmo sem `rule`: so da o rotulo, nunca
+    /// entra na projecao.
+    pub installment: Option<InstallmentPlan>,
 }
 
 /// Reajuste de valor de uma serie a partir de `from_period` (`recurrenceAdjustments`).
@@ -180,6 +184,24 @@ pub struct ReserveMovement {
     pub description: Option<String>,
     /// Nulo no JSON vira `false`: sem a tag "Mensal".
     pub recurring: bool,
+    /// So em retirada: o lancamento de despesa criado junto (`expenseId` do app).
+    pub expense_id: Option<String>,
+    /// Conta da linha; ausente ou desconhecido vale `Personal` (ver `Book`).
+    pub book: Book,
+}
+
+/// Pagamento registrado de uma fatura. Nao e receita nem despesa: so o rotulo `Paid` de
+/// `cards::card_invoices`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvoicePayment {
+    pub id: String,
+    pub deleted: bool,
+    pub payment_method_id: String,
+    pub invoice_month: String,
+    pub paid_on: String,
+    pub amount_minor: i64,
+    pub user_id: Option<String>,
+    pub updated_at: Option<String>,
     /// Conta da linha; ausente ou desconhecido vale `Personal` (ver `Book`).
     pub book: Book,
 }
@@ -249,6 +271,7 @@ pub struct Dataset {
     pub books: HashMap<String, BookAccount>,
     pub assets: HashMap<String, Asset>,
     pub debts: HashMap<String, Debt>,
+    pub invoice_payments: HashMap<String, InvoicePayment>,
     /// Tabela -> ids cuja versao mais nova esta fora do contrato. Conjunto, nao contador: uma
     /// versao valida depois tira a linha daqui.
     pub ignored: BTreeMap<String, BTreeSet<String>>,
@@ -275,12 +298,14 @@ pub const BUDGETS: &str = "budgets";
 pub const BOOKS: &str = "books";
 pub const ASSETS: &str = "assets";
 pub const DEBTS: &str = "debts";
+/// Pagamentos de fatura (`invoice-payment.ts` do app).
+pub const INVOICE_PAYMENTS: &str = "invoicePayments";
 
 /// Toda tabela que `apply` interpreta. E a lista que o hub pede a store
 /// (`hub::dashboard::TABLES`): tabela com braco em `apply` e fora daqui nunca sai do banco, e
 /// foi assim que `books`, `assets` e `debts` ficaram de fora do hub real (spec Grafite 1).
 /// Tabela nova: constante, braco em `apply`/`remove` e entrada aqui.
-pub const TABLE_NAMES: [&str; 12] = [
+pub const TABLE_NAMES: [&str; 13] = [
     TRANSACTIONS,
     CATEGORIES,
     USERS,
@@ -293,6 +318,7 @@ pub const TABLE_NAMES: [&str; 12] = [
     BOOKS,
     ASSETS,
     DEBTS,
+    INVOICE_PAYMENTS,
 ];
 
 /// Teto da cadeia de `mergedInto` (o mesmo de `resolve.ts` do app). Nenhuma fusao produz ciclo,
@@ -330,8 +356,10 @@ impl OccurrenceIndex<'_> {
     /// 1. alguma transacao, viva ou tombstone, tem `recurrence_id == series` e
     ///    `occurrence_key == key` (em qualquer id: v1, v2 ou outro). Apagada conta: ocorrencia
     ///    removida pelo usuario nao volta pela regra;
-    /// 2. o lugar v1 da chave e uma linha fora do contrato: ilegivel, pode ser a ocorrencia, e
-    ///    projetar de novo contaria em dobro. O lugar v2 entra com `stable_entity_id_v2`;
+    /// 2. o lugar v1 **ou v2** da chave e uma linha fora do contrato: ilegivel, pode ser a
+    ///    ocorrencia, e projetar de novo contaria em dobro. O v2 entra porque o app grava ali
+    ///    quando o v1 e de outro fato (spec 4.2); sem ele, uma ocorrencia v2 ilegivel voltaria
+    ///    como "por vir";
     /// 3. a linha no lugar v1 (viva ou apagada) nao contradiz a chave: nenhum de
     ///    `recurrence_id`/`occurrence_key` esta preenchido com outro valor. Sem os dois e o
     ///    "ambiguo" da spec (ocorrencia de antes do campo existir); meio preenchida sem
@@ -344,12 +372,12 @@ impl OccurrenceIndex<'_> {
         if self.keys.get(key).is_some_and(|s| s.contains(series)) {
             return true;
         }
-        let slot = stable_entity_id(key);
+        let slot = stable_entity_id_v1(key);
         if self
             .ds
             .ignored
             .get(TRANSACTIONS)
-            .is_some_and(|ids| ids.contains(&slot))
+            .is_some_and(|ids| ids.contains(&slot) || ids.contains(&stable_entity_id_v2(key)))
         {
             return true;
         }
@@ -358,6 +386,14 @@ impl OccurrenceIndex<'_> {
                 && t.occurrence_key.as_deref().is_none_or(|k| k == key)
         })
     }
+}
+
+/// Competencia da linha: a da chave de ocorrencia quando ha, senao `occurred_on`. Como no
+/// `installmentFor` do app: mudar o dia da parcela nao a transforma em outra parcela.
+pub fn transaction_period(t: &Transaction) -> &str {
+    t.occurrence_key
+        .as_deref()
+        .map_or(t.occurred_on.as_str(), period_of_key)
 }
 
 impl Dataset {
@@ -442,6 +478,7 @@ impl Dataset {
                 }),
                 RECURRENCES => contract::parse_recurrence(&row.data).map(|f| {
                     let owned = |s: Option<&str>| s.map(str::to_string);
+                    let installment = f.installment_plan();
                     let recurrence = Recurrence {
                         id: id.clone(),
                         deleted,
@@ -453,6 +490,7 @@ impl Dataset {
                         user_id: owned(f.user_id()),
                         variable: f.is_variable(),
                         rule: f.rule(),
+                        installment,
                         frequency: f.frequency,
                     };
                     self.recurrences.insert(id.clone(), recurrence);
@@ -511,6 +549,7 @@ impl Dataset {
                             user_id: f.user_id,
                             description: f.description,
                             recurring: f.recurring.unwrap_or(false),
+                            expense_id: f.expense_id,
                             book: f.book,
                         },
                     );
@@ -571,6 +610,23 @@ impl Dataset {
                             principal_minor: f.principal_minor,
                             balance_minor: f.balance_minor,
                             due_on: f.due_on,
+                            book,
+                        },
+                    );
+                }),
+                INVOICE_PAYMENTS => contract::parse_invoice_payment(&row.data).map(|f| {
+                    let book = f.book();
+                    self.invoice_payments.insert(
+                        id.clone(),
+                        InvoicePayment {
+                            id: id.clone(),
+                            deleted,
+                            payment_method_id: f.payment_method_id,
+                            invoice_month: f.invoice_month,
+                            paid_on: f.paid_on,
+                            amount_minor: f.amount_minor,
+                            user_id: f.user_id,
+                            updated_at: f.updated_at,
                             book,
                         },
                     );
@@ -638,6 +694,9 @@ impl Dataset {
             }
             DEBTS => {
                 self.debts.remove(id);
+            }
+            INVOICE_PAYMENTS => {
+                self.invoice_payments.remove(id);
             }
             _ => {}
         }
@@ -747,6 +806,7 @@ impl Dataset {
             books: self.books.clone(),
             assets: only(&self.assets, |r| r.book == book),
             debts: only(&self.debts, |r| r.book == book),
+            invoice_payments: only(&self.invoice_payments, |r| r.book == book),
             ignored: self.ignored.clone(),
             loaded_seq: self.loaded_seq,
             refreshed_at: self.refreshed_at,
@@ -850,6 +910,27 @@ impl Dataset {
         Some(label.to_string())
     }
 
+    /// Posicao `(k, N)` da parcela da competencia `period`. Acha a serie por id, **viva ou
+    /// apagada**: o `installmentFor` do app nao filtra `isAlive`, e a linha continua sendo a
+    /// parcela daquela compra mesmo depois de a serie sumir.
+    pub fn installment_of(&self, recurrence_id: Option<&str>, period: &str) -> Option<(u8, u8)> {
+        self.recurrences
+            .get(recurrence_id?)?
+            .installment
+            .as_ref()?
+            .position(period)
+    }
+
+    /// Texto da tag de recorrencia de uma linha: "Parcela k/N" quando a serie e parcelada e a
+    /// competencia cai no intervalo; senao o rotulo da frequencia (`recurrence_label`).
+    pub fn row_recurrence_label(&self, t: &Transaction) -> Option<String> {
+        let id = t.recurrence_id.as_deref()?;
+        match self.installment_of(Some(id), transaction_period(t)) {
+            Some((k, n)) => Some(format!("Parcela {k}/{n}")),
+            None => self.recurrence_label(Some(id)),
+        }
+    }
+
     pub fn ignored_total(&self) -> usize {
         self.ignored.values().map(BTreeSet::len).sum()
     }
@@ -862,6 +943,10 @@ impl Dataset {
     /// `deleted_at IS NULL`; a escolha de uma meta por categoria e de `budgets`.
     pub fn alive_budgets(&self) -> impl Iterator<Item = &Budget> {
         self.budgets.values().filter(|b| !b.deleted)
+    }
+
+    pub fn alive_invoice_payments(&self) -> impl Iterator<Item = &InvoicePayment> {
+        self.invoice_payments.values().filter(|p| !p.deleted)
     }
 
     pub fn alive_reserves(&self) -> impl Iterator<Item = &Reserve> {
@@ -918,7 +1003,7 @@ const AVATAR_PREFIXES: [&str; 3] = [
 
 /// `data:image/webp;base64,...` -> bytes. Prefixo fora da lista, base64 quebrado ou bytes que
 /// nao comecam com a assinatura de PNG, JPEG ou WebP -> `None` (a tela mostra a inicial). A
-/// assinatura e conferida aqui porque o iced nao avisa quando uma imagem nao decodifica: sem
+/// assinatura e conferida aqui porque o toolkit nao avisa quando uma imagem nao decodifica: sem
 /// ela, foto corrompida viraria um circulo vazio em vez da inicial.
 pub fn avatar_bytes(data_uri: &str) -> Option<Vec<u8>> {
     let payload = AVATAR_PREFIXES
@@ -1123,6 +1208,198 @@ mod tests {
         );
     }
 
+    /// Serie parcelada do `installments.test.ts` do app: 10 parcelas mensais a partir de 27/nov.
+    fn serie_parcelada(start: &str, n: i64) -> Value {
+        // `endOn` = mes da ultima parcela, no mesmo dia da primeira (como o fixture do app).
+        // Mes curto limita o dia (31/jan + 3 meses = 30/abr), como o app.
+        let end = crate::dashboard::periods::day_of_month_clamped(
+            &crate::dashboard::periods::shift_month(&start[..7], (n - 1) as i32),
+            start[8..].parse().unwrap_or(1),
+        );
+        json!({ "frequency": "monthly", "startOn": start, "installments": n,
+                "scheduleType": "dayOfMonth", "scheduleN": 27, "endOn": end })
+    }
+
+    fn lancamento(recurrence: &str, key: Option<&str>, on: &str) -> Value {
+        let mut v = tx("Cadeira");
+        v["recurrenceId"] = json!(recurrence);
+        v["occurredOn"] = json!(on);
+        if let Some(k) = key {
+            v["occurrenceKey"] = json!(k);
+        }
+        v
+    }
+
+    fn rotulo(ds: &Dataset, id: &str) -> Option<String> {
+        ds.row_recurrence_label(&ds.transactions[id])
+    }
+
+    #[test]
+    fn rotulo_da_parcela_pela_competencia() {
+        let mut ds = Dataset::default();
+        ds.apply([
+            raw(RECURRENCES, R1, None, 1, serie_parcelada("2026-11-27", 10)),
+            // Data editada: a competencia vem da chave, nao do dia.
+            raw(
+                TRANSACTIONS,
+                "A",
+                None,
+                2,
+                lancamento(R1, Some("R1:2027-01"), "2027-01-30"),
+            ),
+            raw(
+                TRANSACTIONS,
+                "B",
+                None,
+                3,
+                lancamento(R1, None, "2026-11-27"),
+            ),
+            raw(
+                TRANSACTIONS,
+                "C",
+                None,
+                4,
+                lancamento(R1, None, "2027-08-27"),
+            ),
+            raw(
+                TRANSACTIONS,
+                "D",
+                None,
+                5,
+                lancamento(R1, None, "2027-09-27"),
+            ),
+        ]);
+        assert_eq!(rotulo(&ds, "A").as_deref(), Some("Parcela 3/10"));
+        assert_eq!(rotulo(&ds, "B").as_deref(), Some("Parcela 1/10"));
+        assert_eq!(rotulo(&ds, "C").as_deref(), Some("Parcela 10/10"));
+        assert_eq!(rotulo(&ds, "D").as_deref(), Some("Mensal"));
+    }
+
+    /// Chave e data em meses diferentes: so a chave decide a competencia.
+    #[test]
+    fn chave_vence_a_data_em_mes_diferente() {
+        let mut ds = Dataset::default();
+        ds.apply([
+            raw(RECURRENCES, R1, None, 1, serie_parcelada("2026-11-27", 10)),
+            raw(
+                TRANSACTIONS,
+                "A",
+                None,
+                2,
+                lancamento(R1, Some("R1:2027-01"), "2027-02-02"),
+            ),
+        ]);
+        assert_eq!(rotulo(&ds, "A").as_deref(), Some("Parcela 3/10"));
+    }
+
+    #[test]
+    fn parcela_no_dia_31_em_mes_curto() {
+        let mut ds = Dataset::default();
+        ds.apply([
+            raw(RECURRENCES, R1, None, 1, serie_parcelada("2026-01-31", 4)),
+            raw(
+                TRANSACTIONS,
+                "A",
+                None,
+                2,
+                lancamento(R1, None, "2026-02-28"),
+            ),
+        ]);
+        assert_eq!(rotulo(&ds, "A").as_deref(), Some("Parcela 2/4"));
+        assert_eq!(
+            serie_parcelada("2026-01-31", 4)["endOn"],
+            json!("2026-04-30")
+        );
+    }
+
+    #[test]
+    fn serie_comum_e_valor_invalido_continuam_mensal() {
+        let mut ds = Dataset::default();
+        let mut texto = serie_parcelada("2026-11-27", 3);
+        texto["installments"] = json!("3");
+        let mut semanal = serie_parcelada("2026-11-27", 4);
+        semanal["frequency"] = json!("weekly");
+        let mut comum = serie_parcelada("2026-11-27", 3);
+        comum.as_object_mut().unwrap().remove("installments");
+        ds.apply([
+            raw(RECURRENCES, "RA", None, 1, comum),
+            raw(
+                RECURRENCES,
+                "RB",
+                None,
+                2,
+                serie_parcelada("2026-11-27", 49),
+            ),
+            raw(RECURRENCES, "RC", None, 3, texto),
+            raw(RECURRENCES, "RD", None, 4, semanal),
+            raw(
+                TRANSACTIONS,
+                "A",
+                None,
+                5,
+                lancamento("RA", None, "2026-11-27"),
+            ),
+            raw(
+                TRANSACTIONS,
+                "B",
+                None,
+                6,
+                lancamento("RB", None, "2026-11-27"),
+            ),
+            raw(
+                TRANSACTIONS,
+                "C",
+                None,
+                7,
+                lancamento("RC", None, "2026-11-27"),
+            ),
+            raw(
+                TRANSACTIONS,
+                "D",
+                None,
+                8,
+                lancamento("RD", None, "2026-11-27"),
+            ),
+        ]);
+        for id in ["A", "B", "C"] {
+            assert_eq!(rotulo(&ds, id).as_deref(), Some("Mensal"), "{id}");
+        }
+        assert_eq!(rotulo(&ds, "D").as_deref(), Some("Recorrente"));
+    }
+
+    #[test]
+    fn serie_apagada_continua_mostrando_a_parcela() {
+        let mut ds = Dataset::default();
+        let mut comum = serie_parcelada("2026-11-27", 3);
+        comum.as_object_mut().unwrap().remove("installments");
+        ds.apply([
+            raw(
+                RECURRENCES,
+                "RA",
+                Some("x"),
+                1,
+                serie_parcelada("2026-11-27", 10),
+            ),
+            raw(RECURRENCES, "RB", Some("x"), 2, comum),
+            raw(
+                TRANSACTIONS,
+                "A",
+                None,
+                3,
+                lancamento("RA", None, "2026-12-27"),
+            ),
+            raw(
+                TRANSACTIONS,
+                "B",
+                None,
+                4,
+                lancamento("RB", None, "2026-12-27"),
+            ),
+        ]);
+        assert_eq!(rotulo(&ds, "A").as_deref(), Some("Parcela 2/10"));
+        assert_eq!(rotulo(&ds, "B").as_deref(), Some("Recorrente"));
+    }
+
     #[test]
     fn so_tombstones_e_vazio() {
         let mut ds = Dataset::default();
@@ -1179,6 +1456,71 @@ mod tests {
             "reason": null,
             "recurring": null
         })
+    }
+
+    fn payment(amount: i64) -> Value {
+        json!({ "paymentMethodId": "M1", "invoiceMonth": "2026-10",
+            "paidOn": "2026-11-10", "amountMinor": amount })
+    }
+
+    #[test]
+    fn aplica_e_remove_pagamento_de_fatura() {
+        let mut ds = Dataset::default();
+        ds.apply([raw(INVOICE_PAYMENTS, "P1", None, 1, payment(5000))]);
+        assert_eq!(ds.invoice_payments.len(), 1);
+        assert_eq!(
+            ds.invoice_payments["P1"],
+            InvoicePayment {
+                id: "P1".into(),
+                deleted: false,
+                payment_method_id: "M1".into(),
+                invoice_month: "2026-10".into(),
+                paid_on: "2026-11-10".into(),
+                amount_minor: 5000,
+                user_id: None,
+                updated_at: None,
+                book: Book::Personal,
+            }
+        );
+        assert_eq!(ds.alive_invoice_payments().count(), 1);
+        ds.apply([raw(INVOICE_PAYMENTS, "P1", Some("x"), 2, payment(5000))]);
+        assert_eq!(ds.invoice_payments.len(), 1);
+        assert!(ds.invoice_payments["P1"].deleted);
+        assert_eq!(ds.alive_invoice_payments().count(), 0);
+        ds.apply([raw(INVOICE_PAYMENTS, "P1", None, 3, payment(0))]);
+        assert!(ds.invoice_payments.is_empty());
+        assert!(ds.ignored[INVOICE_PAYMENTS].contains("P1"));
+        ds.apply([raw(INVOICE_PAYMENTS, "P1", None, 4, payment(7))]);
+        assert_eq!(ds.alive_invoice_payments().count(), 1);
+        assert!(!ds.ignored.contains_key(INVOICE_PAYMENTS));
+    }
+
+    #[test]
+    fn campos_novos_chegam_ao_dataset() {
+        let serie = |n: Option<i64>| {
+            let mut v = json!({ "frequency": "monthly", "startOn": "2026-11-27" });
+            if let Some(n) = n {
+                v["installments"] = json!(n);
+            }
+            v
+        };
+        let mut mv = movement("RV");
+        mv["amountMinor"] = json!(-700);
+        mv["expenseId"] = json!("TX1");
+        let mut ds = Dataset::default();
+        ds.apply([
+            raw(RECURRENCES, "RA", None, 1, serie(Some(10))),
+            raw(RECURRENCES, "RB", None, 2, serie(None)),
+            raw(RESERVE_MOVEMENTS, "M1", None, 3, mv),
+        ]);
+        assert_eq!(ds.recurrences["RA"].installment.as_ref().unwrap().count, 10);
+        // Sem scheduleType a serie nao projeta, mas a parcela chega mesmo assim.
+        assert!(ds.recurrences["RA"].rule.is_none());
+        assert_eq!(ds.recurrences["RB"].installment, None);
+        assert_eq!(
+            ds.reserve_movements["M1"].expense_id.as_deref(),
+            Some("TX1")
+        );
     }
 
     #[test]
@@ -1558,6 +1900,21 @@ mod tests {
     fn biz(mut v: Value) -> Value {
         v["book"] = json!("business");
         v
+    }
+
+    #[test]
+    fn pagamento_fica_na_propria_conta() {
+        let pay = json!({ "paymentMethodId": "M1", "invoiceMonth": "2026-10",
+            "paidOn": "2026-11-10", "amountMinor": 5000 });
+        let mut ds = Dataset::default();
+        ds.apply([
+            raw(INVOICE_PAYMENTS, "P1", None, 1, pay.clone()),
+            raw(INVOICE_PAYMENTS, "P2", None, 2, biz(pay)),
+        ]);
+        assert_eq!(ds.for_book(Book::Personal).invoice_payments.len(), 1);
+        let biz_view = ds.for_book(Book::Business);
+        assert_eq!(biz_view.invoice_payments.len(), 1);
+        assert!(biz_view.invoice_payments.contains_key("P2"));
     }
 
     fn tx_in(kind: &str, amount: i64, category: Option<&str>, method: Option<&str>) -> Value {
@@ -2022,7 +2379,7 @@ mod tests {
             ),
             raw(
                 TRANSACTIONS,
-                &stable_entity_id("R:2026-11"),
+                &stable_entity_id_v1("R:2026-11"),
                 None,
                 3,
                 json!({ "kind": "expense" }),
@@ -2039,12 +2396,28 @@ mod tests {
         let mut ds = Dataset::default();
         ds.apply([raw(
             CATEGORIES,
-            &stable_entity_id("R:2026-12"),
+            &stable_entity_id_v1("R:2026-12"),
             None,
             4,
             json!({}),
         )]);
         assert!(!ds.occurrence_index().knows_occurrence("R", "R:2026-12"));
+    }
+
+    #[test]
+    fn knows_occurrence_com_linha_ignorada_no_lugar_v2() {
+        let mut ds = Dataset::default();
+        ds.apply([raw(
+            TRANSACTIONS,
+            &stable_entity_id_v2("R:2026-11"),
+            None,
+            1,
+            json!({ "kind": "expense" }),
+        )]);
+        let known = ds.occurrence_index();
+        assert!(known.knows_occurrence("R", "R:2026-11"));
+        // So o v2 desta chave: outra chave segue desconhecida.
+        assert!(!known.knows_occurrence("R", "R:2026-12"));
     }
 
     #[test]

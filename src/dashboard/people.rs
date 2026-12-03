@@ -3,14 +3,8 @@
 //! O aparelho vem da tabela `devices` do hub; a pessoa, da linha `users[user_id]` que o app
 //! sincroniza. Os dois so se encontram aqui, e so para exibicao.
 
-use std::time::SystemTime;
-
-use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
-
 use super::colors;
 use super::dataset::Dataset;
-use super::periods;
 
 /// Copia pura de `hub::snapshot::DeviceView`: este modulo nao conhece o hub. O
 /// `From<&DeviceView>` vive no hub.
@@ -71,52 +65,8 @@ pub fn people(dataset: &Dataset, devices: &[DeviceInfo]) -> Vec<Person> {
         .collect()
 }
 
-/// Online = alguma requisicao autenticada nos ultimos 10 min.
-pub const ONLINE_WINDOW_SECS: i64 = 10 * 60;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Presence {
-    Online { ago: String },
-    Seen { ago: String },
-    Never,
-}
-
-impl Presence {
-    /// Texto da meta: "Online · há 2 min", "Visto há 3 dias" ou, sem nenhuma requisicao
-    /// ainda, "Ainda não sincronizou" (perfil conhecido) / "Aguardando o primeiro sync".
-    pub fn label(&self, user_known: bool) -> String {
-        match self {
-            Presence::Online { ago } => format!("Online · {ago}"),
-            Presence::Seen { ago } => format!("Visto {ago}"),
-            Presence::Never if user_known => "Ainda não sincronizou".into(),
-            Presence::Never => "Aguardando o primeiro sync".into(),
-        }
-    }
-
-    pub fn is_online(&self) -> bool {
-        matches!(self, Presence::Online { .. })
-    }
-}
-
-/// `now` injetado: so exibicao, nunca decisao.
-pub fn presence(last_seen_at: Option<&str>, now: SystemTime) -> Presence {
-    let Some(seen) = last_seen_at.and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok()) else {
-        return Presence::Never;
-    };
-    let now = OffsetDateTime::from(now);
-    let secs = (now - seen).whole_seconds().max(0);
-    let ago = periods::relative_secs(secs);
-    if secs <= ONLINE_WINDOW_SECS {
-        Presence::Online { ago }
-    } else {
-        Presence::Seen { ago }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use serde_json::json;
 
     use super::*;
@@ -207,30 +157,5 @@ mod tests {
         let ids: Vec<&str> = list.iter().map(|p| p.device_id.as_str()).collect();
         assert_eq!(ids, vec!["D2", "D1"]);
         assert!(list.iter().all(|p| p.display_name == "Ana"));
-    }
-
-    #[test]
-    fn presenca() {
-        let now = SystemTime::from(time::macros::datetime!(2026-10-01 12:00 UTC));
-        let two_min = presence(Some("2026-10-01T11:58:00Z"), now);
-        assert_eq!(
-            two_min,
-            Presence::Online {
-                ago: "há 2 min".into()
-            }
-        );
-        assert_eq!(two_min.label(true), "Online · há 2 min");
-        let three_days = presence(Some("2026-09-28T12:00:00Z"), now);
-        assert_eq!(three_days.label(true), "Visto há 3 dias");
-        assert!(!three_days.is_online());
-        assert_eq!(presence(None, now), Presence::Never);
-        assert_eq!(Presence::Never.label(true), "Ainda não sincronizou");
-        assert_eq!(Presence::Never.label(false), "Aguardando o primeiro sync");
-        // Limite: exatamente 10 min ainda e online; 11 nao.
-        let ten = now - Duration::from_secs(600);
-        let ten = OffsetDateTime::from(ten).format(&Rfc3339).unwrap();
-        assert!(presence(Some(&ten), now).is_online());
-        assert!(!presence(Some("2026-10-01T11:49:00Z"), now).is_online());
-        assert_eq!(presence(Some("lixo"), now), Presence::Never);
     }
 }

@@ -78,12 +78,16 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      # Cabecalhos de x11/wayland (x11, wayland-sys) e as bibliotecas que o GPUI
+      # liga de verdade (fontconfig, freetype, xcb, vulkan). A lista do GPUI e ajustada pelo
+      # primeiro CI verde.
       - name: Dependencias de sistema (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libx11-dev libx11-xcb-dev libxkbcommon-dev libwayland-dev file
+            pkg-config libx11-dev libx11-xcb-dev libxkbcommon-dev libwayland-dev file \
+            libfontconfig-dev libfreetype-dev libxkbcommon-x11-dev libxcb1-dev libvulkan-dev
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -105,7 +109,26 @@ jobs:
           # O linuxdeploy roda o plugin de AppImage, que tambem e um AppImage; o runner nao
           # tem FUSE, entao ele se extrai e roda em vez de montar.
           APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: cargo packager --release --target "${{ matrix.target }}" --formats "${{ matrix.formats }}"
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if cargo packager --release --target "${{ matrix.target }}" --formats "${{ matrix.formats }}"; then
+            exit 0
+          fi
+          # O appimagetool novo (continuous, nov/2026) recusa o AppRun que o packager grava com
+          # 0744. Fora do Linux, ou se o AppDir nem foi montado, a falha e outra: propaga.
+          appdir=dist/.cargo-packager/appimage/hub_finance.AppDir
+          if [[ "$RUNNER_OS" != Linux || ! -d "$appdir" ]]; then
+            exit 1
+          fi
+          echo "::warning::AppImage refeito a mao depois do chmod no AppDir"
+          chmod -R a+rX "$appdir"
+          chmod a+rx "$appdir/AppRun"
+          curl -fsSL -o /tmp/appimagetool             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool
+          ARCH=x86_64 /tmp/appimagetool "$appdir" "dist/hub_finance_${VERSION}_x86_64.AppImage"
+          # O .deb sai antes do AppImage; confere que nao se perdeu na falha.
+          ls dist/hub_finance_*.deb
 
       # O packager nomeia .exe, .msi, .deb e .AppImage pelo nome do binario (`hub_finance`),
       # e o .msi ainda leva o idioma. Aqui tudo passa a `HubFinance_<versao>_<arquitetura>`.
@@ -133,6 +156,35 @@ jobs:
           fi
           ls -la ../release
           test -n "$(ls ../release)"
+
+      # Assinatura ed25519 do instalador NSIS, conferida pelo proprio hub antes de instalar a
+      # atualizacao (spec 10.2). So o Windows se atualiza sozinho. O glob nao fixa o nome: o
+      # packager o monta com a versao e a arquitetura, e `Release::from_json` casa o mesmo
+      # padrao (`HubFinance_<v>_x64-setup.exe`).
+      - name: Assina o instalador
+        if: matrix.name == 'windows-x64'
+        shell: bash
+        env:
+          HUB_UPDATE_KEY: ${{ secrets.HUB_UPDATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HUB_UPDATE_KEY" ]; then
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              echo "::error::segredo HUB_UPDATE_KEY ausente: uma release sem .sig nao se atualiza sozinha"
+              exit 1
+            fi
+            echo "::warning::segredo HUB_UPDATE_KEY ausente: instalador sem .sig (so teste de empacotamento)"
+            exit 0
+          fi
+          shopt -s nullglob
+          files=(release/HubFinance_*-setup.exe)
+          if [ "${#files[@]}" -ne 1 ]; then
+            echo "::error::esperava exatamente um instalador NSIS em release/, achei ${#files[@]}"
+            exit 1
+          fi
+          # Mesmo --target do empacotamento: reaproveita a compilacao.
+          cargo run --release --target ${{ matrix.target }} --example sign_update -- "${files[0]}" "${{ needs.version.outputs.version }}"
+          ls -la release
 
       - uses: actions/upload-artifact@v4
         with:
@@ -184,8 +236,9 @@ jobs:
 
           ---
 
-          Os instaladores **não são assinados** (não há certificado pago por trás deste
-          projeto). No Windows, o SmartScreen avisa na primeira execução ("Mais informações" →
+          O instalador do Windows leva uma assinatura ed25519 (`.sig`), conferida pelo próprio
+          hub antes de se atualizar sozinho. Fora isso, os instaladores **não são assinados**
+          (não há certificado pago por trás deste projeto; o aviso abaixo é sobre o Authenticode). No Windows, o SmartScreen avisa na primeira execução ("Mais informações" →
           "Executar assim mesmo"); no macOS, use Ajustes do Sistema → Privacidade e Segurança →
           "Abrir mesmo assim". Confira o download com o `SHA256SUMS.txt` ao lado. Detalhes e
           instruções de atualização no [README](https://github.com/LuizFer1/HubFinance#readme).

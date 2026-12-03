@@ -1,6 +1,6 @@
-//! Icone ao lado do relogio: tooltip e desenho conforme o estado do hub, e o menu Abrir /
-//! Conectar um celular / Copiar endereco / Desligar. A parte pura (texto, icone por estado,
-//! ids) e testada; a criacao do icone e so Windows.
+//! Icone ao lado do relogio: tooltip e desenho conforme o estado do hub, e o menu do design
+//! (Sistema): Abrir / Desligar ou Ligar hub / Iniciar com o Windows / Sair. A parte pura (texto,
+//! icone por estado, itens do menu, ids) e testada; a criacao do icone e so Windows.
 
 use crate::hub::snapshot::Status;
 
@@ -8,14 +8,101 @@ use crate::hub::snapshot::Status;
 #[cfg_attr(not(windows), allow(dead_code, reason = "so o codigo Windows usa"))]
 pub const MENU_OPEN: &str = "abrir";
 #[cfg_attr(not(windows), allow(dead_code, reason = "so o codigo Windows usa"))]
-pub const MENU_QUIT: &str = "desligar";
+pub const MENU_QUIT: &str = "sair";
 #[cfg_attr(not(windows), allow(dead_code, reason = "so o codigo Windows usa"))]
-pub const MENU_CONNECT: &str = "conectar";
+pub const MENU_STOP: &str = "desligar-hub";
 #[cfg_attr(not(windows), allow(dead_code, reason = "so o codigo Windows usa"))]
-pub const MENU_COPY_ADDRESS: &str = "copiar-endereco";
+pub const MENU_START: &str = "ligar-hub";
+#[cfg_attr(not(windows), allow(dead_code, reason = "so o codigo Windows usa"))]
+pub const MENU_AUTOSTART: &str = "iniciar-com-o-windows";
+const MENU_HEADER: &str = "cabecalho";
 
-/// Desenho do icone da bandeja. Tres e nao um por estado: no tamanho da barra (16 px) so um
-/// ponto de cor no canto se le, e o tooltip diz o resto.
+/// Uma linha do menu da bandeja. Dado puro: quem decide os itens e `menu_entries` (testada);
+/// a troca no `tray-icon` fica atras do trait `Desktop`, para teste nenhum criar menu Win32.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuEntry {
+    Item {
+        id: &'static str,
+        /// Com `\t` o Win32 alinha o que vem depois na coluna da direita (a "dica" cinza do
+        /// design); o menu nativo nao tem outro jeito de ter duas colunas.
+        label: String,
+        enabled: bool,
+        /// `Some` = item marcavel ("Iniciar com o Windows").
+        checked: Option<bool>,
+    },
+    Separator,
+}
+
+fn item(id: &'static str, label: &str) -> MenuEntry {
+    MenuEntry::Item {
+        id,
+        label: label.to_string(),
+        enabled: true,
+        checked: None,
+    }
+}
+
+/// Os itens do menu para o estado do hub. `autostart` e o que o sistema diz (`None` = sem a
+/// opcao: a linha nao aparece). Ligado, "Desligar hub" para o servidor e deixa o processo na
+/// bandeja; desligado (ou com falha), "Ligar hub" sobe de novo. "Conectar um celular" e "Copiar
+/// endereco" saem: o design os tirou e a tela Conexao tem o pareamento fixo.
+pub fn menu_entries(status: &Status, autostart: Option<bool>) -> Vec<MenuEntry> {
+    let header = |text: String| MenuEntry::Item {
+        id: MENU_HEADER,
+        label: text,
+        enabled: false,
+        checked: None,
+    };
+    let autostart_item = autostart.map(|on| MenuEntry::Item {
+        id: MENU_AUTOSTART,
+        label: "Iniciar com o Windows".to_string(),
+        enabled: true,
+        checked: Some(on),
+    });
+    let mut entries = Vec::new();
+    match status {
+        Status::Off | Status::Stopped | Status::Failed(_) => {
+            let text = if matches!(status, Status::Failed(_)) {
+                "Hub com erro"
+            } else {
+                "Hub desligado"
+            };
+            entries.push(header(text.to_string()));
+            entries.push(MenuEntry::Separator);
+            entries.push(item(MENU_START, "Ligar hub"));
+            entries.push(item(MENU_OPEN, "Abrir HubFinance"));
+            if let Some(a) = autostart_item {
+                entries.push(MenuEntry::Separator);
+                entries.push(a);
+            }
+            entries.push(MenuEntry::Separator);
+            entries.push(item(MENU_QUIT, "Sair"));
+        }
+        Status::Starting | Status::Running | Status::NoNetwork | Status::Stopping => {
+            let state = match status {
+                Status::Starting => "Iniciando",
+                Status::NoNetwork => "Hub ligado, sem rede",
+                Status::Stopping => "Desligando",
+                _ => "Hub ligado",
+            };
+            entries.push(header(format!("{} · {state}", crate::config::HUB_NAME)));
+            entries.push(MenuEntry::Separator);
+            entries.push(item(MENU_OPEN, "Abrir HubFinance"));
+            entries.push(item(MENU_STOP, "Desligar hub\tfica na bandeja"));
+            if let Some(a) = autostart_item {
+                entries.push(MenuEntry::Separator);
+                entries.push(a);
+            }
+            entries.push(MenuEntry::Separator);
+            entries.push(item(MENU_QUIT, "Sair\tdesliga o hub"));
+        }
+    }
+    entries
+}
+
+/// Desenho do icone da bandeja. Quatro estados, cada um com desenho para barra clara e para escura
+/// (ver `icon_file`): no tamanho da barra (16 px) so um ponto de cor no canto se le, e o
+/// tooltip diz o resto.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TrayIcon {
     /// O icone do programa, sem ponto.
@@ -25,6 +112,26 @@ pub enum TrayIcon {
     Attention,
     /// Ponto vermelho: o hub nao subiu; a janela mostra o erro.
     Error,
+    /// Servidor parado: o desenho some a 45%, sem ponto.
+    Off,
+}
+
+/// Nome do PNG embutido por estado **e** pelo tema da barra de tarefas. A barra e do Windows e
+/// pode divergir do tema do app: um desenho escuro sobre barra escura some, por isso os dois.
+/// `None` (o sistema nao diz) vale como barra escura, o padrao do Windows.
+#[cfg_attr(not(windows), allow(dead_code, reason = "so o codigo Windows usa"))]
+pub fn icon_file(kind: TrayIcon, taskbar_dark: Option<bool>) -> &'static str {
+    let dark = taskbar_dark.unwrap_or(true);
+    match (kind, dark) {
+        (TrayIcon::Normal, true) => "tray-on-dark.png",
+        (TrayIcon::Normal, false) => "tray-on-light.png",
+        (TrayIcon::Attention, true) => "tray-offline-dark.png",
+        (TrayIcon::Attention, false) => "tray-offline-light.png",
+        (TrayIcon::Error, true) => "tray-error-dark.png",
+        (TrayIcon::Error, false) => "tray-error-light.png",
+        (TrayIcon::Off, true) => "tray-off-dark.png",
+        (TrayIcon::Off, false) => "tray-off-light.png",
+    }
 }
 
 /// So o estado do nucleo decide. Aparelho removido com dados a decidir fica de fora: o "Depois"
@@ -34,6 +141,7 @@ pub fn icon_for(status: &Status) -> TrayIcon {
     match status {
         Status::NoNetwork => TrayIcon::Attention,
         Status::Failed(_) => TrayIcon::Error,
+        Status::Off => TrayIcon::Off,
         Status::Starting | Status::Running | Status::Stopping | Status::Stopped => TrayIcon::Normal,
     }
 }
@@ -50,7 +158,7 @@ pub fn tooltip(status: &Status, active_devices: usize) -> String {
         },
         Status::NoNetwork => "ligado, sem rede".to_string(),
         Status::Stopping => "desligando".to_string(),
-        Status::Stopped => "desligado".to_string(),
+        Status::Off | Status::Stopped => "desligado".to_string(),
         Status::Failed(_) => "com erro, abra para ver".to_string(),
     };
     format!("{} — {state}", crate::config::HUB_NAME)
@@ -61,29 +169,85 @@ pub use win::{Tray, copy_text, install};
 
 #[cfg(windows)]
 mod win {
-    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{
         Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     };
 
-    use super::{MENU_CONNECT, MENU_COPY_ADDRESS, MENU_OPEN, MENU_QUIT, TrayIcon as Kind, tooltip};
+    use super::{
+        MENU_AUTOSTART, MENU_OPEN, MENU_QUIT, MENU_START, MENU_STOP, MenuEntry, TrayIcon as Kind,
+        menu_entries, tooltip,
+    };
     use crate::desktop::{DesktopEvent, EventSender};
     use crate::hub::snapshot::Status;
 
-    /// 32 px: o Windows reduz para 16 na barra; o PNG e independente do `build.rs`
+    /// 32 px: o Windows reduz para 16 na barra; os PNG sao independentes do `build.rs`
     /// (o `winresource` so avisa quando falha, e ai `Icon::from_resource` nao acharia nada).
-    const ICON_PNG: &[u8] = include_bytes!("../../assets/icon/32x32.png");
-    /// Variantes com o ponto de estado, geradas por `scripts/gen-icon.py` e commitadas.
-    const ATTENTION_PNG: &[u8] = include_bytes!("../../assets/icon/tray-attention.png");
-    const ERROR_PNG: &[u8] = include_bytes!("../../assets/icon/tray-error.png");
+    /// Gerados por `scripts/gen-icon.py` e commitados; o teste `pngs_cobrem_icon_file` garante que
+    /// todo nome devolvido por `icon_file` esta aqui.
+    pub(super) const PNGS: [(&str, &[u8]); 8] = [
+        (
+            "tray-on-dark.png",
+            include_bytes!("../../assets/icon/tray-on-dark.png"),
+        ),
+        (
+            "tray-on-light.png",
+            include_bytes!("../../assets/icon/tray-on-light.png"),
+        ),
+        (
+            "tray-offline-dark.png",
+            include_bytes!("../../assets/icon/tray-offline-dark.png"),
+        ),
+        (
+            "tray-offline-light.png",
+            include_bytes!("../../assets/icon/tray-offline-light.png"),
+        ),
+        (
+            "tray-error-dark.png",
+            include_bytes!("../../assets/icon/tray-error-dark.png"),
+        ),
+        (
+            "tray-error-light.png",
+            include_bytes!("../../assets/icon/tray-error-light.png"),
+        ),
+        (
+            "tray-off-dark.png",
+            include_bytes!("../../assets/icon/tray-off-dark.png"),
+        ),
+        (
+            "tray-off-light.png",
+            include_bytes!("../../assets/icon/tray-off-light.png"),
+        ),
+    ];
 
-    /// Guarda o `TrayIcon`: o icone some quando a ultima copia e descartada. As tres imagens
-    /// sao decodificadas uma vez, no `install`: trocar de estado nao le PNG de novo.
+    /// Guarda o `TrayIcon`: o icone some quando a ultima copia e descartada. As oito imagens
+    /// (4 estados x 2 temas) sao decodificadas uma vez, no `install`: trocar de estado nao le PNG de novo.
     pub struct Tray {
         icon: TrayIcon,
-        normal: Icon,
-        attention: Icon,
-        error: Icon,
+        icons: Vec<(&'static str, Icon)>,
+    }
+
+    fn build_menu(entries: &[MenuEntry]) -> Result<Menu, String> {
+        let menu = Menu::new();
+        for entry in entries {
+            let added = match entry {
+                MenuEntry::Separator => menu.append(&PredefinedMenuItem::separator()),
+                MenuEntry::Item {
+                    id,
+                    label,
+                    enabled,
+                    checked: None,
+                } => menu.append(&MenuItem::with_id(*id, label, *enabled, None)),
+                MenuEntry::Item {
+                    id,
+                    label,
+                    enabled,
+                    checked: Some(on),
+                } => menu.append(&CheckMenuItem::with_id(*id, label, *enabled, *on, None)),
+            };
+            added.map_err(|e| format!("menu da bandeja: {e}"))?;
+        }
+        Ok(menu)
     }
 
     fn decode(png: &[u8]) -> Result<Icon, String> {
@@ -95,32 +259,39 @@ mod win {
             .map_err(|e| format!("icone da bandeja: {e}"))
     }
 
-    /// Chamar na thread principal, antes de `iced::daemon(..).run()`: a crate cria um HWND
-    /// oculto na thread chamadora e as mensagens dele sao entregues pelo laco do winit, que
-    /// roda nessa mesma thread. Os handlers rodam dentro desse laco e so empurram no canal.
-    pub fn install(tx: EventSender) -> Result<Tray, String> {
-        let normal = decode(ICON_PNG)?;
-        let attention = decode(ATTENTION_PNG)?;
-        let error = decode(ERROR_PNG)?;
+    /// Chamar na thread principal, antes de a GUI subir: a crate cria um HWND oculto na thread
+    /// que chama, e so o laco de mensagens dessa thread o atende. Se outra thread instalasse a
+    /// bandeja, nada entregaria os cliques. Os handlers so empurram no canal.
+    pub fn install(tx: EventSender, taskbar_dark: Option<bool>) -> Result<Tray, String> {
+        let icons = PNGS
+            .iter()
+            .map(|(name, bytes)| decode(bytes).map(|icon| (*name, icon)))
+            .collect::<Result<Vec<_>, _>>()?;
+        // Mesmo criterio do `set_icon`: o primeiro desenho ja sai no tema da barra, pois so ha
+        // nova troca quando o estado muda.
+        let first = super::icon_file(Kind::Normal, taskbar_dark);
+        let normal = icons
+            .iter()
+            .find(|(name, _)| *name == first)
+            .map(|(_, icon)| icon.clone())
+            .ok_or("icone da bandeja ausente")?;
 
-        let menu = Menu::new();
-        menu.append_items(&[
-            &MenuItem::with_id(MENU_OPEN, "Abrir o HubFinance", true, None),
-            &MenuItem::with_id(MENU_CONNECT, "Conectar um celular", true, None),
-            &MenuItem::with_id(MENU_COPY_ADDRESS, "Copiar endereço", true, None),
-            &PredefinedMenuItem::separator(),
-            &MenuItem::with_id(MENU_QUIT, "Desligar o hub", true, None),
-        ])
-        .map_err(|e| format!("menu da bandeja: {e}"))?;
+        // O primeiro menu ja sai no estado de partida; a UI o refaz a cada mudanca de status.
+        let menu = build_menu(&menu_entries(
+            &Status::Starting,
+            crate::desktop::autostart::is_enabled(),
+        ))?;
 
         let menu_tx = tx.clone();
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
             let message = if event.id == MENU_OPEN {
                 DesktopEvent::OpenWindow
-            } else if event.id == MENU_CONNECT {
-                DesktopEvent::ConnectPhone
-            } else if event.id == MENU_COPY_ADDRESS {
-                DesktopEvent::CopyAddress
+            } else if event.id == MENU_STOP {
+                DesktopEvent::StopServer
+            } else if event.id == MENU_START {
+                DesktopEvent::StartServer
+            } else if event.id == MENU_AUTOSTART {
+                DesktopEvent::ToggleAutostart
             } else if event.id == MENU_QUIT {
                 DesktopEvent::Quit
             } else {
@@ -149,12 +320,7 @@ mod win {
             .with_tooltip(tooltip(&Status::Starting, 0))
             .build()
             .map_err(|e| format!("bandeja: {e}"))?;
-        Ok(Tray {
-            icon,
-            normal,
-            attention,
-            error,
-        })
+        Ok(Tray { icon, icons })
     }
 
     impl Tray {
@@ -169,12 +335,28 @@ mod win {
             }
         }
 
+        /// Troca o menu inteiro: o conjunto de itens muda com o estado (Desligar x Ligar) e um
+        /// item ja criado nao troca de id. `false` = recusado; a UI tenta de novo.
+        pub fn set_menu(&self, entries: &[MenuEntry]) -> bool {
+            match build_menu(entries) {
+                Ok(menu) => {
+                    self.icon.set_menu(Some(Box::new(menu)));
+                    true
+                }
+                Err(e) => {
+                    tracing::warn!("{e}");
+                    false
+                }
+            }
+        }
+
         /// `false` = o sistema recusou (Explorer reiniciando, por exemplo).
-        pub fn set_icon(&self, kind: Kind) -> bool {
-            let icon = match kind {
-                Kind::Normal => &self.normal,
-                Kind::Attention => &self.attention,
-                Kind::Error => &self.error,
+        pub fn set_icon(&self, kind: Kind, taskbar_dark: Option<bool>) -> bool {
+            // Tema recebido da UI, que o le a cada tique: a barra pode mudar de tema com o hub
+            // ligado, e reler aqui deixaria o que a UI compara diferente do que desenhamos.
+            let name = super::icon_file(kind, taskbar_dark);
+            let Some((_, icon)) = self.icons.iter().find(|(n, _)| *n == name) else {
+                return false;
             };
             match self.icon.set_icon(Some(icon.clone())) {
                 Ok(()) => true,
@@ -186,8 +368,8 @@ mod win {
         }
     }
 
-    /// Texto na area de transferencia pelo Win32. Nao pelo iced: o `Clipboard` do iced_winit
-    /// nasce desconectado e volta a isso quando a janela fecha, e ai a escrita some calada; o
+    /// Texto na area de transferencia pelo Win32. Nao pelo toolkit: a area de transferencia dele
+    /// pode nascer desconectada e volta a isso quando a janela fecha, e ai a escrita some calada; o
     /// "Copiar endereco" da bandeja e justamente o caso sem janela.
     ///
     /// O bloco e alocado e preenchido **antes** de abrir a area: uma falha de memoria nao pode
@@ -262,6 +444,27 @@ mod win {
     }
 }
 
+#[cfg(all(test, windows))]
+mod win_tests {
+    use super::{TrayIcon, icon_file, win::PNGS};
+
+    /// Nome fora de `PNGS` faria `install` falhar ou `set_icon` devolver `false` para sempre.
+    #[test]
+    fn pngs_cobrem_icon_file() {
+        for kind in [
+            TrayIcon::Normal,
+            TrayIcon::Attention,
+            TrayIcon::Error,
+            TrayIcon::Off,
+        ] {
+            for dark in [None, Some(true), Some(false)] {
+                let name = icon_file(kind, dark);
+                assert!(PNGS.iter().any(|(n, _)| *n == name), "{name}");
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,6 +491,7 @@ mod tests {
         );
         assert_eq!(tooltip(&Status::Stopping, 1), "HubFinance — desligando");
         assert_eq!(tooltip(&Status::Stopped, 1), "HubFinance — desligado");
+        assert_eq!(tooltip(&Status::Off, 1), "HubFinance — desligado");
         assert_eq!(
             tooltip(&Status::Failed("porta ocupada".into()), 1),
             "HubFinance — com erro, abra para ver"
@@ -311,7 +515,14 @@ mod tests {
 
     #[test]
     fn ids_do_menu_sao_distintos_e_ascii() {
-        let ids = [MENU_OPEN, MENU_CONNECT, MENU_COPY_ADDRESS, MENU_QUIT];
+        let ids = [
+            MENU_OPEN,
+            MENU_QUIT,
+            MENU_STOP,
+            MENU_START,
+            MENU_AUTOSTART,
+            MENU_HEADER,
+        ];
         for (i, a) in ids.iter().enumerate() {
             assert!(a.is_ascii(), "{a}");
             for b in &ids[i + 1..] {
@@ -327,24 +538,153 @@ mod tests {
         assert_eq!(icon_for(&Status::NoNetwork), TrayIcon::Attention);
         assert_eq!(icon_for(&Status::Stopping), TrayIcon::Normal);
         assert_eq!(icon_for(&Status::Stopped), TrayIcon::Normal);
+        assert_eq!(icon_for(&Status::Off), TrayIcon::Off);
         assert_eq!(
             icon_for(&Status::Failed("porta ocupada".into())),
             TrayIcon::Error
         );
     }
 
-    /// As variantes existem, sao PNG do mesmo tamanho do icone e diferem dele: o
-    /// `include_bytes!` do codigo Windows e o script de geracao concordam no nome.
+    /// Todo estado x tema da barra tem PNG embutido, 32 px, e o nome vem de `icon_file`.
     #[test]
-    fn variantes_do_icone_estao_no_repo() {
+    fn icone_por_estado_e_tema_da_barra() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icon");
-        let normal = std::fs::read(dir.join("32x32.png")).unwrap();
-        for name in ["tray-attention.png", "tray-error.png"] {
-            let bytes = std::fs::read(dir.join(name)).unwrap();
-            assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "{name}");
-            // Largura e altura no IHDR (bytes 16..24, big-endian).
-            assert_eq!(&bytes[16..24], &normal[16..24], "{name}");
-            assert_ne!(bytes, normal, "{name}");
+        let mut seen = std::collections::HashSet::new();
+        for kind in [
+            TrayIcon::Normal,
+            TrayIcon::Attention,
+            TrayIcon::Error,
+            TrayIcon::Off,
+        ] {
+            for dark in [Some(true), Some(false)] {
+                let name = icon_file(kind, dark);
+                assert!(seen.insert(name), "{name} repetido");
+                let bytes = std::fs::read(dir.join(name)).unwrap();
+                assert!(
+                    bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
+                    "{name}"
+                );
+                assert_eq!(&bytes[16..24], &[0, 0, 0, 32, 0, 0, 0, 32], "{name}");
+            }
         }
+        assert_eq!(seen.len(), 8);
+    }
+
+    #[test]
+    fn barra_sem_resposta_vale_escura() {
+        for kind in [
+            TrayIcon::Normal,
+            TrayIcon::Error,
+            TrayIcon::Attention,
+            TrayIcon::Off,
+        ] {
+            assert_eq!(icon_file(kind, None), icon_file(kind, Some(true)));
+        }
+        assert_eq!(
+            icon_file(TrayIcon::Normal, Some(false)),
+            "tray-on-light.png"
+        );
+    }
+
+    fn labels(entries: &[MenuEntry]) -> Vec<String> {
+        entries
+            .iter()
+            .map(|e| match e {
+                MenuEntry::Separator => "---".to_string(),
+                MenuEntry::Item { label, .. } => label.clone(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn menu_ligado_tem_os_itens_do_design() {
+        let entries = menu_entries(&Status::Running, Some(false));
+        assert_eq!(
+            labels(&entries),
+            [
+                "HubFinance · Hub ligado",
+                "---",
+                "Abrir HubFinance",
+                "Desligar hub\tfica na bandeja",
+                "---",
+                "Iniciar com o Windows",
+                "---",
+                "Sair\tdesliga o hub",
+            ]
+        );
+        // So o cabecalho e desabilitado; so "Iniciar com o Windows" e marcavel.
+        for e in &entries {
+            if let MenuEntry::Item {
+                id,
+                enabled,
+                checked,
+                ..
+            } = e
+            {
+                assert_eq!(*enabled, *id != MENU_HEADER, "{id}");
+                assert_eq!(checked.is_some(), *id == MENU_AUTOSTART, "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn menu_desligado_oferece_ligar_hub() {
+        for status in [Status::Off, Status::Stopped, Status::Failed("x".into())] {
+            let entries = menu_entries(&status, Some(true));
+            let l = labels(&entries);
+            assert_eq!(l[2], "Ligar hub", "{status:?}");
+            assert_eq!(l[3], "Abrir HubFinance");
+            assert_eq!(l.last().map(String::as_str), Some("Sair"));
+            assert!(!l.iter().any(|t| t.starts_with("Desligar hub")));
+        }
+        assert_eq!(
+            labels(&menu_entries(&Status::Off, None))[0],
+            "Hub desligado"
+        );
+    }
+
+    #[test]
+    fn menu_marca_o_iniciar_com_o_windows_e_some_sem_suporte() {
+        let checked = |entries: &[MenuEntry]| {
+            entries.iter().find_map(|e| match e {
+                MenuEntry::Item {
+                    id: MENU_AUTOSTART,
+                    checked,
+                    ..
+                } => Some(*checked),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            checked(&menu_entries(&Status::Running, Some(true))),
+            Some(Some(true))
+        );
+        assert_eq!(
+            checked(&menu_entries(&Status::Off, Some(false))),
+            Some(Some(false))
+        );
+        assert_eq!(checked(&menu_entries(&Status::Running, None)), None);
+        assert_eq!(checked(&menu_entries(&Status::Off, None)), None);
+    }
+
+    #[test]
+    fn menu_nao_tem_mais_conectar_nem_copiar_endereco() {
+        for status in [Status::Running, Status::Off, Status::NoNetwork] {
+            for label in labels(&menu_entries(&status, Some(false))) {
+                assert!(!label.contains("Conectar"), "{label}");
+                assert!(!label.contains("Copiar"), "{label}");
+            }
+        }
+    }
+
+    #[test]
+    fn menu_diz_o_estado_no_cabecalho() {
+        let header = |s: Status| labels(&menu_entries(&s, None))[0].clone();
+        assert_eq!(
+            header(Status::NoNetwork),
+            "HubFinance · Hub ligado, sem rede"
+        );
+        assert_eq!(header(Status::Starting), "HubFinance · Iniciando");
+        assert_eq!(header(Status::Stopping), "HubFinance · Desligando");
     }
 }

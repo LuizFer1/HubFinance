@@ -34,7 +34,28 @@ pub enum Command {
     /// "Manter tudo" de um aparelho ja removido.
     KeepDeviceData(String),
     Assistant(AssistantCommand),
+    Update(UpdateCommand),
+    /// Fecha os listeners HTTPS/HTTP e mantem banco, dashboard e assistente: `Status::Off`.
+    StopServer,
+    /// Religa o servidor parado (`Starting` -> `Running`/`NoNetwork`).
+    StartServer,
+    /// "Tentar de novo" depois de `Failed`: refaz o boot com a mesma configuracao.
+    Restart,
+    /// O unico que termina a thread do nucleo.
     Shutdown,
+}
+
+/// Pedidos da atualizacao. O estado volta por `Snapshot.update`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateCommand {
+    /// Consulta agora, mesmo com a opcao desligada (acao explicita da pessoa).
+    Check,
+    /// Liga/desliga a consulta automatica. Sem `SetAuto(true)` o nucleo nunca consulta sozinho.
+    SetAuto(bool),
+    /// A janela nao conseguiu entregar o instalador ao auxiliar (motivo ja em portugues): o
+    /// nucleo mostra `Failed(motivo)`, escreve na atividade e nao volta a `Ready` por essa
+    /// versao ate uma consulta nova trazer outra. So o nucleo publica o estado de atualizacao.
+    InstallFailed(String),
 }
 
 /// Pedidos da tela Analise. O nucleo executa; o estado volta por `Snapshot.assistant`.
@@ -80,13 +101,26 @@ pub struct HubHandle {
 /// Cria a thread "nucleo" com um runtime tokio proprio e devolve os dois canais. A thread
 /// termina quando `Shutdown` e processado; `join` e opcional.
 ///
-/// Runtime proprio, e nao o executor do iced: o servidor nao deve depender do ciclo de vida
+/// Runtime proprio, e nao o executor da janela: o servidor nao deve depender do ciclo de vida
 /// da UI, e o desligamento ordenado fica explicito. `tokio::sync` funciona de qualquer
 /// executor, entao a ponte e so um canal.
 pub fn start(
     config: Config,
     secrets: Box<dyn SecretStore>,
 ) -> (HubHandle, std::thread::JoinHandle<()>) {
+    // Mesmo criterio de desenvolvimento do `main`: nunca consulta sozinho nesses casos.
+    let dev = cfg!(debug_assertions) || std::env::var_os("HUBFINANCE_DATA_DIR").is_some();
+    let updater = crate::update::client::Updater::system(&config.data_dir, dev);
+    start_with(config, secrets, updater)
+}
+
+/// `start` com o atualizador de fora: os testes passam um `fetch` em memoria, sem rede.
+pub fn start_with(
+    config: Config,
+    secrets: Box<dyn SecretStore>,
+    updater: crate::update::client::Updater,
+) -> (HubHandle, std::thread::JoinHandle<()>) {
+    let updater = std::sync::Arc::new(updater);
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
     let (snap_tx, snap_rx) = watch::channel(Snapshot {
         data_dir: config.data_dir.clone(),
@@ -99,7 +133,7 @@ pub fn start(
             .build()
         {
             Ok(runtime) => {
-                runtime.block_on(run::run(config, secrets, cmd_rx, snap_tx));
+                runtime.block_on(run::run(config, secrets, updater, cmd_rx, snap_tx));
                 // Descartar o runtime espera todo `spawn_blocking`; um `ListModels` preso numa
                 // conexao nao pode segurar a thread do nucleo depois do `Stopped`.
                 runtime.shutdown_timeout(Duration::from_secs(2));
@@ -138,6 +172,8 @@ mod tests {
             data_dir: dir.to_path_buf(),
             https_port: 0,
             http_port: 0,
+            // Loopback: o padrao (0.0.0.0) acenderia o alerta do Firewall a cada binario de teste.
+            bind_ip: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
         }
     }
 
@@ -152,7 +188,8 @@ mod tests {
             .build()
             .unwrap();
         rt.block_on(async {
-            tokio::time::timeout(limit, rx.wait_for(pred))
+            // Folga: com ~1500 testes em paralelo o boot de varios hubs (certificados) disputa a CPU.
+            tokio::time::timeout(limit * 6, rx.wait_for(pred))
                 .await
                 .expect("prazo esgotado esperando o snapshot")
                 .expect("nucleo terminou antes")
@@ -205,8 +242,11 @@ mod tests {
         let pairing = snap.pairing.unwrap();
         assert_eq!(pairing.token.len(), 6);
         assert!(pairing.qr_url.starts_with("http://"), "{}", pairing.qr_url);
+        // A porta em que o hub de fato escuta: com `?https=0` o app recusaria o QR em silencio.
         assert!(
-            pairing.qr_url.ends_with(&format!("/p/{}", pairing.token)),
+            pairing
+                .qr_url
+                .ends_with(&format!("/p/{}?https={}", pairing.token, snap.https_port)),
             "{}",
             pairing.qr_url
         );
@@ -236,6 +276,152 @@ mod tests {
         });
         join.join().unwrap();
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    fn fake_updater(
+        dir: &std::path::Path,
+        dev: bool,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> crate::update::client::Updater {
+        use crate::update::client::{Checker, Updater};
+        Updater {
+            checker: Checker {
+                api: "https://api.test/latest".into(),
+                folder: dir.join("updates"),
+                current: crate::update::release::Version::current(),
+                public_key: None,
+                can_install: true,
+                fetch: Box::new(move |_, _| {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(br#"{"tag_name":"v0.0.1","assets":[]}"#.to_vec())
+                }),
+            },
+            dev,
+            fail_mark: None,
+        }
+    }
+
+    fn count(calls: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> usize {
+        calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[test]
+    fn automatica_desligada_nunca_chama_fetch_e_so_o_check_explicito_consulta() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let dir = tempfile::tempdir().unwrap();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (mut handle, join) = start_with(
+            config(dir.path()),
+            Box::new(FakeSecretStore::default()),
+            fake_updater(dir.path(), false, calls.clone()),
+        );
+        wait_for(&mut handle.snapshot, Duration::from_secs(10), up);
+        // Nunca ligada, e depois desligada de forma explicita: a primeira consulta automatica
+        // (1 s nos testes) passaria bem dentro desta janela.
+        std::thread::sleep(Duration::from_millis(2500));
+        handle
+            .commands
+            .send(Command::Update(UpdateCommand::SetAuto(false)))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
+        assert_eq!(count(&calls), 0);
+        // O pedido explicito funciona mesmo desligada.
+        handle
+            .commands
+            .send(Command::Update(UpdateCommand::Check))
+            .unwrap();
+        wait_for(&mut handle.snapshot, Duration::from_secs(10), |s| {
+            s.update == snapshot::UpdateStatus::UpToDate
+        });
+        assert_eq!(count(&calls), 1);
+        // E depois dele a automatica continua desligada: nada de reagendamento.
+        std::thread::sleep(Duration::from_millis(2500));
+        assert_eq!(count(&calls), 1);
+        handle.commands.send(Command::Shutdown).unwrap();
+        join.join().unwrap();
+    }
+
+    #[test]
+    fn em_desenvolvimento_ligada_nunca_consulta_sozinha() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let dir = tempfile::tempdir().unwrap();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (mut handle, join) = start_with(
+            config(dir.path()),
+            Box::new(FakeSecretStore::default()),
+            fake_updater(dir.path(), true, calls.clone()),
+        );
+        wait_for(&mut handle.snapshot, Duration::from_secs(10), up);
+        handle
+            .commands
+            .send(Command::Update(UpdateCommand::SetAuto(true)))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
+        assert_eq!(count(&calls), 0);
+        handle
+            .commands
+            .send(Command::Update(UpdateCommand::Check))
+            .unwrap();
+        wait_for(&mut handle.snapshot, Duration::from_secs(10), |s| {
+            s.update == snapshot::UpdateStatus::UpToDate
+        });
+        assert_eq!(count(&calls), 1);
+        handle.commands.send(Command::Shutdown).unwrap();
+        join.join().unwrap();
+    }
+
+    #[test]
+    fn automatica_ligada_fora_de_dev_consulta_sozinha() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let dir = tempfile::tempdir().unwrap();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (mut handle, join) = start_with(
+            config(dir.path()),
+            Box::new(FakeSecretStore::default()),
+            fake_updater(dir.path(), false, calls.clone()),
+        );
+        wait_for(&mut handle.snapshot, Duration::from_secs(10), up);
+        handle
+            .commands
+            .send(Command::Update(UpdateCommand::SetAuto(true)))
+            .unwrap();
+        wait_for(&mut handle.snapshot, Duration::from_secs(15), |s| {
+            s.update == snapshot::UpdateStatus::UpToDate
+        });
+        assert_eq!(count(&calls), 1);
+        handle.commands.send(Command::Shutdown).unwrap();
+        join.join().unwrap();
+    }
+
+    #[test]
+    fn setauto_durante_boot_falho_sobrevive_ao_restart() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = config(dir.path());
+        // Um diretorio no lugar do arquivo do banco faz o `Store::open` falhar.
+        std::fs::create_dir_all(cfg.db_path()).unwrap();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (mut handle, join) = start_with(
+            cfg.clone(),
+            Box::new(FakeSecretStore::default()),
+            fake_updater(dir.path(), false, calls.clone()),
+        );
+        wait_for(&mut handle.snapshot, Duration::from_secs(10), |s| {
+            matches!(s.status, Status::Failed(_))
+        });
+        handle
+            .commands
+            .send(Command::Update(UpdateCommand::SetAuto(true)))
+            .unwrap();
+        std::fs::remove_dir_all(cfg.db_path()).unwrap();
+        handle.commands.send(Command::Restart).unwrap();
+        wait_for(&mut handle.snapshot, Duration::from_secs(10), up);
+        wait_for(&mut handle.snapshot, Duration::from_secs(15), |s| {
+            s.update == snapshot::UpdateStatus::UpToDate
+        });
+        assert_eq!(count(&calls), 1);
+        handle.commands.send(Command::Shutdown).unwrap();
+        join.join().unwrap();
     }
 
     // --- desconectar aparelho: apagar dados por area ---
@@ -341,6 +527,188 @@ mod tests {
             s.status == Status::Stopped
         });
         join.join().unwrap();
+    }
+
+    // --- parar, ligar e tentar de novo ---
+
+    fn off(snap: &Snapshot) -> bool {
+        snap.status == Status::Off
+    }
+
+    /// `GET /v1/info` por HTTPS confiando so na CA do hub: prova que o listener TLS atende de
+    /// verdade (handshake + rota), nao apenas que a porta aceita TCP.
+    fn https_info_status(data_dir: &std::path::Path, port: u16) -> Result<u16, String> {
+        https_get_status(data_dir, port, "/v1/info", None)
+    }
+
+    /// GET por HTTPS confiando so na CA do hub, com `Authorization: Bearer` opcional.
+    fn https_get_status(
+        data_dir: &std::path::Path,
+        port: u16,
+        path: &str,
+        bearer: Option<&str>,
+    ) -> Result<u16, String> {
+        let pem = std::fs::read(data_dir.join("tls").join("ca.crt")).map_err(|e| e.to_string())?;
+        let ca = ureq::tls::Certificate::from_pem(&pem).map_err(|e| e.to_string())?;
+        let tls = ureq::tls::TlsConfig::builder()
+            .root_certs(ureq::tls::RootCerts::new_with_certs(&[ca]))
+            .build();
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .tls_config(tls)
+            .proxy(None)
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(10)))
+            .build()
+            .into();
+        let mut req = agent.get(format!("https://localhost:{port}{path}"));
+        if let Some(key) = bearer {
+            req = req.header("Authorization", format!("Bearer {key}"));
+        }
+        req.call()
+            .map(|r| r.status().as_u16())
+            .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn parar_libera_a_porta_e_ligar_de_novo_aceita_conexao() {
+        let dir = tempfile::tempdir().unwrap();
+        // Aparelho pareado antes de subir: depois de religar, a chave dele precisa continuar
+        // valendo (mesmo banco, mesmas chaves), o que `/v1/info` publico nao prova.
+        let key = "chave-de-teste-do-aparelho";
+        {
+            let store = crate::store::Store::open(&dir.path().join("hub.sqlite")).unwrap();
+            store
+                .upsert_device(
+                    "01HZZZZZZZZZZZZZZZZZZZZZD1",
+                    "Aparelho de teste",
+                    &crate::pairing::key::hash_key(key),
+                    None,
+                    "2026-01-01T00:00:00Z",
+                )
+                .unwrap();
+        }
+        let (mut handle, join, snap) = run_hub(dir.path());
+        let http_addr = std::net::SocketAddr::from(([127, 0, 0, 1], snap.http_port));
+        let https_addr = std::net::SocketAddr::from(([127, 0, 0, 1], snap.https_port));
+        assert!(std::net::TcpStream::connect(http_addr).is_ok());
+        assert_eq!(https_info_status(dir.path(), snap.https_port), Ok(200));
+        assert_eq!(
+            https_get_status(dir.path(), snap.https_port, "/v1/me", Some(key)),
+            Ok(200)
+        );
+
+        handle.commands.send(Command::StopServer).unwrap();
+        let snap = wait_for(&mut handle.snapshot, Duration::from_secs(15), off);
+        assert_eq!(snap.epoch.len(), 26, "banco e epoca seguem de pe");
+        // As DUAS portas fecharam de verdade: ninguem atende e da para ocupa-las.
+        assert!(std::net::TcpStream::connect(http_addr).is_err());
+        assert!(std::net::TcpStream::connect(https_addr).is_err());
+        assert!(std::net::TcpListener::bind(http_addr).is_ok());
+        assert!(std::net::TcpListener::bind(https_addr).is_ok());
+
+        // Com o servidor parado emitir codigo nao faz nada (ninguem alcanca a porta).
+        handle.commands.send(Command::IssuePairingToken).unwrap();
+        handle.commands.send(Command::StartServer).unwrap();
+        let snap = wait_for(&mut handle.snapshot, Duration::from_secs(15), up);
+        assert!(
+            snap.pairing.is_none(),
+            "codigo da sessao anterior nao sobrevive"
+        );
+        let http_addr = std::net::SocketAddr::from(([127, 0, 0, 1], snap.http_port));
+        assert!(std::net::TcpStream::connect(http_addr).is_ok());
+        // O HTTPS volta a atender (handshake com a CA + rota publica do protocolo de sync).
+        assert_eq!(https_info_status(dir.path(), snap.https_port), Ok(200));
+        // Rota autenticada: o router religado usa o mesmo banco e as mesmas chaves.
+        assert_eq!(
+            https_get_status(dir.path(), snap.https_port, "/v1/me", Some(key)),
+            Ok(200)
+        );
+        assert_eq!(
+            https_get_status(dir.path(), snap.https_port, "/v1/me", Some("chave-errada")),
+            Ok(401)
+        );
+        handle.commands.send(Command::IssuePairingToken).unwrap();
+        wait_for(&mut handle.snapshot, Duration::from_secs(15), |s| {
+            s.pairing.is_some()
+        });
+        stop(handle, join);
+    }
+
+    #[test]
+    fn parar_duas_vezes_e_ligar_com_o_servidor_de_pe_nao_fazem_nada() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut handle, join, before) = run_hub(dir.path());
+        let count =
+            |snap: &Snapshot, text: &str| snap.activity.iter().filter(|a| a.text == text).count();
+        let ligado_antes = count(&before, "Hub ligado");
+        let desligado_antes = count(&before, "Hub desligado");
+        handle.commands.send(Command::StartServer).unwrap();
+        handle.commands.send(Command::StopServer).unwrap();
+        handle.commands.send(Command::StopServer).unwrap();
+        // Sentinela com efeito observavel: o StartServer final religa o servidor, e so entao o
+        // `up` prova que os dois Stop (e o Start de pe) ja foram processados, na ordem.
+        // O `up` do snapshot atual ainda vale ate o primeiro Stop ser processado: espera o `off`
+        // antes, para o proximo `up` ser o do religar.
+        wait_for(&mut handle.snapshot, Duration::from_secs(15), off);
+        handle.commands.send(Command::StartServer).unwrap();
+        let snap = wait_for(&mut handle.snapshot, Duration::from_secs(15), up);
+        assert_eq!(
+            count(&snap, "Hub desligado"),
+            desligado_antes + 1,
+            "segundo StopServer nao duplica"
+        );
+        assert_eq!(
+            count(&snap, "Hub ligado"),
+            ligado_antes + 1,
+            "StartServer de pe nao religa; so o ultimo liga"
+        );
+        // As portas podem mudar: o religar final pede portas efemeras de novo. O que importa e
+        // que o servidor voltou de pe, com as duas portas atendendo.
+        assert!(
+            std::net::TcpStream::connect(std::net::SocketAddr::from((
+                [127, 0, 0, 1],
+                snap.http_port
+            )))
+            .is_ok()
+        );
+        stop(handle, join);
+    }
+
+    #[test]
+    fn restart_depois_de_failed_sobe_quando_a_porta_libera() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let dir = tempfile::tempdir().unwrap();
+        // Porta ocupada por este teste: o boot cai em `Failed("Porta N em uso")`.
+        let squatter = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = squatter.local_addr().unwrap().port();
+        let mut cfg = config(dir.path());
+        cfg.https_port = port;
+        let (mut handle, join) = start(cfg, Box::new(FakeSecretStore::default()));
+        let snap = wait_for(&mut handle.snapshot, Duration::from_secs(15), |s| {
+            matches!(s.status, Status::Failed(_))
+        });
+        assert_eq!(snap.status, Status::Failed(format!("Porta {port} em uso")));
+
+        // Ainda ocupada: tentar de novo falha de novo (cada tentativa deixa uma entrada de erro
+        // no log) e o nucleo continua respondendo.
+        let erros = |s: &Snapshot| {
+            s.activity
+                .iter()
+                .filter(|a| a.text == format!("Porta {port} em uso"))
+                .count()
+        };
+        let antes = erros(&snap);
+        handle.commands.send(Command::Restart).unwrap();
+        let snap = wait_for(&mut handle.snapshot, Duration::from_secs(15), |s| {
+            erros(s) > antes
+        });
+        assert!(matches!(snap.status, Status::Failed(_)));
+
+        drop(squatter);
+        handle.commands.send(Command::Restart).unwrap();
+        let snap = wait_for(&mut handle.snapshot, Duration::from_secs(15), up);
+        assert_eq!(snap.https_port, port);
+        stop(handle, join);
     }
 
     fn view<'a>(snap: &'a Snapshot, id: &str) -> &'a snapshot::DeviceView {

@@ -73,6 +73,20 @@ pub fn issuer(ca: &Ca) -> Result<Issuer<'static, KeyPair>, TlsError> {
     Ok(Issuer::from_ca_cert_pem(&ca.cert_pem, key)?)
 }
 
+/// Impressao digital da CA: SHA-256 do DER, hex maiusculo separado por `:`. E o que o dono
+/// compara com a que o celular mostra ao instalar o certificado; qualquer outro formato nao
+/// bateria olho no olho. `None` se o PEM nao for um certificado legivel.
+pub fn fingerprint(cert_pem: &str) -> Option<String> {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+    use sha2::{Digest, Sha256};
+
+    let der = CertificateDer::from_pem_slice(cert_pem.as_bytes()).ok()?;
+    let digest = Sha256::digest(der.as_ref());
+    let hex: Vec<String> = digest.iter().map(|b| format!("{b:02X}")).collect();
+    Some(hex.join(":"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,5 +178,27 @@ mod tests {
         assert!(ca.cert_pem.starts_with("-----BEGIN CERTIFICATE-----"));
         assert!(KeyPair::from_pem(&ca.key_pem).is_ok());
         assert!(issuer(&ca).is_ok());
+    }
+
+    #[test]
+    fn impressao_digital_tem_32_bytes_em_hex_maiusculo_com_dois_pontos() {
+        let ca = generate_ca(OffsetDateTime::now_utc()).unwrap();
+        let fp = fingerprint(&ca.cert_pem).unwrap();
+        let parts: Vec<&str> = fp.split(':').collect();
+        assert_eq!(parts.len(), 32);
+        assert!(parts.iter().all(|p| {
+            p.len() == 2
+                && p.chars()
+                    .all(|c| c.is_ascii_digit() || ('A'..='F').contains(&c))
+        }));
+        // Estavel para o mesmo certificado, e diferente entre CAs.
+        assert_eq!(fingerprint(&ca.cert_pem).unwrap(), fp);
+        let other = generate_ca(OffsetDateTime::now_utc()).unwrap();
+        assert_ne!(fingerprint(&other.cert_pem).unwrap(), fp);
+    }
+
+    #[test]
+    fn impressao_digital_de_pem_invalido_e_none() {
+        assert_eq!(fingerprint("nao e pem"), None);
     }
 }

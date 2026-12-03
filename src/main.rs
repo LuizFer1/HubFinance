@@ -8,6 +8,7 @@ mod assistant;
 mod config;
 mod dashboard;
 mod desktop;
+mod gui;
 mod hub;
 mod logging;
 mod pairing;
@@ -15,9 +16,25 @@ mod protocol;
 mod server;
 mod store;
 mod tls;
-mod ui;
+mod ui_model;
+mod update;
 
-fn main() -> iced::Result {
+fn main() -> std::process::ExitCode {
+    // Modo auxiliar da atualizacao (copia do hub em %TEMP%): antes de config, log, mutex e
+    // janela, senao subiria um segundo hub de dentro de %TEMP% enquanto o instalador roda.
+    match desktop::args::parse_install_update(std::env::args().skip(1)) {
+        Ok(Some(args)) => {
+            return match update::install::run(&args) {
+                Ok(()) => std::process::ExitCode::SUCCESS,
+                Err(_) => std::process::ExitCode::FAILURE,
+            };
+        }
+        Ok(None) => {}
+        Err(err) => {
+            eprintln!("HubFinance: {err}");
+            return std::process::ExitCode::FAILURE;
+        }
+    }
     // Lido antes de criar qualquer thread: em Unix o `time` so le o fuso com um unico thread
     // vivo. Sem ele, a janela e o arquivo de log mostram horas em UTC.
     let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
@@ -33,7 +50,7 @@ fn main() -> iced::Result {
     // E o que faz "desligar a opcao" valer mesmo com um valor `Run` esquecido.
     let mode = desktop::args::boot_mode(launch, desktop::autostart::is_enabled());
     if mode == desktop::args::BootMode::Exit {
-        return Ok(());
+        return std::process::ExitCode::SUCCESS;
     }
     // Depois do config porque o arquivo mora no `data_dir`; antes de tudo o mais para que
     // qualquer aviso do boot ja caia no arquivo.
@@ -43,11 +60,12 @@ fn main() -> iced::Result {
         Ok(instance) => Some(instance),
         Err(desktop::instance::InstanceError::AlreadyRunning) => {
             tracing::info!("ja ha um hub aberto para esta pasta; pedindo a janela dele");
-            // Aberto pelo Windows em cima de um hub que ja roda: so sai, sem puxar janela.
-            if !launch.autostart {
+            // Aberto pelo Windows (ou com `--background`) em cima de um hub que ja roda: so sai,
+            // sem puxar janela.
+            if !launch.autostart && !launch.background {
                 desktop::instance::notify_running(&config.data_dir);
             }
-            return Ok(());
+            return std::process::ExitCode::SUCCESS;
         }
         Err(err) => {
             // Sem a garantia de instancia unica o hub ainda funciona; so avisa.
@@ -86,16 +104,23 @@ fn main() -> iced::Result {
     if let Some(instance) = &instance {
         instance.watch(events_tx.clone());
     }
-    // Bandeja na thread principal, antes do laco do winit (que bombeia as mensagens dela).
+    // Bandeja na thread principal e antes da GUI: so o laco dela entrega os cliques da bandeja.
     let desktop = desktop::install(events_tx);
     let open_window = desktop::args::opens_window(mode, desktop.has_tray());
     let prefs_dir = config.data_dir.clone();
     // Chave do OpenRouter: DPAPI no Windows (ver `desktop::secret`).
     let secrets = desktop::secret::system(&config.data_dir);
     let (handle, _nucleo) = hub::start(config, secrets);
+    // O nucleo nasce com a consulta automatica desligada: so liga com o que a pessoa escolheu
+    // (ou o padrao). Em desenvolvimento ele ignora o pedido (`auto_check_allowed`).
+    let _ = handle
+        .commands
+        .send(hub::Command::Update(hub::UpdateCommand::SetAuto(
+            prefs.auto_update.unwrap_or(config::AUTO_UPDATE_DEFAULT),
+        )));
     // `instance` (mutex e evento) vive ate o fim de `main`, e o kernel so solta os handles
     // quando o processo acaba: a segunda execucao so passa depois disso.
-    ui::run(
+    gui::run(
         handle,
         offset,
         prefs,
@@ -103,5 +128,6 @@ fn main() -> iced::Result {
         desktop,
         events_rx,
         open_window,
-    )
+    );
+    std::process::ExitCode::SUCCESS
 }

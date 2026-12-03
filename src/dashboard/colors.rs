@@ -55,11 +55,6 @@ pub const TOKENS: [&str; 12] = [
 ];
 pub const NEUTRAL_TOKEN: &str = "slate";
 
-pub const INCOME: Pair = pair(0x75d5a0, 0x309564);
-pub const INCOME_FG: Pair = pair(0x7bdca6, 0x14764a);
-pub const EXPENSE: Pair = pair(0xf28885, 0xca5556);
-pub const EXPENSE_FG: Pair = pair(0xfb9795, 0xaf3c40);
-
 fn token_pair(token: &str) -> Option<Pair> {
     Some(match token {
         "slate" => pair(0xb2b6ca, 0x75798c),
@@ -103,22 +98,6 @@ pub fn color_name(token: &str) -> &'static str {
         "fuchsia" => "Magenta",
         _ => "Cinza",
     }
-}
-
-/// Mistura por canal em sRGB; o iced nao tem `color-mix`. Pre-misturar sobre a superficie e o
-/// que o README do handoff pede para o tile de categoria (18 %) e a tag da pessoa (16 %).
-pub fn mix(base: Rgb, over: Rgb, amount: f32) -> Rgb {
-    let t = amount.clamp(0.0, 1.0);
-    let channel = |a: u8, b: u8| -> u8 {
-        let v = f32::from(a) + (f32::from(b) - f32::from(a)) * t;
-        // `round` arredonda o meio para longe do zero: 127,5 -> 128.
-        v.round().clamp(0.0, 255.0) as u8
-    };
-    Rgb(
-        channel(base.0, over.0),
-        channel(base.1, over.1),
-        channel(base.2, over.2),
-    )
 }
 
 #[cfg(test)]
@@ -165,28 +144,5 @@ mod tests {
         assert_eq!(color_name("red"), "Coral");
         assert_eq!(color_name("slate"), "Cinza");
         assert_eq!(color_name("x"), "Cinza");
-    }
-
-    #[test]
-    fn receita_e_despesa() {
-        assert_eq!(INCOME.dark, Rgb(0x75, 0xd5, 0xa0));
-        assert_eq!(INCOME.light, Rgb(0x30, 0x95, 0x64));
-        assert_eq!(INCOME_FG.get(Mode::Dark), Rgb(0x7b, 0xdc, 0xa6));
-        assert_eq!(EXPENSE.get(Mode::Light), Rgb(0xca, 0x55, 0x56));
-        assert_eq!(EXPENSE_FG.light, Rgb(0xaf, 0x3c, 0x40));
-    }
-
-    #[test]
-    fn mistura_nos_extremos_e_no_meio() {
-        let a = Rgb(0x23, 0x25, 0x32);
-        let b = Rgb(0xe0, 0x93, 0xcf);
-        assert_eq!(mix(a, b, 0.0), a);
-        assert_eq!(mix(a, b, 1.0), b);
-        assert_eq!(
-            mix(Rgb(0, 0, 0), Rgb(255, 255, 255), 0.5),
-            Rgb(128, 128, 128)
-        );
-        // Fora de [0, 1] satura em vez de extrapolar.
-        assert_eq!(mix(a, b, 2.0), b);
     }
 }

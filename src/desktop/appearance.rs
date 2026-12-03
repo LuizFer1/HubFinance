@@ -1,11 +1,10 @@
 //! Tema do sistema (escuro ou claro), para a preferencia "Sistema" da janela.
 //!
-//! Lido do registro, e nao do `system::theme_changes` do iced. No Windows o winit 0.30 decide o
-//! tema por `ShouldAppsUseDarkMode` (uxtheme, ordinal 132, nao documentado) sem chamar antes
-//! `RefreshImmersiveColorPolicyState`, entao o `ThemeChanged` que vira `theme_changes` nao chega
-//! ou chega com o valor anterior. O `AppsUseLightTheme` do registro e o que o proprio Windows
-//! grava ao trocar o tema: e a fonte confiavel, e a UI o consulta a cada tique. Onde o registro
-//! nao responde (fora do Windows), vale a assinatura do iced.
+//! Lido do registro, nao de uma API de tema nao documentada (`ShouldAppsUseDarkMode`, uxtheme
+//! ordinal 132), que sem `RefreshImmersiveColorPolicyState` antes devolve o valor anterior. O
+//! `AppsUseLightTheme` do registro e o que o proprio Windows grava ao trocar o tema: e a fonte
+//! confiavel, e a UI o consulta a cada tique. Fora do Windows ninguem escuta o sistema: `None`
+//! e o tema fica no que o usuario escolheu.
 
 /// `true` = escuro; `None` = o sistema nao diz (fora do Windows, ou valor ausente).
 #[cfg(all(windows, not(test)))]
@@ -17,6 +16,21 @@ pub fn system_dark() -> Option<bool> {
 /// dependeria do tema de quem roda). Quem precisa de um valor usa o `Fake`.
 #[cfg(any(not(windows), test))]
 pub fn system_dark() -> Option<bool> {
+    None
+}
+
+/// Tema da **barra de tarefas** (`SystemUsesLightTheme`), que no Windows e independente do dos
+/// aplicativos: o icone da bandeja precisa do desenho que contrasta com ela. `true` = escura;
+/// `None` = o sistema nao diz (fora do Windows, ou valor ausente), tratado como escura.
+#[cfg(all(windows, not(test)))]
+pub fn taskbar_dark() -> Option<bool> {
+    win::read_light_flag("SystemUsesLightTheme").map(|light| !light)
+}
+
+/// Fora do Windows e em teste: nunca le o registro (ver `system_dark`).
+#[cfg(any(not(windows), test))]
+#[cfg_attr(not(windows), allow(dead_code, reason = "so o codigo Windows usa"))]
+pub fn taskbar_dark() -> Option<bool> {
     None
 }
 
@@ -34,8 +48,12 @@ mod win {
     const VALUE_NAME: &str = "AppsUseLightTheme";
 
     pub fn apps_use_light_theme() -> Option<bool> {
+        read_light_flag(VALUE_NAME)
+    }
+
+    pub fn read_light_flag(value_name: &str) -> Option<bool> {
         let sub = wide(PERSONALIZE_KEY);
-        let name = wide(VALUE_NAME);
+        let name = wide(value_name);
         let mut value = 0u32;
         let mut size = u32::try_from(std::mem::size_of::<u32>()).ok()?;
         // SAFETY: ponteiros validos pelo tempo da chamada; `value` tem os 4 bytes que `size`

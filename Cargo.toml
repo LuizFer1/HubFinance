@@ -1,6 +1,6 @@
 [package]
 name = "hub_finance"
-version = "1.5.0"
+version = "1.6.0"
 edition = "2024"
 description = "Hub de sync opcional do HomeFinance, so na rede local"
 license = "MIT"
@@ -8,7 +8,6 @@ authors = ["Luiz Fernando"]
 repository = "https://github.com/LuizFer1/HubFinance"
 
 [dependencies]
-iced = { version = "0.14", features = ["qr_code", "canvas", "image", "markdown"] }
 base64 = "0.23"
 axum = "0.8"
 axum-server = { version = "0.8", default-features = false, features = ["tls-rustls-no-provider"] }
@@ -21,8 +20,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ulid = "3"
 sha2 = "0.11"
+# QR do pareamento: so a matriz de modulos, que a interface pinta (nivel M). Sem features:
+# sem svg/image.
+qrcode = { version = "0.14", default-features = false }
 rand = "0.10"
 hex = "0.4"
+# Unica dependencia nova da atualizacao (spec §10): verifica a assinatura do instalador. Sem
+# `std`/`rand_core`: so precisa de `verify_strict` e de assinar nos exemplos.
+ed25519-dalek = { version = "3", default-features = false, features = ["fast"] }
 directories = "6"
 local-ip-address = "0.6"
 time = { version = "0.3", features = ["formatting", "parsing", "macros", "local-offset"] }
@@ -33,30 +38,43 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "time"] }
 tracing-appender = "0.2"
 open = "5"
 # Le os eventos do Markdown das respostas para a mascara de "Ocultar valores" conferir o texto
-# desenhado, tabelas inclusive (o iced nao expoe as celulas). Ja vem na arvore pelo `markdown`
-# do iced; mesma versao do lock.
+# desenhado, tabelas inclusive (o Markdown pronto de uma biblioteca de widgets nao expoe as
+# celulas). Sem features: so o analisador de eventos.
 pulldown-cmark = { version = "0.12.2", default-features = false }
 # Cliente HTTP do assistente (Ollama local e OpenRouter). Bloqueante e pequeno: roda em
 # `spawn_blocking`. A feature `rustls` do ureq ja usa ring (mesmo provedor do servidor) e traz
 # os certificados raiz embutidos (webpki-roots), sem aws-lc-rs nem depender do sistema.
 ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+# GPUI (interface nova, migracao da spec 2026-11-28). Versao exata: a API e pre-1.0 e o crate e
+# de uma pessoa; subir de versao e tarefa propria.
+gpui = { package = "gpui-pre", version = "=0.3.14" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14" }
+gpui-component = { version = "=0.11.0" }
 
 [dev-dependencies]
 tempfile = "3"
+# TestAppContext: monta a tela do dashboard sem janela de verdade (Tarefa 19).
+gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
-# Le a tabela `name` das fontes vendorizadas no teste; ja vem na arvore pelo iced (fontdb).
+# Le a tabela `name` das fontes vendorizadas no teste (confere os nomes de familia).
 ttf-parser = "0.25"
 # Teste do caminho `log` -> `tracing` do ureq; as duas ja vem na arvore (tracing-subscriber, ureq).
 log = "0.4"
 tracing-log = "0.2"
+
+# O backend DirectX do GPUI, em debug, pede a camada de depuracao do DXGI; sem o recurso
+# "Ferramentas Graficas" do Windows isso loga ERROR (0x887A002D) a cada boot, o que quebraria o
+# criterio "log sem ERROR" do smoke. Sem debug-assertions so neste crate: o resto continua igual.
+[profile.dev.package.gpui-pre-windows]
+debug-assertions = false
 
 # Bandeja, instancia unica e chave Run: so no Windows. A tray-icon no Linux exige GTK e
 # libayatana-appindicator em tempo de build (e no .deb/AppImage), e o release.yml compila os
 # tres sistemas; fora do Windows o hub continua sem bandeja (fechar a janela desliga).
 [target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.26", default-features = false }
-# Decodifica o PNG do icone da bandeja; ja esta na arvore pela feature `image` do iced.
+# Decodifica o PNG do icone da bandeja.
 image = { version = "0.25", default-features = false, features = ["png"] }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
@@ -83,7 +101,7 @@ winresource = "0.1"
 product-name = "HubFinance"
 identifier = "io.github.luizfer1.hubfinance"
 description = "Hub de sync opcional do HomeFinance, so na rede local"
-long-description = "Guarda e retransmite as linhas que os celulares com HomeFinance enviam, mostra um dashboard somente leitura e pareia aparelhos. Nada sai da rede local, a menos que o usuario ligue a analise na nuvem."
+long-description = "Guarda e retransmite as linhas que os celulares com HomeFinance enviam, mostra um dashboard somente leitura e pareia aparelhos. Nada sai da rede local, a menos que o usuario ligue a analise na nuvem ou a atualizacao automatica."
 homepage = "https://github.com/LuizFer1/HubFinance"
 authors = ["Luiz Fernando"]
 publisher = "Luiz Fernando"
@@ -111,21 +129,20 @@ installer-mode = "currentUser"
 [package.metadata.packager.deb]
 package-name = "hubfinance"
 section = "utils"
-# O winit, o wgpu e o softbuffer abrem estas bibliotecas por dlopen em tempo de execucao, entao
-# nada aparece no `ldd` do binario e o dpkg nao deduziria. Sem elas a janela nao abre: X11 e
-# Wayland (janela e teclado), Vulkan e EGL (wgpu; sem eles cai no renderizador por software).
+# O GPUI abre algumas destas bibliotecas por dlopen em tempo de execucao, entao nem tudo aparece
+# no `ldd` do binario e o dpkg nao deduziria. E o par runtime dos pacotes `-dev` que o CI instala:
+# X11/XCB e xkbcommon (janela e teclado), Wayland, fontconfig e freetype (texto) e Vulkan (desenho;
+# sem ele a janela nao abre).
 depends = [
   "libc6",
   "libgcc-s1",
   "libx11-6",
   "libx11-xcb1",
   "libxcb1",
-  "libxcursor1",
-  "libxrandr2",
-  "libxi6",
   "libxkbcommon0",
   "libxkbcommon-x11-0",
   "libwayland-client0",
+  "libfontconfig1",
+  "libfreetype6",
   "libvulkan1",
-  "libegl1",
 ]

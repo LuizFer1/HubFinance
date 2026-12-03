@@ -228,6 +228,8 @@ impl AssistantService {
         self.listing_target = Some(d.clone());
         self.listing_in_flight = self.listing_in_flight.saturating_add(1);
         self.view.listing = true;
+        // O tempo da lista anterior nao pode ficar ao lado de um teste que ainda nao respondeu.
+        self.view.models_took_ms = None;
         let provider = OpenAiCompatible::new(
             d.clone(),
             None,
@@ -249,6 +251,14 @@ impl AssistantService {
         };
         self.view.models = Some(r.map_err(|e| e.to_string()));
         self.view.models_port = Some(*port);
+    }
+
+    /// Quanto o teste de `listed` levou. So vale para o pedido que ainda e o ultimo (o mesmo
+    /// criterio de `set_models`), senao o tempo de uma porta antiga apareceria na lista nova.
+    pub fn set_models_took(&mut self, listed: &Destination, took: std::time::Duration) {
+        if self.listing_target.as_ref() == Some(listed) {
+            self.view.models_took_ms = Some(u64::try_from(took.as_millis()).unwrap_or(u64::MAX));
+        }
     }
 
     /// O usuario viu a previa e aprovou o envio da conversa `id` para a nuvem. Vale so se `id`
@@ -330,11 +340,22 @@ impl AssistantService {
         if self.view.busy {
             return;
         }
+        // "Mostrar o resumo antes de enviar": a mensagem entra na conversa mas `prepare_send` nao
+        // monta nada ate a pessoa ver a previa e aprovar (a mesma porta do primeiro envio).
+        let preview_again = self.view.settings.cloud.preview_every_message
+            && self
+                .view
+                .settings
+                .destination()
+                .is_some_and(|d| d.is_cloud());
         let Some(open) = self.view.open.as_mut() else {
             return;
         };
         let m = user_message(text);
         open.messages.push(m.clone());
+        if preview_again {
+            open.needs_cloud_consent = true;
+        }
         let id = open.id.clone();
         self.persist_message(&id, &m);
     }
@@ -499,7 +520,9 @@ impl AssistantService {
         self.persist_message(&inflight.conversation_id, &msg);
     }
 
-    /// "Tentar de novo": tira a ultima mensagem de erro e reenvia.
+    /// "Tentar de novo" / "Gerar de novo": tira a ultima mensagem de erro, ou a resposta cortada
+    /// por "Parar", e reenvia. Sem tirar a cortada o modelo receberia a resposta pela metade como
+    /// se fosse dele e a nova viria colada atras dela.
     pub fn drop_last_error(&mut self) {
         if self.view.busy {
             return;
@@ -507,11 +530,9 @@ impl AssistantService {
         let Some(open) = self.view.open.as_mut() else {
             return;
         };
-        if !open
-            .messages
-            .last()
-            .is_some_and(|m| m.role == MessageRole::Error)
-        {
+        if !open.messages.last().is_some_and(|m| {
+            m.role == MessageRole::Error || (m.role == MessageRole::Assistant && m.interrupted)
+        }) {
             return;
         }
         let Some(dropped) = open.messages.pop() else {
@@ -767,6 +788,28 @@ mod tests {
     }
 
     #[test]
+    fn gerar_de_novo_descarta_a_resposta_interrompida() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = svc(dir.path());
+        s.new_conversation(Book::Personal, "t".into(), "ENV".into());
+        let mut p = FakeProvider::answering(&["a", "b", "c"]);
+        p.cancel_after = Some(1);
+        run(&mut s, &p);
+        let open = s.view().open.clone().unwrap();
+        assert_eq!(open.messages.len(), 2);
+        assert!(open.messages[1].interrupted);
+        s.drop_last_error();
+        assert_eq!(s.view().open.as_ref().unwrap().messages.len(), 1);
+        let ok = FakeProvider::answering(&["ok"]);
+        run(&mut s, &ok);
+        // Sistema + a pergunta; a resposta cortada nao volta ao modelo.
+        assert_eq!(ok.seen.lock().unwrap()[0].messages.len(), 2);
+        let open = s.view().open.clone().unwrap();
+        assert_eq!(open.messages.len(), 2);
+        assert_eq!(open.messages[1].content, "ok");
+    }
+
+    #[test]
     fn resposta_cai_na_conversa_que_a_pediu_mesmo_com_outra_aberta() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = svc(dir.path());
@@ -934,6 +977,42 @@ mod tests {
         s.save_settings(st);
         s.drop_last_error();
         assert!(s.prepare_send().is_some());
+    }
+
+    #[test]
+    fn previa_a_cada_mensagem_pede_aprovacao_na_segunda_e_desligada_nao_pede() {
+        for every in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = cloud_svc(dir.path());
+            let mut st = s.view().settings.clone();
+            st.cloud.preview_every_message = every;
+            s.save_settings(st);
+            s.new_conversation(Book::Personal, "t".into(), "E".into());
+            let id = s.view().open.as_ref().unwrap().id.clone();
+            assert!(s.grant_cloud_consent(&id));
+            run(&mut s, &FakeProvider::answering(&["ok"]));
+            assert!(!s.view().open.as_ref().unwrap().needs_cloud_consent);
+            // A segunda mensagem: com o interruptor ligado volta a esperar a previa e nada sai.
+            s.push_user("e agora?");
+            let pending = s.view().open.as_ref().unwrap().needs_cloud_consent;
+            assert_eq!(pending, every, "interruptor {every}");
+            assert_eq!(s.prepare_send().is_none(), every, "interruptor {every}");
+        }
+    }
+
+    #[test]
+    fn tempo_do_teste_so_vale_para_o_ultimo_pedido() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = svc(dir.path());
+        let (_, old) = s.begin_listing(11434).unwrap();
+        let (_, last) = s.begin_listing(11500).unwrap();
+        s.set_models_took(&old, std::time::Duration::from_millis(900));
+        assert_eq!(s.view().models_took_ms, None);
+        s.set_models_took(&last, std::time::Duration::from_millis(1200));
+        assert_eq!(s.view().models_took_ms, Some(1200));
+        // Novo teste: o tempo velho some ate a resposta chegar.
+        let _ = s.begin_listing(11500);
+        assert_eq!(s.view().models_took_ms, None);
     }
 
     #[test]

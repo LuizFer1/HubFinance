@@ -8,7 +8,7 @@
 //! - Retencao de `KEEP_FILES` arquivos por `prune`, chamada no boot (o contrato testado), e
 //!   tambem por `max_log_files` do appender, que poda a cada rotacao: um hub pode ficar ligado
 //!   semanas sem reiniciar.
-//! - Escrita sincrona, sem `non_blocking`: `iced::exit()` e o `ForceExit` terminam o processo
+//! - Escrita sincrona, sem `non_blocking`: `cx.quit()` e o `ForceExit` terminam o processo
 //!   sem soltar um `WorkerGuard`, e o `warn!` escrito segundos antes de uma queda e justamente
 //!   o que o teste de campo precisa ler. Sao dezenas de linhas por dia; o custo e nenhum.
 //! - Falha ao criar a pasta ou o arquivo (disco so leitura, quota) cai para o console com um
@@ -29,7 +29,7 @@ use crate::config;
 pub const FILE_PREFIX: &str = "hub";
 pub const FILE_SUFFIX: &str = "log";
 pub const KEEP_FILES: usize = 7;
-/// `info` do hub; das dependencias (iced, wgpu) so avisos, senao o log do hub some no meio do
+/// `info` do hub; das dependencias (GPUI, wgpu) so avisos, senao o log do hub some no meio do
 /// log do renderizador. `RUST_LOG` sobrescreve, para o arquivo e para o console.
 pub const DEFAULT_FILTER: &str = "warn,hub_finance=info";
 

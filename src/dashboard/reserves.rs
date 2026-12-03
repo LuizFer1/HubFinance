@@ -78,6 +78,14 @@ pub fn balance_until(dataset: &Dataset, reserve_id: &str, month: &str) -> i64 {
         .fold(0i64, |acc, m| acc.saturating_add(signed(m)))
 }
 
+/// Soma dos saldos das reservas vivas no fim de `month` (o card Total).
+pub fn total_until(dataset: &Dataset, month: &str) -> i64 {
+    let (emergency, rest) = ordered(dataset);
+    emergency.into_iter().chain(rest).fold(0i64, |acc, r| {
+        acc.saturating_add(balance_until(dataset, &r.id, month))
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReserveSeries {
     pub id: String,
@@ -612,10 +620,6 @@ pub struct PotRow {
     pub due_month: Option<String>,
     /// Preenchimento da barra (0..=1); `None` sem meta (sem barra).
     pub progress: Option<f32>,
-    /// "até jul 2027 · faltam R$ 2.650", "faltam R$ 300", "até nov 2026" ou "sem meta".
-    pub meta_left: String,
-    /// "de R$ 5.000,00 · 47%"; so com meta.
-    pub meta_right: Option<String>,
     pub pace: Pace,
     /// `pace_label(pace)`; `None` = sem linha de ritmo.
     pub pace_label: Option<String>,
@@ -644,15 +648,6 @@ pub fn pot_row(
         r.recurring_amount_minor,
         current,
     );
-    let remaining = goal.map(|g| g.saturating_sub(balance)).filter(|v| *v > 0);
-    let faltam = remaining.map(|v| format!("faltam {}", m.whole(v)));
-    let meta_left = match (due.as_deref(), faltam) {
-        (Some(d), Some(f)) => format!("até {} · {f}", month_short_year(d)),
-        (Some(d), None) => format!("até {}", month_short_year(d)),
-        (None, Some(f)) => f,
-        (None, None) if goal.is_some() => "sem prazo".to_string(),
-        (None, None) => "sem meta".to_string(),
-    };
     PotRow {
         id: r.id.clone(),
         name: r.name.clone(),
@@ -662,30 +657,9 @@ pub fn pot_row(
         balance: m.brl(balance),
         goal_minor: goal,
         progress: goal.map(|g| (balance as f64 / g as f64).clamp(0.0, 1.0) as f32),
-        meta_right: goal.map(|g| {
-            format!(
-                "de {} · {}%",
-                m.brl(g),
-                // Piso, como o `percent` de reserve-detail.tsx: 100% so quando a meta fecha de
-                // fato.
-                (balance as f64 / g as f64 * 100.0).floor() as i64
-            )
-        }),
-        meta_left,
         pace_label: pace_label(&pace, m),
         pace,
         due_month: due,
-    }
-}
-
-/// "3 com objetivo" ou "3 com objetivo · 1 sem meta".
-pub fn pots_note(pots: &[PotRow]) -> String {
-    let with = pots.iter().filter(|p| p.goal_minor.is_some()).count();
-    let without = pots.len() - with;
-    if without == 0 {
-        format!("{with} com objetivo")
-    } else {
-        format!("{with} com objetivo · {without} sem meta")
     }
 }
 
@@ -706,6 +680,9 @@ pub struct MovementRow {
     pub reserve_color: ReserveColor,
     pub author: Option<RowAuthor>,
     pub recurring: bool,
+    /// Retirada cujo `expenseId` aponta para um lancamento vivo: o chip "Virou despesa". A
+    /// despesa ja e um lancamento comum e ja soma; isto e so o rotulo.
+    pub became_expense: bool,
 }
 
 /// As `MOVEMENT_ROWS` mais recentes da janela (data desc, id desc, a ordem de `sort_desc`) e o
@@ -751,6 +728,14 @@ pub fn movements(dataset: &Dataset, months: &[String], money: Money) -> (Vec<Mov
                     color: u.color.clone(),
                 }),
                 recurring: m.recurring,
+                // So rotulo: a retirada continua nao sendo receita e a despesa ja esta em
+                // `aggregate::totals` como lancamento comum, entao nao ha dedupe a fazer em
+                // nenhuma soma. Sem filtro por `kind`: o contrato ja zera `expense_id` no
+                // deposito.
+                became_expense: m
+                    .expense_id
+                    .as_deref()
+                    .is_some_and(|id| dataset.transactions.get(id).is_some_and(|t| !t.deleted)),
             })
         })
         .collect();
@@ -785,17 +770,38 @@ pub struct MonthMovements {
     pub deposited_minor: i64,
     /// Positivo: a tela poe o menos.
     pub withdrawn_minor: i64,
+    /// Quantos movimentos entraram em cada soma ("3 depósitos").
+    pub deposit_count: usize,
+    pub withdrawal_count: usize,
 }
 
 pub fn month_movements(dataset: &Dataset, month: &str) -> MonthMovements {
+    sum_movements(movements_in_month(dataset, month))
+}
+
+/// Como `month_movements`, mas so de reservas vivas: o conjunto da lista "Movimentacoes do mes"
+/// e do card Total da tela Reservas (decisao 13). Os cards "Guardado/Retirado em <mes>" dessa
+/// tela usam este, para que a contagem ("N movimentacoes") bata com as linhas listadas; o card
+/// do Dashboard continua em `month_movements` (o liquido de `savedInMonth`).
+pub fn month_movements_alive(dataset: &Dataset, month: &str) -> MonthMovements {
+    sum_movements(
+        dataset
+            .alive_reserve_movements()
+            .filter(|m| month_of(&m.occurred_on) == month),
+    )
+}
+
+fn sum_movements<'a>(items: impl Iterator<Item = &'a ReserveMovement>) -> MonthMovements {
     let mut out = MonthMovements::default();
-    for m in movements_in_month(dataset, month) {
+    for m in items {
         match m.kind {
             MovementKind::Deposit => {
-                out.deposited_minor = out.deposited_minor.saturating_add(m.amount_minor)
+                out.deposited_minor = out.deposited_minor.saturating_add(m.amount_minor);
+                out.deposit_count += 1;
             }
             MovementKind::Withdrawal => {
-                out.withdrawn_minor = out.withdrawn_minor.saturating_add(m.amount_minor)
+                out.withdrawn_minor = out.withdrawn_minor.saturating_add(m.amount_minor);
+                out.withdrawal_count += 1;
             }
         }
     }
@@ -866,6 +872,8 @@ mod grafite_tests {
             MonthMovements {
                 deposited_minor: 10_000,
                 withdrawn_minor: 30_000,
+                deposit_count: 1,
+                withdrawal_count: 1,
             }
         );
         assert_eq!(
@@ -873,6 +881,8 @@ mod grafite_tests {
             MonthMovements {
                 deposited_minor: 70_000,
                 withdrawn_minor: 0,
+                deposit_count: 2,
+                withdrawal_count: 0,
             }
         );
     }
@@ -1019,6 +1029,184 @@ mod tests {
 
     fn months() -> Vec<String> {
         month_window("2026-09-24")
+    }
+
+    mod virou_despesa {
+        use serde_json::{Value, json};
+
+        use super::*;
+        use crate::dashboard::aggregate::{in_month, totals as month_totals};
+        use crate::dashboard::contract::Book;
+        use crate::dashboard::dataset::TRANSACTIONS;
+        use crate::dashboard::dataset_of;
+        use crate::dashboard::recurrence::recurring_month;
+
+        const M: &str = "2026-10";
+
+        fn reserve() -> Value {
+            json!({ "kind": "goal", "name": "Viagem", "icon": "plane", "color": "sky" })
+        }
+
+        fn mov(amount: i64, on: &str, expense_id: Option<&str>) -> Value {
+            json!({
+                "reserveId": "RV",
+                "amountMinor": amount,
+                "occurredOn": on,
+                "description": null,
+                "recurring": false,
+                "expenseId": expense_id,
+            })
+        }
+
+        fn tx(kind: &str, amount: i64, on: &str, description: &str) -> Value {
+            json!({
+                "kind": kind,
+                "description": description,
+                "amountMinor": amount,
+                "occurredOn": on,
+            })
+        }
+
+        /// `monthBalance` do app: saldo do mes menos o liquido guardado nas reservas.
+        fn livre(ds: &Dataset) -> i64 {
+            month_totals(in_month(ds, M)).balance_minor - saved_in_month(ds, M)
+        }
+
+        fn became(ds: &Dataset, id: &str) -> bool {
+            let (rows, _) = movements(ds, &[M.to_string()], Money::SHOWN);
+            rows.iter()
+                .find(|r| r.id == id)
+                .map(|r| r.became_expense)
+                .expect("movimentacao na lista")
+        }
+
+        #[test]
+        fn virou_despesa_com_lancamento_vivo_e_apagado() {
+            let com = |tx_deleted: bool, expense_id: &str| {
+                dataset_of(vec![
+                    (RESERVES, "RV", false, reserve()),
+                    (
+                        RESERVE_MOVEMENTS,
+                        "M1",
+                        false,
+                        mov(-20_000, "2026-10-11", Some(expense_id)),
+                    ),
+                    (
+                        RESERVE_MOVEMENTS,
+                        "M2",
+                        false,
+                        mov(50_000, "2026-10-10", Some("TX")),
+                    ),
+                    (
+                        TRANSACTIONS,
+                        "TX",
+                        tx_deleted,
+                        tx("expense", 20_000, "2026-10-11", "Retirada de Viagem"),
+                    ),
+                ])
+            };
+            assert!(became(&com(false, "TX"), "M1"));
+            assert!(!became(&com(true, "TX"), "M1"));
+            assert!(!became(&com(false, "NAOEXISTE"), "M1"));
+            // Deposito nunca: o contrato zera o `expenseId` dele.
+            assert!(!became(&com(false, "TX"), "M2"));
+        }
+
+        fn base() -> Vec<(&'static str, &'static str, bool, Value)> {
+            vec![
+                (
+                    TRANSACTIONS,
+                    "SAL",
+                    false,
+                    tx("income", 300_000, "2026-10-01", "Salario"),
+                ),
+                (RESERVES, "RV", false, reserve()),
+                (
+                    RESERVE_MOVEMENTS,
+                    "M0",
+                    false,
+                    mov(50_000, "2026-10-10", None),
+                ),
+            ]
+        }
+
+        /// Numeros de `store-expense.test.ts` do app: retirar 200 de uma caixinha e lancar
+        /// como despesa nao muda o dinheiro livre do mes; so a despesa cresce.
+        #[test]
+        fn oraculo_retirada_com_despesa_igual_ao_app() {
+            let antes = dataset_of(base());
+            let mut rows = base();
+            rows.push((
+                RESERVE_MOVEMENTS,
+                "M1",
+                false,
+                mov(-20_000, "2026-10-11", Some("TX")),
+            ));
+            rows.push((
+                TRANSACTIONS,
+                "TX",
+                false,
+                tx("expense", 20_000, "2026-10-11", "Retirada de Viagem"),
+            ));
+            let depois = dataset_of(rows);
+            assert_eq!(livre(&antes), 250_000);
+            assert_eq!(livre(&depois), livre(&antes));
+            assert_eq!(
+                month_totals(in_month(&depois, M)).expense_minor,
+                month_totals(in_month(&antes, M)).expense_minor + 20_000
+            );
+            assert_eq!(month_totals(in_month(&depois, M)).income_minor, 300_000);
+            assert_eq!(balance_until(&depois, "RV", M), 30_000);
+            assert_eq!(recurring_month(&depois, M), recurring_month(&antes, M));
+            assert!(became(&depois, "M1"));
+        }
+
+        /// O chip le o dataset ja filtrado pela conta: o lancamento de outra conta nao esta la,
+        /// como no estado filtrado do app, e a retirada pessoal fica sem o rotulo.
+        #[test]
+        fn lancamento_de_outra_conta_nao_mostra_o_chip() {
+            let mut negocio = tx("expense", 20_000, "2026-10-11", "Retirada de Viagem");
+            negocio["book"] = json!("business");
+            let ds = dataset_of(vec![
+                (RESERVES, "RV", false, reserve()),
+                (
+                    RESERVE_MOVEMENTS,
+                    "M1",
+                    false,
+                    mov(-20_000, "2026-10-11", Some("TX")),
+                ),
+                (TRANSACTIONS, "TX", false, negocio),
+            ]);
+            assert!(became(&ds, "M1"));
+            assert!(!became(&ds.for_book(Book::Personal), "M1"));
+        }
+
+        #[test]
+        fn somas_de_reserva_nao_mudam_com_expense_id() {
+            let com = |expense_id: Option<&str>| {
+                let mut rows = base();
+                rows.push((
+                    RESERVE_MOVEMENTS,
+                    "M1",
+                    false,
+                    mov(-20_000, "2026-10-11", expense_id),
+                ));
+                // A despesa `TX` existe nos dois datasets; so o `expenseId` da retirada muda.
+                rows.push((
+                    TRANSACTIONS,
+                    "TX",
+                    false,
+                    tx("expense", 20_000, "2026-10-11", "Retirada de Viagem"),
+                ));
+                dataset_of(rows)
+            };
+            let (sem, com) = (com(None), com(Some("TX")));
+            let window = [M.to_string()];
+            assert_eq!(totals(&sem, &window), totals(&com, &window));
+            assert_eq!(saved_in_month(&sem, M), saved_in_month(&com, M));
+            assert_eq!(balance_until(&sem, "RV", M), balance_until(&com, "RV", M));
+            assert!(became(&com, "M1") && !became(&sem, "M1"));
+        }
     }
 
     fn ids<'a>(rs: impl IntoIterator<Item = &'a Reserve>) -> Vec<&'a str> {
@@ -1625,24 +1813,13 @@ mod tests {
         let p1 = row("RP1");
         assert_eq!(p1.balance_minor, 235_000);
         assert!((p1.progress.unwrap() - 0.47).abs() < 1e-6);
-        assert_eq!(p1.meta_left, "até jul 2027 · faltam R$ 2.650");
-        assert_eq!(p1.meta_right.as_deref(), Some("de R$ 5.000,00 · 47%"));
         assert_eq!(p1.icon, "plane");
         assert_eq!(p1.color, ReserveColor::Token("sky".into()));
-        assert_eq!(
-            row("RP2").meta_right.as_deref(),
-            Some("de R$ 2.400,00 · 16%")
-        );
-        assert_eq!(row("RP3").meta_right.as_deref(), Some("de R$ 800,00 · 47%"));
         let p4 = row("RP4");
-        assert_eq!(p4.meta_left, "sem meta");
-        assert_eq!(p4.meta_right, None);
         assert_eq!(p4.progress, None);
         assert_eq!(pace_label(&p4.pace, Money::SHOWN), None);
         let p6 = row("RP6");
-        assert_eq!(p6.meta_left, "até nov 2026");
         assert_eq!(p6.progress, Some(1.0));
-        assert_eq!(p6.meta_right.as_deref(), Some("de R$ 500,00 · 100%"));
         assert_eq!(
             pace_label(&p6.pace, Money::SHOWN).as_deref(),
             Some("Meta alcançada")
@@ -1659,11 +1836,12 @@ mod tests {
         add_reserve(&mut ds, "RP7", pot(json!(30_000), json!(null)));
         add_reserve(&mut ds, "RP8", pot(json!(null), json!("2027-03")));
         let only_goal = pot_row(&ds, &ds.reserves["RP7"], NOW, None, Money::SHOWN);
-        assert_eq!(only_goal.meta_left, "faltam R$ 300");
-        assert_eq!(only_goal.meta_right.as_deref(), Some("de R$ 300,00 · 0%"));
+        assert_eq!(only_goal.goal_minor, Some(30_000));
+        assert_eq!(only_goal.due_month, None);
+        assert_eq!(only_goal.progress, Some(0.0));
         let only_due = pot_row(&ds, &ds.reserves["RP8"], NOW, None, Money::SHOWN);
-        assert_eq!(only_due.meta_left, "até mar 2027");
-        assert_eq!(only_due.meta_right, None);
+        assert_eq!(only_due.goal_minor, None);
+        assert_eq!(only_due.due_month.as_deref(), Some("2027-03"));
         assert_eq!(only_due.progress, None);
     }
 
@@ -1684,7 +1862,6 @@ mod tests {
         assert_eq!(p.icon, "lifebuoy");
         assert_eq!(p.color, ReserveColor::Accent);
         assert_eq!(p.due_month, None);
-        assert_eq!(p.meta_left, "faltam R$ 3.900");
     }
 
     fn informed_json(
@@ -1804,25 +1981,6 @@ mod tests {
             assert_eq!(e.eta, EmergencyEta::NoGoal);
             assert_eq!(emergency_goal(&ds, &ds.reserves["RE1"], NOW), 0);
         }
-    }
-
-    #[test]
-    fn nota_das_caixinhas() {
-        let ds = fixtures_with_reserves();
-        let (_, rest) = ordered(&ds);
-        let rows: Vec<PotRow> = rest
-            .iter()
-            .map(|r| pot_row(&ds, r, NOW, None, Money::SHOWN))
-            .collect();
-        assert_eq!(pots_note(&rows), "4 com objetivo · 1 sem meta");
-        let with_goal: Vec<PotRow> = rows
-            .iter()
-            .filter(|p| p.goal_minor.is_some())
-            .take(3)
-            .cloned()
-            .collect();
-        assert_eq!(pots_note(&with_goal), "3 com objetivo");
-        assert_eq!(pots_note(&[]), "0 com objetivo");
     }
 
     #[test]

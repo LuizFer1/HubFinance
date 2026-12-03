@@ -6,6 +6,70 @@ Todas as mudanças relevantes do HubFinance ficam aqui. O formato segue o
 
 ## [Não lançado]
 
+## [1.6.0] - 2026-12-03
+
+Nenhuma mudança no protocolo `/v1`, no banco de sync nem no `assistant.db`.
+
+O `ui.json` ganha `auto_update` (omitido quando no padrão, então um hub 1.5.0 ainda lê o arquivo).
+A atualização automática vem **ligada por padrão** (`config::AUTO_UPDATE_DEFAULT`): é a primeira
+conexão de saída sem opt-in prévio. Só a instalação NSIS se substitui sozinha; MSI, .deb, AppImage
+e .app apenas mostram um aviso.
+
+O `assistant.json` ganha `cloud.preview_every_message` (falso por padrão; a 1.5.0 lê o arquivo e
+ignora o campo).
+
+### Adicionado
+
+- **Interface nova em GPUI** conforme o design "App desktop" (tema escuro e claro, casca com
+  trilho abaixo de 1024 px, grade de 3/2/1 colunas, janela mínima de 960 × 640); substitui a
+  interface em iced.
+- **Nova marca:** logo e ícone do executável, da janela e da bandeja.
+- **Atualização automática assinada:** consulta as releases do GitHub e só instala depois de
+  conferir a assinatura ed25519 contra a chave pública embutida; opção "Atualizar
+  automaticamente" e botão "Procurar agora".
+- **Desligar e ligar o hub** sem sair do processo; **"Tentar de novo"** no erro de boot.
+- **Reservas** com seletor de mês; **Dashboard** com os cards do design.
+- **Certificado:** impressão digital visível na tela de conexão.
+- **Menu da bandeja** do design.
+- **"Mostrar o resumo antes de enviar"** nos Ajustes do assistente: ligado, toda mensagem para a
+  nuvem passa pela prévia; desligado, só a primeira de cada conversa.
+
+### Alterado
+
+- Navegação: a 1.5.0 renomeou Dashboard para Resumo e Conexão para Aparelhos; a interface em GPUI
+  volta a chamar de "Dashboard" e "Conexão", como no design.
+- Pareamento fixo na tela Conexão (sem o diálogo de 3 passos).
+- Remover aparelho em 3 passos, tudo ou nada, com "Desfazer" de 10 s que pausa ao passar o mouse.
+- Tab também foca botões.
+- O tema "Sistema" só acompanha o Windows; em Linux e macOS fica no valor do boot.
+- Lançamentos: sai o filtro Tipo (receita/despesa); ficam o mês (seletor), a categoria e o autor.
+- Encerrar o programa agora é "Sair" no menu da bandeja; "Desligar hub" só para o servidor e
+  deixa o processo vivo. As versões 1.5.0 e anteriores diziam que "Desligar o hub" era o único
+  jeito de encerrar.
+- A interface não mostra fotos de perfil nem de aparelho (só a inicial).
+- O Dashboard perde os cards de ritmo, poupança, "Zero", plano/atenção e folga do mês que
+  vem; o segmentado Pessoal | Comercial passa a existir só na Análise.
+- "Ocultar valores ao abrir" vira preferência de Ajustes; o olho do cabeçalho vale só até
+  fechar o programa (a 1.5.0 lembrava o olho).
+- O menu da bandeja perde "Conectar um celular" e "Copiar endereço".
+
+### Adicionado (Fase 8)
+
+- O painel lê os campos novos do app da Fase 8: parcelas das séries (`installments`), retirada que virou despesa (`expenseId`) e a tabela `invoicePayments` (pagamentos de fatura). Nenhum total muda.
+- Lançamentos de compra parcelada mostram "Parcela k/N" na lista e "parcela k de N" em "O que vem", como no celular.
+- "Movimentações" de Reservas mostra "Virou despesa" na retirada lançada também como despesa no celular.
+- Bloco Negócio do Dashboard mostra "Livre de dívidas" (capital aplicado menos dívidas, saldo de hoje).
+
+### Alterado (Fase 8)
+
+- Remover um aparelho com a área Lançamentos marcada apaga também os pagamentos de fatura que ele registrou.
+- Fatura marcada como paga no celular sai de "O que vem" do Dashboard e do achado de faturas da Análise.
+- O QR de pareamento leva a porta HTTPS do hub (`?https=<porta>`), para o leitor de QR do app não supor a 7777.
+
+### Corrigido (Fase 8)
+
+- Os valores de Faturado e Despesas PJ do bloco Negócio não vazam mais da tile: quando não cabem lado a lado na largura do card, as duas tiles empilham (#56).
+
 ## [1.5.0] - 2026-11-26
 
 Nenhuma mudança no protocolo `/v1`, no banco de sync nem no `assistant.db`. O `ui.json` ganha
@@ -417,7 +481,8 @@ campo da 0.0.2 acontece.
 - Scripts `scripts/e2e.sh` (roteiro curl de pareamento e sync) e `scripts/seed-dashboard.sh`
   (carga de exemplo do dashboard).
 
-[Não lançado]: https://github.com/LuizFer1/HubFinance/compare/v1.5.0...HEAD
+[Não lançado]: https://github.com/LuizFer1/HubFinance/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/LuizFer1/HubFinance/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/LuizFer1/HubFinance/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/LuizFer1/HubFinance/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/LuizFer1/HubFinance/compare/v1.3.0...v1.3.1

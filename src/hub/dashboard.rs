@@ -14,7 +14,7 @@ pub const REFRESH_DEBOUNCE: Duration = Duration::from_millis(500);
 /// `Dataset` (`TABLE_NAMES`), nao uma copia: a copia antiga parou em 8 e deixou `books`, `assets`
 /// e `debts` sempre vazios num hub real (seletor Pessoal | Comercial nunca aparecia). O hub
 /// recarrega tudo do `seq` 0 no boot, entao linha antiga dessas tabelas aparece ao atualizar.
-pub const TABLES: [&str; 12] = TABLE_NAMES;
+pub const TABLES: [&str; 13] = TABLE_NAMES;
 
 #[derive(Default)]
 pub struct DashboardState {
@@ -137,13 +137,14 @@ pub(crate) mod tests {
             dataset::BOOKS,
             dataset::ASSETS,
             dataset::DEBTS,
+            dataset::INVOICE_PAYMENTS,
         ] {
             assert!(TABLES.contains(&table), "{table} fora de TABLES");
         }
         for table in TABLE_NAMES {
             assert!(TABLES.contains(&table), "{table} fora de TABLES");
         }
-        assert_eq!(TABLES.len(), 12);
+        assert_eq!(TABLES.len(), 13);
     }
 
     #[tokio::test]
@@ -220,6 +221,28 @@ pub(crate) mod tests {
         let mut state = DashboardState::default();
         state.refresh(&store, SystemTime::now()).await.unwrap();
         assert_eq!(state.dataset.alive_budgets().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn refresh_le_pagamentos_de_fatura() {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        store
+            .apply_batch(
+                ORIGIN,
+                &[push_entry(
+                    "invoicePayments",
+                    "01HZZZZZZZZZZZZZZZZZZZZZP1",
+                    1000,
+                    false,
+                    json!({ "paymentMethodId": "01HZZZZZZZZZZZZZZZZZZZZZC9", "invoiceMonth": "2026-10",
+                        "paidOn": "2026-11-10", "amountMinor": 5000 }),
+                )],
+            )
+            .unwrap();
+        let mut state = DashboardState::default();
+        state.refresh(&store, SystemTime::now()).await.unwrap();
+        assert_eq!(state.dataset.alive_invoice_payments().count(), 1);
+        assert_eq!(state.dataset.ignored_total(), 0);
     }
 
     #[tokio::test]

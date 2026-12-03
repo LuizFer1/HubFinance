@@ -2,8 +2,8 @@
 //!
 //! O sinal de negativo e U+2212 (`−`), nao o hifen: e o que `features/ui/money.tsx` do app e o
 //! README do handoff usam, e o hifen fica mais curto que o `+` ao lado, desalinhando colunas.
-//! O espaco depois de `R$` e o comum, nao o inseparavel do `Intl`: o iced desenha os dois
-//! iguais e o teste fica legivel.
+//! O espaco depois de `R$` e o comum, nao o inseparavel do `Intl`: a interface desenha os
+//! dois iguais e o teste fica legivel.
 
 /// Sinal de menos tipografico (U+2212).
 pub const MINUS: &str = "\u{2212}";

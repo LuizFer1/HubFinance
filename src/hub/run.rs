@@ -11,8 +11,8 @@ use time::OffsetDateTime;
 use tokio::sync::{mpsc, watch};
 
 use super::dashboard::{DashboardState, REFRESH_DEBOUNCE};
-use super::snapshot::{ActivityKind, DeviceView, PairingView, Snapshot, Status};
-use super::{AssistantCommand, Command};
+use super::snapshot::{ActivityKind, DeviceView, PairingView, Snapshot, Status, UpdateStatus};
+use super::{AssistantCommand, Command, UpdateCommand};
 use crate::assistant::AssistantError;
 use crate::assistant::destination::Destination;
 use crate::assistant::provider::ChatOutcome;
@@ -22,12 +22,54 @@ use crate::desktop::secret::SecretStore;
 use crate::pairing::token::TokenBook;
 use crate::server::ca_http::{CaState, ca_router};
 use crate::server::router::full_api;
-use crate::server::serve::{Servers, bind_servers};
+use crate::server::serve::{Servers, bind_servers_on};
 use crate::server::state::{AppState, ServerEvent, rfc3339};
 use crate::store::erase::{AreaSet, DeviceData};
 use crate::store::{Store, StoreError};
 use crate::tls::server_cert::{ServerCert, needs_reissue};
 use crate::tls::{self, lan};
+use crate::update::client::{Ready, Updater, auto_check_allowed};
+use crate::update::install::{FailMark, apply_mark};
+
+/// Quando a proxima consulta automatica roda depois de `SetAuto`/boot. Pura para ser testavel
+/// sem relogio: desligada ou em desenvolvimento nunca agenda; ja agendada, mantem.
+fn schedule_after_set(
+    auto: bool,
+    dev: bool,
+    current: Option<tokio::time::Instant>,
+    started: tokio::time::Instant,
+) -> Option<tokio::time::Instant> {
+    if !auto_check_allowed(auto, dev) {
+        None
+    } else {
+        // 60 s depois do boot; se o boot ja passou disso, na hora.
+        current.or(Some(started + FIRST_UPDATE_CHECK))
+    }
+}
+
+/// Reagendamento depois de uma consulta terminar: 6 h, so enquanto a automatica puder rodar.
+fn schedule_after_done(
+    auto: bool,
+    dev: bool,
+    now: tokio::time::Instant,
+) -> Option<tokio::time::Instant> {
+    auto_check_allowed(auto, dev).then(|| now + UPDATE_EVERY)
+}
+
+/// Primeira consulta automatica depois do boot, e o intervalo entre as seguintes.
+// Nos testes encurtada para 1 s: os testes de ponta a ponta observam a consulta de verdade.
+const FIRST_UPDATE_CHECK: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(60)
+};
+const UPDATE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// Do `spawn_blocking` da consulta de volta ao laco.
+enum UpdateEvent {
+    Progress(UpdateStatus),
+    Done(UpdateStatus, Option<Ready>),
+}
 
 /// Vigia de IP e de expiracao: 30 s e o atraso maximo para a janela mostrar o IP novo.
 const TICK: Duration = Duration::from_secs(30);
@@ -37,7 +79,13 @@ struct Hub {
     tokens: Arc<Mutex<TokenBook>>,
     primary_ip: Arc<RwLock<Option<Ipv4Addr>>>,
     events: mpsc::UnboundedReceiver<ServerEvent>,
-    servers: Servers,
+    /// Para religar o servidor sem refazer o boot: as rotas novas precisam dos mesmos pedacos.
+    events_tx: mpsc::UnboundedSender<ServerEvent>,
+    now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    config: Config,
+    /// `None` com o servidor parado (`Status::Off`) ou que nao voltou (`Failed`): o processo,
+    /// o banco e o assistente seguem de pe.
+    servers: Option<Servers>,
     tls_dir: PathBuf,
     ca: tls::ca::Ca,
     server_cert: ServerCert,
@@ -51,6 +99,91 @@ struct Hub {
     /// nunca ve o canal fechar, e cada job leva um clone do remetente.
     assistant_tx: mpsc::UnboundedSender<WorkerEvent>,
     assistant_rx: mpsc::UnboundedReceiver<WorkerEvent>,
+    updater: Arc<Updater>,
+    update_tx: mpsc::UnboundedSender<UpdateEvent>,
+    update_rx: mpsc::UnboundedReceiver<UpdateEvent>,
+    started: tokio::time::Instant,
+    /// "Atualizar automaticamente". Comeca desligado: sem `SetAuto(true)` o nucleo nunca
+    /// consulta sozinho.
+    auto_update: bool,
+    /// Quando a proxima consulta automatica roda; `None` = nenhuma agendada.
+    update_due: Option<tokio::time::Instant>,
+    /// O instalador baixado e conferido; o caminho vai ao `Snapshot` (`update_setup`).
+    update_ready: Option<Ready>,
+    /// Ultimo resultado de uma consulta: a de 6 h so loga quando o resultado muda, senao um
+    /// hub sem internet (ou com a mesma versao nova a espera) enche a atividade de repeticoes.
+    last_update_result: Option<UpdateStatus>,
+    /// Versao e motivo de uma entrega ao auxiliar que falhou nesta execucao: enquanto a mesma
+    /// versao seguir pronta, o estado mostrado e `Failed`, nao `Ready`.
+    install_failure: Option<(String, String)>,
+}
+
+/// So guarda o instalador se a consulta terminou em `Ready`: uma consulta
+/// seguinte que falha esquece o anterior, para "Instalar" nunca rodar um
+/// instalador de uma verificacao ja superada.
+fn ready_after(status: &UpdateStatus, ready: Option<Ready>) -> Option<Ready> {
+    match status {
+        UpdateStatus::Ready(_) => ready,
+        _ => None,
+    }
+}
+
+/// Estado mostrado depois de uma consulta: a marca do auxiliar e a falha de entrega desta
+/// execucao so valem enquanto a mesma versao seguir `Ready`; uma versao mais nova volta a `Ready`.
+fn shown_after_check(
+    status: UpdateStatus,
+    mark: Option<&FailMark>,
+    install_failure: &Option<(String, String)>,
+) -> UpdateStatus {
+    let shown = apply_mark(status, mark);
+    match (&shown, install_failure) {
+        (UpdateStatus::Ready(v), Some((failed, reason))) if v == failed => {
+            UpdateStatus::Failed(reason.clone())
+        }
+        _ => shown,
+    }
+}
+
+/// Falha na entrega ao auxiliar: guarda (versao, motivo) so se havia um `Ready` e devolve o
+/// estado `Failed`. O instalador (`update_ready`) nao e tocado: "Reiniciar e atualizar" segue valendo.
+fn after_install_failed(
+    shown: &UpdateStatus,
+    reason: &str,
+    install_failure: &mut Option<(String, String)>,
+) -> UpdateStatus {
+    if let UpdateStatus::Ready(version) = shown {
+        *install_failure = Some((version.clone(), reason.to_string()));
+    }
+    UpdateStatus::Failed(reason.to_string())
+}
+
+/// Falha de entrega: estado `Failed` e a linha de aviso na atividade, juntos, para que o motivo
+/// apareca para a pessoa (o `update.log` do %TEMP% ela nao ve).
+fn record_install_failure(
+    snap: &mut Snapshot,
+    install_failure: &mut Option<(String, String)>,
+    reason: &str,
+) {
+    snap.update = after_install_failed(&snap.update, reason, install_failure);
+    snap.log(
+        ActivityKind::Warning,
+        format!("Não foi possível instalar a atualização: {reason}"),
+    );
+}
+
+/// Boot com a marca do auxiliar: mesma saida de uma falha na sessao (estado e linha).
+fn boot_with_mark(
+    snap: &mut Snapshot,
+    install_failure: &mut Option<(String, String)>,
+    mark: &FailMark,
+) {
+    snap.update = UpdateStatus::Ready(mark.version.to_string());
+    record_install_failure(snap, install_failure, &mark.reason);
+}
+
+/// Se o resultado de uma consulta merece linha na atividade: so quando difere do anterior.
+fn update_result_changed(last: &Option<UpdateStatus>, new: &UpdateStatus) -> bool {
+    last.as_ref() != Some(new)
 }
 
 /// Do `spawn_blocking` do modelo de volta ao laco: pedacos e o fim.
@@ -62,6 +195,8 @@ enum WorkerEvent {
     },
     /// Com o destino que foi listado: se o usuario mudou de provedor no meio, a lista e velha.
     Models(Destination, Result<Vec<String>, AssistantError>),
+    /// Quanto o mesmo teste levou ("Respondeu em 1,2 s"); chega antes de `Models`.
+    ModelsTook(Destination, std::time::Duration),
 }
 
 /// Roda o modelo fora do laco e devolve cada pedaco e o fim. Um panico do provedor vira erro
@@ -93,6 +228,7 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, AssistantError>) -> Result<T, Assist
 pub(super) async fn run(
     config: Config,
     secrets: Box<dyn SecretStore>,
+    updater: Arc<Updater>,
     mut commands: mpsc::UnboundedReceiver<Command>,
     snapshot: watch::Sender<Snapshot>,
 ) {
@@ -105,28 +241,51 @@ pub(super) async fn run(
     };
     snapshot.send_replace(snap.clone());
 
-    match boot(&config, secrets, &mut snap).await {
-        Ok(hub) => hub.serve(&mut commands, &snapshot).await,
-        Err(msg) => {
-            tracing::error!("hub nao subiu: {msg}");
-            snap.status = Status::Failed(msg);
-            snapshot.send_replace(snap.clone());
-            // Sem servidores nao ha o que fazer alem de mostrar o erro ate a janela fechar.
-            while let Some(cmd) = commands.recv().await {
-                if matches!(cmd, Command::Shutdown) {
-                    break;
-                }
+    // O `SecretStore` so e consumido no fim do boot bem-sucedido: um `Restart` depois de `Failed`
+    // precisa dele de novo.
+    let mut secrets = Some(secrets);
+    // A escolha vive aqui, fora do `Hub`: o `SetAuto` do `main` chega uma vez so, e se o boot
+    // falha o `Restart` cria um `Hub` novo que, sem isso, nasceria desligado pelo resto da sessao.
+    let mut auto_update = false;
+    loop {
+        match boot(&config, &mut secrets, &updater, &mut snap, auto_update).await {
+            Ok(hub) => {
+                hub.serve(&mut commands, &snapshot).await;
+                return;
             }
-            snap.status = Status::Stopped;
-            snapshot.send_replace(snap);
+            Err(msg) => {
+                // Uma entrada por tentativa: a UI (e os testes) veem que "Tentar de novo" rodou.
+                snap.log(ActivityKind::Error, msg.clone());
+                snap.status = Status::Failed(msg);
+                snapshot.send_replace(snap.clone());
+                // Sem servidores nao ha o que fazer alem de mostrar o erro e esperar o
+                // "Tentar de novo" ou o fim da janela.
+                let retry = loop {
+                    match commands.recv().await {
+                        Some(Command::Restart | Command::StartServer) => break true,
+                        None | Some(Command::Shutdown) => break false,
+                        Some(Command::Update(UpdateCommand::SetAuto(auto))) => auto_update = auto,
+                        Some(_) => {}
+                    }
+                };
+                if !retry {
+                    snap.status = Status::Stopped;
+                    snapshot.send_replace(snap);
+                    return;
+                }
+                snap.status = Status::Starting;
+                snapshot.send_replace(snap.clone());
+            }
         }
     }
 }
 
 async fn boot(
     config: &Config,
-    secrets: Box<dyn SecretStore>,
+    secrets: &mut Option<Box<dyn SecretStore>>,
+    updater: &Arc<Updater>,
     snap: &mut Snapshot,
+    auto_update: bool,
 ) -> Result<Hub, String> {
     let store = Store::open(&config.db_path()).map_err(|e| {
         format!(
@@ -145,51 +304,66 @@ async fn boot(
     let primary_ip = Arc::new(RwLock::new(ips.first().copied()));
     let (events_tx, events) = mpsc::unbounded_channel();
     let now: Arc<dyn Fn() -> SystemTime + Send + Sync> = Arc::new(SystemTime::now);
-    let api = full_api(AppState {
-        store: Arc::clone(&store),
-        tokens: Arc::clone(&tokens),
-        events: events_tx.clone(),
-        now: Arc::clone(&now),
-    });
-    let ca = ca_router(CaState {
-        ca_pem: Arc::new(material.ca.cert_pem.clone()),
-        tokens: Arc::clone(&tokens),
-        primary_ip: Arc::clone(&primary_ip),
-        // Porta configurada: nas portas fixas de producao e a real. So os testes usam 0.
-        https_port: config.https_port,
-        now,
-        events: events_tx.clone(),
-    });
-    let servers = bind_servers(config.https_port, config.http_port, api, ca, &material)
-        .await
-        .map_err(|e| match e {
-            crate::server::serve::ServeError::Bind(port, _) => format!("Porta {port} em uso"),
-            other => other.to_string(),
-        })?;
+    let servers = bind(
+        config,
+        &store,
+        &tokens,
+        &events_tx,
+        &now,
+        &primary_ip,
+        &material,
+    )
+    .await?;
 
     snap.epoch = store.epoch().to_string();
     snap.https_port = servers.https_addr.port();
     snap.http_port = servers.http_addr.port();
+    snap.ca_fingerprint = tls::ca::fingerprint(&material.ca.cert_pem);
     snap.addresses = ips;
     snap.status = network_status(&snap.addresses);
     let (assistant_tx, assistant_rx) = mpsc::unbounded_channel();
+    let (update_tx, update_rx) = mpsc::unbounded_channel();
+    let started = tokio::time::Instant::now();
     let mut hub = Hub {
         store,
         tokens,
         primary_ip,
         events,
-        servers,
+        events_tx,
+        now,
+        config: config.clone(),
+        servers: Some(servers),
         tls_dir,
         ca: material.ca,
         server_cert: material.server,
         snap: snap.clone(),
         dashboard: DashboardState::default(),
         refresh_due: None,
-        assistant: AssistantService::open(&config.data_dir, secrets, Box::new(history_clock)),
+        // Ultimo passo que pode falhar ja passou: so agora o armazem de segredos sai do `Option`.
+        assistant: AssistantService::open(
+            &config.data_dir,
+            secrets
+                .take()
+                .ok_or_else(|| "armazem de segredos indisponivel".to_string())?,
+            Box::new(history_clock),
+        ),
         assistant_tx,
         assistant_rx,
+        updater: updater.clone(),
+        update_tx,
+        update_rx,
+        started,
+        auto_update,
+        update_due: schedule_after_set(auto_update, updater.dev, None, started),
+        update_ready: None,
+        last_update_result: None,
+        install_failure: None,
     };
     hub.snap.assistant = hub.assistant.view().clone();
+    // O auxiliar da atualizacao anterior falhou e reabriu este hub: mostra o motivo desde o boot.
+    if let Some(mark) = &updater.fail_mark {
+        boot_with_mark(&mut hub.snap, &mut hub.install_failure, mark);
+    }
     hub.reload_devices().await;
     // Falha aqui vira linha de erro na atividade; o hub sobe mesmo assim, com dataset vazio.
     hub.refresh_dashboard().await;
@@ -198,6 +372,47 @@ async fn boot(
         hub.snap.log(ActivityKind::Warning, "Sem rede local");
     }
     Ok(hub)
+}
+
+/// Rotas e portas: usada no boot e a cada `StartServer`. Porta ocupada vira `Err` com o texto que
+/// a janela de erro reconhece ("Porta N em uso").
+async fn bind(
+    config: &Config,
+    store: &Arc<Store>,
+    tokens: &Arc<Mutex<TokenBook>>,
+    events_tx: &mpsc::UnboundedSender<ServerEvent>,
+    now: &Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    primary_ip: &Arc<RwLock<Option<Ipv4Addr>>>,
+    material: &tls::TlsMaterial,
+) -> Result<Servers, String> {
+    let api = full_api(AppState {
+        store: Arc::clone(store),
+        tokens: Arc::clone(tokens),
+        events: events_tx.clone(),
+        now: Arc::clone(now),
+    });
+    let ca = ca_router(CaState {
+        ca_pem: Arc::new(material.ca.cert_pem.clone()),
+        tokens: Arc::clone(tokens),
+        primary_ip: Arc::clone(primary_ip),
+        // Porta configurada: nas portas fixas de producao e a real. So os testes usam 0.
+        https_port: config.https_port,
+        now: Arc::clone(now),
+        events: events_tx.clone(),
+    });
+    bind_servers_on(
+        config.bind_ip,
+        config.https_port,
+        config.http_port,
+        api,
+        ca,
+        material,
+    )
+    .await
+    .map_err(|e| match e {
+        crate::server::serve::ServeError::Bind(port, _) => format!("Porta {port} em uso"),
+        other => other.to_string(),
+    })
 }
 
 /// Hora (UTC, com milissegundos) que o historico do assistente grava para exibir; o relogio de
@@ -219,9 +434,51 @@ fn network_status(ips: &[Ipv4Addr]) -> Status {
 
 /// URL do QR: o guia da CA com o token, no IP principal. Sem rede, `127.0.0.1` (o QR nao
 /// serve a um celular, mas o endereco continua valido na propria maquina).
-fn qr_url(primary: Option<Ipv4Addr>, http_port: u16, token: &str) -> String {
+///
+/// O guia ignora a query; o leitor de QR do app le `https` para montar o endereco sem supor
+/// 7777 (hub com `HUBFINANCE_PORT` trocada). Vai sempre, mesmo na 7777: o QR se descreve
+/// sozinho e nao depende de o padrao dos dois lados continuar igual; o modulo continua em 4 px
+/// (ver `gui/screens/connection.rs`).
+fn qr_url(primary: Option<Ipv4Addr>, http_port: u16, https_port: u16, token: &str) -> String {
     let host = primary.map_or_else(|| "127.0.0.1".to_string(), |ip| ip.to_string());
-    format!("http://{host}:{http_port}/p/{token}")
+    format!("http://{host}:{http_port}/p/{token}?https={https_port}")
+}
+
+/// Um push vira linha na atividade e conta como sync (`last_sync_at`), mesmo rejeitado: o
+/// celular esteve ali e a instalacao ociosa nao pode reiniciar o hub no meio disso.
+fn note_pushed(snap: &mut Snapshot, name: &str, accepted: usize, ignored: usize, rejected: usize) {
+    let total = accepted + ignored + rejected;
+    let mut details = Vec::new();
+    if ignored > 0 {
+        details.push(plural(ignored, "ignorada", "ignoradas"));
+    }
+    if rejected > 0 {
+        details.push(plural(rejected, "rejeitada", "rejeitadas"));
+    }
+    let mut text = format!("{name} enviou {}", plural(total, "linha", "linhas"));
+    if !details.is_empty() {
+        text.push_str(&format!(" ({})", details.join(", ")));
+    }
+    // Rejeitada continua aviso (cor e nivel do log); ainda assim e sync.
+    let kind = if rejected > 0 {
+        ActivityKind::Warning
+    } else {
+        ActivityKind::Sync
+    };
+    snap.log(kind, text);
+    snap.last_sync_at = Some(std::time::SystemTime::now());
+}
+
+/// Um pull conta como sync mesmo vazio (e o celular conferindo), mas so loga quando trouxe
+/// linhas: registrar cada conferencia afogaria o resto da atividade.
+fn note_pulled(snap: &mut Snapshot, name: &str, rows: usize) {
+    snap.last_sync_at = Some(std::time::SystemTime::now());
+    if rows > 0 {
+        snap.log(
+            ActivityKind::Sync,
+            format!("{name} recebeu {}", plural(rows, "linha", "linhas")),
+        );
+    }
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -232,6 +489,11 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 fn erased_summary(report: &DeviceData) -> String {
     let parts = [
         (report.transactions, "lançamento", "lançamentos"),
+        (
+            report.invoice_payments,
+            "pagamento de fatura",
+            "pagamentos de fatura",
+        ),
         (report.budgets, "meta", "metas"),
         (report.reserves, "reserva", "reservas"),
         (
@@ -275,8 +537,20 @@ impl Hub {
                     }
                     Some(Command::KeepDeviceData(id)) => self.keep_device_data(id).await,
                     Some(Command::Assistant(c)) => self.on_assistant(c),
+                    Some(Command::Update(c)) => self.on_update_command(c),
+                    Some(Command::StopServer) => self.stop_server(snapshot).await,
+                    Some(Command::StartServer | Command::Restart) => {
+                        self.start_server(snapshot).await;
+                    }
                 },
                 Some(ev) = self.assistant_rx.recv() => self.on_worker(ev),
+                Some(ev) = self.update_rx.recv() => self.on_update_event(ev),
+                _ = tokio::time::sleep_until(
+                    self.update_due.unwrap_or_else(tokio::time::Instant::now)
+                ), if self.update_due.is_some() => {
+                    self.update_due = None;
+                    self.start_update_check();
+                }
                 Some(event) = self.events.recv() => self.on_event(event).await,
                 _ = tick.tick() => self.on_tick().await,
                 _ = tokio::time::sleep_until(
@@ -296,7 +570,9 @@ impl Hub {
         self.snap.pairing = None;
         snapshot.send_replace(self.snap.clone());
         let mut snap = self.snap;
-        self.servers.shutdown().await;
+        if let Some(servers) = self.servers.take() {
+            servers.shutdown().await;
+        }
         // Os routers (e com eles as copias da store) morreram com os servidores; esta e a
         // ultima referencia, e solta-la fecha o SQLite antes de anunciar `Stopped`.
         drop(self.store);
@@ -304,7 +580,63 @@ impl Hub {
         snapshot.send_replace(snap);
     }
 
+    /// Fecha os listeners e segue vivo: banco, assistente e dashboard continuam. O codigo de
+    /// pareamento pendente morre junto, porque ninguem consegue usa-lo com a porta fechada.
+    async fn stop_server(&mut self, snapshot: &watch::Sender<Snapshot>) {
+        let Some(servers) = self.servers.take() else {
+            return;
+        };
+        self.snap.status = Status::Stopping;
+        self.cancel_token();
+        snapshot.send_replace(self.snap.clone());
+        servers.shutdown().await;
+        self.snap.status = Status::Off;
+        self.snap.log(ActivityKind::Info, "Hub desligado");
+    }
+
+    /// `StartServer` e `Restart` (depois de `Failed` no meio da sessao) fazem o mesmo; com o
+    /// servidor de pe nao ha o que religar.
+    async fn start_server(&mut self, snapshot: &watch::Sender<Snapshot>) {
+        if self.servers.is_some() {
+            return;
+        }
+        self.snap.status = Status::Starting;
+        snapshot.send_replace(self.snap.clone());
+        let material = tls::TlsMaterial {
+            ca: self.ca.clone(),
+            server: self.server_cert.clone(),
+        };
+        let bound = bind(
+            &self.config,
+            &self.store,
+            &self.tokens,
+            &self.events_tx,
+            &self.now,
+            &self.primary_ip,
+            &material,
+        )
+        .await;
+        match bound {
+            Ok(servers) => {
+                self.snap.https_port = servers.https_addr.port();
+                self.snap.http_port = servers.http_addr.port();
+                self.servers = Some(servers);
+                self.snap.status = network_status(&self.snap.addresses);
+                self.snap.log(ActivityKind::Info, "Hub ligado");
+            }
+            Err(msg) => {
+                self.snap.log(ActivityKind::Error, msg.clone());
+                self.snap.status = Status::Failed(msg);
+            }
+        }
+    }
+
     fn issue_token(&mut self) {
+        // Com o servidor parado nao ha porta para o celular usar o codigo: emitir deixaria um
+        // token vivo no livro que sobreviveria ao proximo `StartServer`.
+        if self.servers.is_none() {
+            return;
+        }
         let token = self
             .tokens
             .lock()
@@ -315,6 +647,7 @@ impl Hub {
             qr_url: qr_url(
                 self.snap.addresses.first().copied(),
                 self.snap.http_port,
+                self.snap.https_port,
                 &token.value,
             ),
             token: token.value,
@@ -343,7 +676,9 @@ impl Hub {
                 if let Some((p, d)) = self.assistant.begin_listing(port) {
                     let tx = self.assistant_tx.clone();
                     tokio::task::spawn_blocking(move || {
+                        let started = std::time::Instant::now();
                         let r = guarded(|| p.list_models());
+                        let _ = tx.send(WorkerEvent::ModelsTook(d.clone(), started.elapsed()));
                         let _ = tx.send(WorkerEvent::Models(d, r));
                     });
                 }
@@ -377,6 +712,77 @@ impl Hub {
         self.snap.assistant = self.assistant.view().clone();
     }
 
+    fn on_update_command(&mut self, command: UpdateCommand) {
+        match command {
+            UpdateCommand::Check => self.start_update_check(),
+            UpdateCommand::SetAuto(auto) => {
+                self.auto_update = auto;
+                self.update_due =
+                    schedule_after_set(auto, self.updater.dev, self.update_due, self.started);
+            }
+            UpdateCommand::InstallFailed(reason) => {
+                record_install_failure(&mut self.snap, &mut self.install_failure, &reason);
+            }
+        }
+    }
+
+    /// Consulta em `spawn_blocking` (rede e disco bloqueiam). Uma por vez: com uma em curso o
+    /// pedido some, para o estado `Downloading` nao ser pisado por um `Checking` novo.
+    fn start_update_check(&mut self) {
+        if matches!(
+            self.snap.update,
+            UpdateStatus::Checking | UpdateStatus::Downloading(_)
+        ) {
+            return;
+        }
+        self.snap.update = UpdateStatus::Checking;
+        let updater = self.updater.clone();
+        let tx = self.update_tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let progress = tx.clone();
+            let (status, ready) = updater.checker.run(&|status| {
+                let _ = progress.send(UpdateEvent::Progress(status));
+            });
+            let _ = tx.send(UpdateEvent::Done(status, ready));
+        });
+    }
+
+    fn on_update_event(&mut self, event: UpdateEvent) {
+        match event {
+            UpdateEvent::Progress(status) => self.snap.update = status,
+            UpdateEvent::Done(status, ready) => {
+                let changed = update_result_changed(&self.last_update_result, &status);
+                self.last_update_result = Some(status.clone());
+                match &status {
+                    _ if !changed => {}
+                    UpdateStatus::Failed(reason) => self.snap.log(
+                        ActivityKind::Warning,
+                        format!("Não foi possível atualizar: {reason}"),
+                    ),
+                    UpdateStatus::Ready(v) | UpdateStatus::Available(v) => self
+                        .snap
+                        .log(ActivityKind::Info, format!("Versão {v} disponível")),
+                    _ => {}
+                }
+                // O instalador e decidido pelo resultado real da consulta; so o estado mostrado
+                // leva a marca de uma instalacao que ja falhou (ver `apply_mark`).
+                self.update_ready = ready_after(&status, ready);
+                self.snap.update = shown_after_check(
+                    status,
+                    self.updater.fail_mark.as_ref(),
+                    &self.install_failure,
+                );
+                self.snap.update_setup = self.update_ready.as_ref().map(|r| r.installer.clone());
+                // Reagenda a automatica a cada 6 h, so enquanto ela puder rodar.
+                self.update_due = schedule_after_done(
+                    self.auto_update,
+                    self.updater.dev,
+                    tokio::time::Instant::now(),
+                );
+            }
+        }
+    }
+
     fn spawn_chat(&mut self) {
         if let Some(job) = self.assistant.prepare_send() {
             self.spawn_job(job);
@@ -397,6 +803,7 @@ impl Hub {
                 }
             }
             WorkerEvent::Models(d, r) => self.assistant.set_models(&d, r),
+            WorkerEvent::ModelsTook(d, took) => self.assistant.set_models_took(&d, took),
         }
         self.snap.assistant = self.assistant.view().clone();
     }
@@ -509,24 +916,7 @@ impl Hub {
                 rejected,
                 ..
             } => {
-                let total = accepted + ignored + rejected;
-                let mut details = Vec::new();
-                if ignored > 0 {
-                    details.push(plural(ignored, "ignorada", "ignoradas"));
-                }
-                if rejected > 0 {
-                    details.push(plural(rejected, "rejeitada", "rejeitadas"));
-                }
-                let mut text = format!("{name} enviou {}", plural(total, "linha", "linhas"));
-                if !details.is_empty() {
-                    text.push_str(&format!(" ({})", details.join(", ")));
-                }
-                let kind = if rejected > 0 {
-                    ActivityKind::Warning
-                } else {
-                    ActivityKind::Sync
-                };
-                self.snap.log(kind, text);
+                note_pushed(&mut self.snap, &name, accepted, ignored, rejected);
                 self.reload_devices().await;
                 // Pull nao muda o banco; so push com linha aceita pede refresh.
                 if accepted > 0 {
@@ -534,13 +924,7 @@ impl Hub {
                 }
             }
             ServerEvent::Pulled { name, rows, .. } => {
-                // Pull vazio e o celular so conferindo; registrar cada um afogaria o resto.
-                if rows > 0 {
-                    self.snap.log(
-                        ActivityKind::Sync,
-                        format!("{name} recebeu {}", plural(rows, "linha", "linhas")),
-                    );
-                }
+                note_pulled(&mut self.snap, &name, rows);
                 self.reload_devices_keeping_counts().await;
             }
             ServerEvent::TokenExhausted => {
@@ -607,6 +991,7 @@ impl Hub {
                 pairing.qr_url = qr_url(
                     self.snap.addresses.first().copied(),
                     self.snap.http_port,
+                    self.snap.https_port,
                     &pairing.token,
                 );
             }
@@ -629,14 +1014,20 @@ impl Hub {
                 return;
             }
         };
-        let reload = self
-            .servers
-            .tls_config
-            .reload_from_pem(
-                cert.cert_pem.clone().into_bytes(),
-                cert.key_pem.clone().into_bytes(),
-            )
-            .await;
+        // Servidor parado: o arquivo novo ja esta no disco e `server_cert` e o que o proximo
+        // `StartServer` carrega; nao ha configuracao viva para recarregar.
+        let reload = match self.servers.as_ref() {
+            Some(servers) => {
+                servers
+                    .tls_config
+                    .reload_from_pem(
+                        cert.cert_pem.clone().into_bytes(),
+                        cert.key_pem.clone().into_bytes(),
+                    )
+                    .await
+            }
+            None => Ok(()),
+        };
         match reload {
             Ok(()) => {
                 let list: Vec<String> = ips.iter().map(Ipv4Addr::to_string).collect();
@@ -750,8 +1141,155 @@ impl Hub {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn consulta_repetida_com_mesmo_resultado_nao_loga_de_novo() {
+        use super::update_result_changed as changed;
+        let ready = UpdateStatus::Ready("1.2.0".into());
+        assert!(changed(&None, &ready));
+        assert!(!changed(&Some(ready.clone()), &ready));
+        assert!(changed(&Some(ready), &UpdateStatus::Ready("1.3.0".into())));
+        let failed = UpdateStatus::Failed("sem conexão com o GitHub".into());
+        assert!(!changed(&Some(failed.clone()), &failed));
+        // Voltou a falhar depois de um intervalo em dia: e uma passagem nova.
+        assert!(changed(&Some(UpdateStatus::UpToDate), &failed));
+    }
+
+    #[test]
+    fn pull_vazio_e_push_rejeitado_contam_como_sync() {
+        let mut snap = Snapshot::default();
+        note_pulled(&mut snap, "Pixel", 0);
+        assert!(snap.last_sync_at.is_some(), "pull vazio e sync");
+        assert!(snap.activity.is_empty(), "pull vazio nao enche a atividade");
+        let mut snap = Snapshot::default();
+        note_pushed(&mut snap, "Pixel", 0, 0, 2);
+        assert!(snap.last_sync_at.is_some(), "push rejeitado e sync");
+        assert_eq!(snap.activity.len(), 1);
+        assert_eq!(snap.activity[0].kind, ActivityKind::Warning);
+    }
+
+    #[test]
+    fn consulta_que_falha_esquece_o_instalador_guardado() {
+        let ready = || {
+            Some(Ready {
+                version: crate::update::release::Version::parse("1.6.0").unwrap(),
+                installer: "a.exe".into(),
+                signature: "a.sig".into(),
+            })
+        };
+        assert!(ready_after(&UpdateStatus::Ready("1.6.0".into()), ready()).is_some());
+        assert!(ready_after(&UpdateStatus::Failed("rede".into()), ready()).is_none());
+        assert!(ready_after(&UpdateStatus::UpToDate, ready()).is_none());
+    }
+
     use super::*;
+
+    fn mark(v: &str, reason: &str) -> FailMark {
+        FailMark {
+            version: crate::update::release::Version::parse(v).unwrap(),
+            reason: reason.into(),
+        }
+    }
+
+    #[test]
+    fn entrega_falha_publica_failed_e_uma_linha_de_aviso() {
+        let mut failure = None;
+        let shown = after_install_failed(
+            &UpdateStatus::Ready("1.6.0".into()),
+            "sem disco",
+            &mut failure,
+        );
+        assert_eq!(shown, UpdateStatus::Failed("sem disco".into()));
+        assert_eq!(failure, Some(("1.6.0".into(), "sem disco".into())));
+        // Caminho real do `on_update_command`: estado e linha pela mesma funcao.
+        let mut snap = Snapshot {
+            update: UpdateStatus::Ready("1.6.0".into()),
+            ..Snapshot::default()
+        };
+        let mut f = None;
+        record_install_failure(&mut snap, &mut f, "sem disco");
+        assert_eq!(snap.update, UpdateStatus::Failed("sem disco".into()));
+        assert_eq!(snap.activity.len(), 1);
+        assert_eq!(snap.activity[0].kind, ActivityKind::Warning);
+        assert!(snap.activity[0].text.contains("sem disco"));
+        // Caminho do boot com a marca do auxiliar.
+        let mut boot = Snapshot::default();
+        let mut f2 = None;
+        boot_with_mark(&mut boot, &mut f2, &mark("1.6.0", "setup falhou"));
+        assert_eq!(boot.update, UpdateStatus::Failed("setup falhou".into()));
+        assert_eq!(boot.activity.len(), 1);
+        assert_eq!(boot.activity[0].kind, ActivityKind::Warning);
+        assert!(boot.activity[0].text.contains("setup falhou"));
+        // Fora de Ready nada e guardado.
+        let mut none = None;
+        after_install_failed(&UpdateStatus::UpToDate, "x", &mut none);
+        assert!(none.is_none());
+    }
+
+    #[test]
+    fn mesma_versao_pronta_segue_failed_e_o_instalador_fica() {
+        let failure = Some(("1.6.0".to_string(), "sem disco".to_string()));
+        let status = UpdateStatus::Ready("1.6.0".into());
+        let ready = Some(Ready {
+            version: crate::update::release::Version::parse("1.6.0").unwrap(),
+            installer: "a.exe".into(),
+            signature: "a.sig".into(),
+        });
+        let kept = ready_after(&status, ready);
+        assert_eq!(
+            shown_after_check(status, None, &failure),
+            UpdateStatus::Failed("sem disco".into())
+        );
+        assert!(kept.is_some(), "update_setup continua Some");
+    }
+
+    #[test]
+    fn versao_mais_nova_limpa_a_falha_e_volta_a_ready() {
+        let failure = Some(("1.6.0".to_string(), "sem disco".to_string()));
+        assert_eq!(
+            shown_after_check(UpdateStatus::Ready("1.7.0".into()), None, &failure),
+            UpdateStatus::Ready("1.7.0".into())
+        );
+    }
+
+    #[test]
+    fn marca_do_auxiliar_mostra_failed_desde_o_boot() {
+        let m = mark("1.6.0", "setup falhou");
+        let boot = apply_mark(UpdateStatus::Ready(m.version.to_string()), Some(&m));
+        assert_eq!(boot, UpdateStatus::Failed("setup falhou".into()));
+        // Depois de uma consulta que reencontra a mesma versao, segue Failed.
+        assert_eq!(
+            shown_after_check(UpdateStatus::Ready("1.6.0".into()), Some(&m), &None),
+            UpdateStatus::Failed("setup falhou".into())
+        );
+    }
+
     use crate::assistant::provider::{CancelFlag, ChatRequest, Provider};
+
+    #[test]
+    fn agendamento_da_automatica_e_pura_e_respeita_desligado_e_dev() {
+        let t0 = tokio::time::Instant::now();
+        let later = t0 + Duration::from_secs(500);
+        // Desligada ou em dev: nunca agenda, mesmo com algo agendado antes.
+        assert_eq!(schedule_after_set(false, false, Some(later), t0), None);
+        assert_eq!(schedule_after_set(true, true, None, t0), None);
+        assert_eq!(schedule_after_set(false, true, Some(later), t0), None);
+        // Ligada: 60 s depois do boot; se ja havia agendamento, mantem.
+        assert_eq!(
+            schedule_after_set(true, false, None, t0),
+            Some(t0 + Duration::from_secs(if cfg!(test) { 1 } else { 60 }))
+        );
+        assert_eq!(
+            schedule_after_set(true, false, Some(later), t0),
+            Some(later)
+        );
+        // Depois do Done: 6 h so se puder rodar.
+        assert_eq!(
+            schedule_after_done(true, false, t0),
+            Some(t0 + UPDATE_EVERY)
+        );
+        assert_eq!(schedule_after_done(false, false, t0), None);
+        assert_eq!(schedule_after_done(true, true, t0), None);
+    }
 
     #[test]
     fn relogio_do_historico_tem_milissegundos_em_utc() {
@@ -824,18 +1362,45 @@ mod tests {
     }
 
     #[test]
+    fn resumo_do_que_foi_apagado_conta_pagamentos_de_fatura() {
+        let report = DeviceData {
+            transactions: 2,
+            invoice_payments: 3,
+            ..DeviceData::default()
+        };
+        assert_eq!(
+            erased_summary(&report),
+            "2 lançamentos, 3 pagamentos de fatura"
+        );
+    }
+
+    #[test]
     fn url_do_qr_segue_o_ip_principal() {
         assert_eq!(
-            qr_url(Some(Ipv4Addr::new(192, 168, 0, 5)), 7778, "ABCDEF"),
-            "http://192.168.0.5:7778/p/ABCDEF"
+            qr_url(Some(Ipv4Addr::new(192, 168, 0, 5)), 7778, 7777, "ABCDEF"),
+            "http://192.168.0.5:7778/p/ABCDEF?https=7777"
         );
         assert_eq!(
-            qr_url(Some(Ipv4Addr::new(10, 0, 0, 7)), 7778, "ABCDEF"),
-            "http://10.0.0.7:7778/p/ABCDEF"
+            qr_url(Some(Ipv4Addr::new(10, 0, 0, 7)), 7778, 7777, "ABCDEF"),
+            "http://10.0.0.7:7778/p/ABCDEF?https=7777"
         );
         assert_eq!(
-            qr_url(None, 7778, "ABCDEF"),
-            "http://127.0.0.1:7778/p/ABCDEF"
+            qr_url(None, 7778, 7777, "ABCDEF"),
+            "http://127.0.0.1:7778/p/ABCDEF?https=7777"
+        );
+    }
+
+    #[test]
+    fn url_do_qr_leva_a_porta_https() {
+        let ip = Some(Ipv4Addr::new(192, 168, 0, 5));
+        assert_eq!(
+            qr_url(ip, 7778, 7777, "ABCDEF"),
+            "http://192.168.0.5:7778/p/ABCDEF?https=7777"
+        );
+        // Porta nao padrao: e o caso que o parametro existe para resolver.
+        assert_eq!(
+            qr_url(ip, 47778, 47777, "ABCDEF"),
+            "http://192.168.0.5:47778/p/ABCDEF?https=47777"
         );
     }
 }

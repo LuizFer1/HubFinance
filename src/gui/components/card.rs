@@ -58,6 +58,10 @@ pub fn colors(t: &Tokens, highlight: bool) -> (gpui::Hsla, gpui::Hsla) {
     }
 }
 
+/// Padding do card dos quatro lados: quem calcula o espaco util de um card (as tiles do bloco
+/// Negocio) desconta este valor.
+pub const PADDING: f32 = 24.0;
+
 impl RenderOnce for Card {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let t = self.tokens;
@@ -66,7 +70,7 @@ impl RenderOnce for Card {
             .flex()
             .flex_col()
             .rounded(px(24.0))
-            .p(px(24.0))
+            .p(px(PADDING))
             .bg(bg)
             .text_color(fg);
         // O anel e uma sombra de 1 px fora da caixa: com borda o miolo ficaria menor que no escuro.

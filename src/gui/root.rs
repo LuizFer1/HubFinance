@@ -22,6 +22,10 @@ use crate::ui_model::keys::{Key, KeyPress};
 use crate::ui_model::shell;
 use crate::ui_model::window::Size;
 
+/// Padding horizontal da area de conteudo (cada lado). O painel calcula a largura dos cards a
+/// partir dele (`dashboard::business_card_width`); mudar aqui sem la desalinha a estimativa.
+pub const CONTENT_PAD_X: f32 = 32.0;
+
 pub struct HubState {
     pub app: Model,
     /// Dataset fixo do modo demonstracao (so debug). Guardado para o `Arc` ser o mesmo em todo
@@ -381,7 +385,7 @@ impl Render for HubWindow {
                                     .size_full()
                                     .when(!owns_scroll, |d| d.overflow_y_scroll())
                                     .when(owns_scroll, |d| d.overflow_hidden())
-                                    .px(px(32.0))
+                                    .px(px(CONTENT_PAD_X))
                                     .py(px(28.0))
                                     .flex()
                                     .flex_col()

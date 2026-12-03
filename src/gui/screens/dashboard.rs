@@ -23,7 +23,7 @@ use crate::gui::charts::bars::{BarMonth, BarTip, GroupedBars, MiniBars};
 use crate::gui::charts::donut::Donut;
 use crate::gui::components::avatar::{Avatar, profile_color};
 use crate::gui::components::button::{Button, Variant};
-use crate::gui::components::card::Card;
+use crate::gui::components::card::{self, Card};
 use crate::gui::components::category_tile::CategoryTile;
 use crate::gui::components::empty::EmptyState;
 use crate::gui::components::focus;
@@ -246,11 +246,12 @@ fn data(
     let mut grid = div()
         .grid()
         .grid_cols(u16::from(cols))
-        .gap(px(20.0))
+        .gap(px(GRID_GAP))
         .w_full()
         .child(how_am_i(t, &desk.how_am_i, state, &focus.transactions).col_span(wide));
     if let Some(business) = &desk.business {
-        grid = grid.child(business_card(t, business, narrow));
+        let width = business_card_width(app.window_size.w);
+        grid = grid.child(business_card(t, business, narrow, width));
     }
     let grid = grid
         .child(reserve_card(
@@ -1204,7 +1205,7 @@ fn tile(
 ) -> Div {
     // Faturado / Despesas PJ no design: padding 12/14 e valor a 6 px do rotulo.
     let (px_, py_, mt_) = if compact {
-        (14.0, 12.0, 6.0)
+        (TILE_PAD_COMPACT, 12.0, 6.0)
     } else {
         (16.0, 14.0, 8.0)
     };
@@ -1421,7 +1422,67 @@ fn show_narrow_blocks(columns: u8) -> bool {
     columns != 3
 }
 
-fn business_card(t: &'static Tokens, b: &DeskBusiness, narrow: bool) -> AnyElement {
+/// Gap da grade de cards do painel.
+const GRID_GAP: f32 = 20.0;
+/// Padding horizontal das tiles compactas (Faturado / Despesas PJ / Livre de dividas).
+const TILE_PAD_COMPACT: f32 = 14.0;
+/// Gap entre Faturado e Despesas PJ (lado a lado ou empilhadas).
+const PAIR_GAP: f32 = 10.0;
+/// Teto da largura de um caractere do valor, em em. Cobre a Inter (digito tabular 0,647,
+/// pontuacao 0,269) e o `NoopTextSystem` dos testes (0,6): com folga a menos o valor vazaria
+/// da tile na fonte real, que e o bug da issue #56.
+const CHAR_EM: f32 = 0.65;
+
+/// Largura do card do bloco Negocio numa janela: conteudo = janela - barra lateral (232, ou o
+/// trilho de 76 abaixo de 1024) - padding do conteudo dos dois lados, dividido pelas colunas
+/// da grade. O card ocupa uma coluna.
+fn business_card_width(window: f32) -> f32 {
+    use crate::gui::shell::sidebar::{RAIL_WIDTH, WIDTH};
+    let side = if crate::ui_model::shell::is_rail(window) {
+        RAIL_WIDTH
+    } else {
+        WIDTH
+    };
+    let cols = f32::from(columns(window));
+    let content = window - side - 2.0 * crate::gui::root::CONTENT_PAD_X;
+    (content - GRID_GAP * (cols - 1.0)) / cols
+}
+
+/// Largura estimada, em px, de um valor desenhado pelo `Money` compacto (com
+/// `small_currency`): sinal no tamanho cheio, "R$" a 0,6em seguido de margem de 0,3em, e o
+/// corpo. Cada caractere conta `CHAR_EM`, o teto que cobre a Inter e o Noop.
+fn money_width(text: &str, size: f32) -> f32 {
+    let parts = crate::gui::components::money::split(text);
+    let sign = parts.sign.chars().count() as f32 * CHAR_EM;
+    let currency = if parts.currency {
+        2.0 * CHAR_EM * 0.6 + 0.3
+    } else {
+        0.0
+    };
+    let body = parts.body.chars().count() as f32 * CHAR_EM;
+    (sign + currency + body) * size
+}
+
+/// Faturado e Despesas PJ cabem lado a lado num card de `card_width`? Cada tile precisa do
+/// maior valor (`money_width`) mais o padding dos dois lados; o card tira o proprio padding e o
+/// gap do par. Decidir pela largura, e nao so pelas colunas, cobre tambem a janela de 1024
+/// (card ~354), onde "R$ 12.345,67" ja vazava da meia largura (issue #56); a 3 colunas (card
+/// ~281) nem "R$ 800,00" cabia.
+fn pair_side_by_side(values: &[&str], size: f32, card_width: f32) -> bool {
+    let widest = values
+        .iter()
+        .map(|v| money_width(v, size))
+        .fold(0.0_f32, f32::max);
+    let tile = widest + 2.0 * TILE_PAD_COMPACT;
+    2.0 * tile + PAIR_GAP <= card_width - 2.0 * card::PADDING
+}
+
+fn business_card(
+    t: &'static Tokens,
+    b: &DeskBusiness,
+    narrow: bool,
+    card_width: f32,
+) -> AnyElement {
     let ink = t.on_highlight;
     let muted = t.on_highlight_muted;
     let glass = rgba(255, 255, 255, 0.32);
@@ -1496,13 +1557,14 @@ fn business_card(t: &'static Tokens, b: &DeskBusiness, narrow: bool) -> AnyEleme
     });
     // Faturado e Despesas PJ dividem a linha: um tamanho so, pelo maior dos dois.
     let pair = value_size(&[&b.income.value, &b.expense.value], true);
+    let side_by_side = pair_side_by_side(&[&b.income.value, &b.expense.value], pair, card_width);
     let mut card = Card::highlight(t)
         .gap(px(18.0))
         .min_w_0()
         .relative()
         .overflow_hidden()
         .child(sparkle(220.0, -44.0, -36.0))
-        .child(div().flex().child(pill))
+        .child(mark(div().flex().child(pill), "neg-conteudo"))
         .child(
             div()
                 .child(
@@ -1515,27 +1577,36 @@ fn business_card(t: &'static Tokens, b: &DeskBusiness, narrow: bool) -> AnyEleme
                 .child(headline),
         )
         .child(
+            // Quando o par nao cabe lado a lado (painel em 3 colunas: card de ~280 px e tile de
+            // meia largura com ~84 px uteis, nem "R$ 800,00" cabia; issue #56), as duas tiles
+            // empilham em largura inteira, em vez de cortar ou por reticencias no valor.
             div()
                 .grid()
-                .grid_cols(2)
-                .gap(px(10.0))
-                .child(tile(
-                    t,
-                    "neg-faturado",
-                    &b.income,
-                    None,
-                    (glass, muted),
-                    Some(ink),
-                    (true, false, pair),
+                .grid_cols(if side_by_side { 2 } else { 1 })
+                .gap(px(PAIR_GAP))
+                .child(mark(
+                    tile(
+                        t,
+                        "neg-faturado",
+                        &b.income,
+                        None,
+                        (glass, muted),
+                        Some(ink),
+                        (true, false, pair),
+                    ),
+                    "neg-faturado-tile",
                 ))
-                .child(tile(
-                    t,
-                    "neg-despesas",
-                    &b.expense,
-                    None,
-                    (glass, muted),
-                    Some(ink),
-                    (true, false, pair),
+                .child(mark(
+                    tile(
+                        t,
+                        "neg-despesas",
+                        &b.expense,
+                        None,
+                        (glass, muted),
+                        Some(ink),
+                        (true, false, pair),
+                    ),
+                    "neg-despesas-tile",
                 )),
         );
     // "Livre de dividas" em largura inteira abaixo de Faturado/Despesas PJ. Negativo em
@@ -2150,26 +2221,17 @@ mod tests {
 
     impl Render for BusinessProbe {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-            div()
-                .w(px(self.width))
-                .child(business_card(Tokens::of(true), &self.b, self.narrow))
+            div().w(px(self.width)).child(business_card(
+                Tokens::of(true),
+                &self.b,
+                self.narrow,
+                self.width,
+            ))
         }
     }
 
-    /// Largura do card do bloco Negócio numa janela: conteúdo = janela - barra lateral (232, ou
-    /// o trilho de 76 abaixo de 1024) - 64 de padding, em 2 ou 3 colunas com gap 20.
-    fn business_width(window: f32) -> f32 {
-        use crate::gui::shell::sidebar::{RAIL_WIDTH, WIDTH};
-        let side = if crate::ui_model::shell::is_rail(window) {
-            RAIL_WIDTH
-        } else {
-            WIDTH
-        };
-        let cols = f32::from(columns(window));
-        (window - side - 64.0 - 20.0 * (cols - 1.0)) / cols
-    }
-
-    fn business_with(valor: &str) -> DeskBusiness {
+    /// Bloco Negócio com "Livre de dívidas" `valor` e Faturado/Despesas PJ valendo `par`.
+    fn business_full(valor: &str, par: &str) -> DeskBusiness {
         DeskBusiness {
             title: "NEGÓCIO · PJ".into(),
             result: LabeledValue {
@@ -2178,11 +2240,11 @@ mod tests {
             },
             income: LabeledValue {
                 label: "Faturado".into(),
-                value: "R$ 12.345,67".into(),
+                value: par.into(),
             },
             expense: LabeledValue {
                 label: "Despesas PJ".into(),
-                value: "R$ 12.345,67".into(),
+                value: par.into(),
             },
             bars_title: "Resultado PJ · 6 meses".into(),
             free_of_debt: Some(LabeledValue {
@@ -2195,19 +2257,42 @@ mod tests {
         }
     }
 
-    /// "Livre de dívidas" negativo, do comum ao pior valor razoável (−R$ 123.456.789,01), nas
-    /// larguras reais do card: 960 (trilho, ~400), 1024 (~354) e 1180 (~281). Rótulo e chip
+    /// Faturado/Despesas PJ lado a lado (`true`) ou empilhadas, por janela e valor do par. A
+    /// tabela é a decisão esperada de `pair_side_by_side` nas larguras reais do card.
+    const PAR_LADO_A_LADO: [(f32, &str, bool); 15] = [
+        (960.0, "R$ 800,00", true),
+        (960.0, "R$ 12.345,67", true),
+        (960.0, "R$ 1.234.567,89", true),
+        (1024.0, "R$ 800,00", true),
+        (1024.0, "R$ 12.345,67", false),
+        (1024.0, "R$ 1.234.567,89", false),
+        (1180.0, "R$ 800,00", false),
+        (1180.0, "R$ 12.345,67", false),
+        (1180.0, "R$ 1.234.567,89", false),
+        (1250.0, "R$ 800,00", false),
+        (1250.0, "R$ 12.345,67", false),
+        (1250.0, "R$ 1.234.567,89", false),
+        (1440.0, "R$ 800,00", true),
+        (1440.0, "R$ 12.345,67", false),
+        (1440.0, "R$ 1.234.567,89", true),
+    ];
+
+    /// "Livre de dívidas" negativo, do comum ao pior valor razoável (−R$ 123.456.789,01), com
+    /// Faturado/Despesas PJ de "R$ 800,00" a "R$ 1.234.567,89", nas larguras reais do card: 960
+    /// (trilho, ~400), 1024 (~354), 1180 (~281), 1250 (~305) e 1440 (~368). Rótulo e chip
     /// "hoje" inteiros numa linha, valor inteiro a 14 px (padding) da borda direita da tile,
-    /// tile dentro do card, nota abaixo. Faturado e Despesas PJ com rótulo de uma linha e
-    /// valores na mesma altura (o `min_w_0` antigo quebrava "Despesas PJ" a 1180).
+    /// tile dentro do card, nota abaixo. Faturado e Despesas PJ com rótulo de uma linha, valor
+    /// inteiro dentro da própria tile e tiles dentro do card; lado a lado ou empilhadas conforme
+    /// `PAR_LADO_A_LADO`, com os valores na mesma altura só quando lado a lado (o `min_w_0`
+    /// antigo quebrava "Despesas PJ" a 1180).
     #[test]
     fn livre_de_dividas_inteiro_nas_larguras_reais() {
         for valor in ["\u{2212}R$ 12.345.678,90", "\u{2212}R$ 123.456.789,01"] {
-            for window in [960.0_f32, 1024.0, 1180.0] {
-                let width = business_width(window);
+            for (window, par, lado_a_lado) in PAR_LADO_A_LADO {
+                let width = business_card_width(window);
                 let mut cx = TestAppContext::single();
                 let probe = BusinessProbe {
-                    b: business_with(valor),
+                    b: business_full(valor, par),
                     width,
                     narrow: show_narrow_blocks(columns(window)),
                 };
@@ -2216,7 +2301,7 @@ mod tests {
                 let mut b = |n: &'static str| win.debug_bounds(n).unwrap_or_else(|| panic!("{n}"));
                 let (tile, val, rot) = (b("neg-livre-tile"), b("neg-livre"), b("neg-livre-rotulo"));
                 let (hoje, nota) = (b("neg-livre-hoje"), b("neg-livre-nota"));
-                let ctx = format!("{valor} a {window} (card {width:.1})");
+                let ctx = format!("{valor}/{par} a {window} (card {width:.1})");
                 // NoopTextSystem: 0,6em por caractere; rótulo a 13 px, linha de 1 linha < 2x.
                 let rotulo = "Livre de dívidas".chars().count() as f32 * 7.8;
                 assert!(f32::from(rot.size.width) >= rotulo - 0.5, "{ctx}: {rot:?}");
@@ -2240,8 +2325,93 @@ mod tests {
                 let (fv, dv) = (b("neg-faturado"), b("neg-despesas"));
                 assert!(f32::from(dr.size.height) < 13.0 * 2.0, "{ctx}: {dr:?}");
                 assert!(f32::from(fr.size.height) < 13.0 * 2.0, "{ctx}: {fr:?}");
-                assert_eq!(fv.origin.y, dv.origin.y, "{ctx}");
+                // Valor inteiro a 14 px (padding) da borda direita da própria tile, e a tile
+                // dentro do padding do card: a 3 colunas a meia largura não comportava nem
+                // "R$ 800,00" (issue #56).
+                let (ft, dt) = (b("neg-faturado-tile"), b("neg-despesas-tile"));
+                for (v, tl) in [(fv, ft), (dv, dt)] {
+                    let right = tl.origin.x + tl.size.width;
+                    assert!(
+                        v.origin.x + v.size.width <= right - px(TILE_PAD_COMPACT),
+                        "{ctx}: {v:?} {tl:?}"
+                    );
+                    assert!(
+                        f32::from(right) <= width - card::PADDING + 0.5,
+                        "{ctx}: {tl:?}"
+                    );
+                }
+                // Lado a lado: valores na mesma altura. Empilhadas: Despesas abaixo de Faturado.
+                if lado_a_lado {
+                    assert_eq!(ft.origin.y, dt.origin.y, "{ctx}: devia ficar lado a lado");
+                    assert_eq!(fv.origin.y, dv.origin.y, "{ctx}");
+                } else {
+                    assert!(
+                        dt.origin.y >= ft.origin.y + ft.size.height,
+                        "{ctx}: devia empilhar"
+                    );
+                }
             }
+        }
+    }
+
+    /// Limiar de `pair_side_by_side`: "R$ 800,00" a 20 px estima (2×0,65×0,6 + 0,3 + 6×0,65)
+    /// × 20 = 99,6 px; a tile soma 28 de padding, o par 10 de gap e o card 48 de padding, logo
+    /// cabe lado a lado a partir de 313,2 px de card.
+    #[test]
+    fn par_lado_a_lado_no_limiar() {
+        let par = ["R$ 800,00", "R$ 800,00"];
+        assert!(pair_side_by_side(&par, 20.0, 313.25));
+        assert!(!pair_side_by_side(&par, 20.0, 313.15));
+        // O maior dos dois decide: um valor longo empilha o par.
+        assert!(!pair_side_by_side(
+            &["R$ 800,00", "R$ 12.345,67"],
+            20.0,
+            313.25
+        ));
+        // O sinal conta 0,65em no tamanho cheio.
+        assert!(!pair_side_by_side(
+            &["\u{2212}R$ 800,00", "R$ 800,00"],
+            20.0,
+            313.25
+        ));
+    }
+
+    /// `business_card_width` precisa bater com a largura real do card do bloco Negócio no
+    /// painel montado (grade, gap e padding do conteúdo): é dela que sai a decisão de empilhar
+    /// Faturado/Despesas PJ. Mede a linha da pílula (`neg-conteudo`), que ocupa a largura útil
+    /// do card, e devolve o padding do card.
+    #[test]
+    fn largura_do_card_negocio_bate_com_o_painel() {
+        use crate::gui::shell::sidebar::{RAIL_WIDTH, WIDTH};
+        for window in [960.0_f32, 1024.0, 1180.0, 1440.0] {
+            let mut app = with_data();
+            app.desk.business = Some(business_full("R$ 1,00", "R$ 800,00"));
+            app.window_size = Size::new(window, 900.0);
+            let side = if crate::ui_model::shell::is_rail(window) {
+                RAIL_WIDTH
+            } else {
+                WIDTH
+            };
+            let width = window - side - 2.0 * crate::gui::root::CONTENT_PAD_X;
+            let mut cx = TestAppContext::single();
+            let state = cx.new(|_| HubState::new(app));
+            let (_view, win) = cx.add_window_view(|_, cx| Probe {
+                state,
+                focus: DashboardFocus::new(cx),
+                width,
+                dark: true,
+                renders: Rc::new(Counter::new(0)),
+            });
+            win.update(|w, cx| w.draw(cx).clear(cx));
+            let content = win
+                .debug_bounds("neg-conteudo")
+                .unwrap_or_else(|| panic!("neg-conteudo a {window}"));
+            let card = f32::from(content.size.width) + 2.0 * card::PADDING;
+            let esperado = business_card_width(window);
+            assert!(
+                (card - esperado).abs() < 0.5,
+                "{window}: {card} != {esperado}"
+            );
         }
     }
 

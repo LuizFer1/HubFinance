@@ -129,13 +129,9 @@ fn nav_link(
         })
         .on_click(send(state, move || Msg::SelectScreen(screen)))
         .child(icon(glyph, px(18.0), fg).when(!active, |i| {
-            i.group_hover(group, move |s| s.text_color(hover_fg))
+            i.group_hover(group.clone(), move |s| s.text_color(hover_fg))
         }));
-    let tooltip = if rail {
-        format!("{label} · {shortcut}")
-    } else {
-        shortcut
-    };
+    let tooltip = nav_tooltip(rail, label, &shortcut);
     let el = if rail {
         // No trilho o numero nao cabe: vira o ponto de 9 px no canto do icone.
         el.w(px(44.0)).justify_center().when(badge.is_some(), |d| {
@@ -151,15 +147,31 @@ fn nav_link(
         el.gap(px(12.0))
             .px(px(14.0))
             .child(div().child(label))
+            .child(
+                div()
+                    .ml_auto()
+                    .text_size(px(12.0))
+                    .font_weight(fonts::weight(500))
+                    .text_color(t.muted)
+                    .opacity(0.0)
+                    .group_hover(group, |s| s.opacity(1.0))
+                    .child(SharedString::from(shortcut)),
+            )
             .when_some(badge, |d, count| {
-                d.child(
-                    div()
-                        .ml_auto()
-                        .child(Badge::new(u32::try_from(count).unwrap_or(u32::MAX), t)),
-                )
+                d.child(Badge::new(u32::try_from(count).unwrap_or(u32::MAX), t))
             })
     };
-    el.tooltip(tip(tooltip, t)).into_any_element()
+    match tooltip {
+        Some(text) => el.tooltip(tip(text, t)).into_any_element(),
+        None => el.into_any_element(),
+    }
+}
+
+/// Tooltip do item da navegação. Só no trilho, onde o rótulo não aparece. Na barra larga o
+/// tooltip do GPUI nasce embaixo do ponteiro e, depois do clique, ficava parado em cima do nome
+/// do item ativo (#65); ali o atalho aparece dentro do próprio item, à direita, no hover.
+fn nav_tooltip(rail: bool, label: &str, shortcut: &str) -> Option<String> {
+    rail.then(|| format!("{label} · {shortcut}"))
 }
 
 fn section_label(t: &'static Tokens, rail: bool) -> AnyElement {
@@ -303,4 +315,19 @@ pub fn render(
                 .child(theme_switch(t, app, state, rail, focus)),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #65: na barra larga o rótulo está visível e o tooltip o cobria; só o trilho tem tooltip.
+    #[test]
+    fn tooltip_da_navegacao_so_no_trilho() {
+        assert_eq!(nav_tooltip(false, "Reservas", "Ctrl+3"), None);
+        assert_eq!(
+            nav_tooltip(true, "Reservas", "Ctrl+3").as_deref(),
+            Some("Reservas · Ctrl+3")
+        );
+    }
 }

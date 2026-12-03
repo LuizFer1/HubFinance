@@ -10,12 +10,12 @@ use gpui::{
     relative,
 };
 
-use super::mark;
+use super::{mark, mark_card};
 use crate::dashboard::aggregate::NO_CATEGORY_COLOR;
 use crate::dashboard::desk::{
     DeskBusiness, DeskDelta, DeskDue, DeskEmergency, DeskHistory, DeskHowAmI, DeskMonth,
     DeskPeople, DeskPerson, DeskRecent, DeskRecentLine, DeskReserve, DeskRise, DeskTip,
-    DeskUpcoming, DeskWhere,
+    DeskUpcoming, DeskView, DeskWhere,
 };
 use crate::dashboard::grafite::{LabeledValue, Tone};
 use crate::dashboard::money::BigMoney;
@@ -262,6 +262,31 @@ fn data(
             &focus.reserves,
         ))
         .child(history_card(t, &desk.history).col_span(wide));
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(20.0))
+        .w_full()
+        .child(grid)
+        .child(r3(t, desk, cols, narrow, state, focus))
+        .child(footer(t, app, true))
+        .into_any_element()
+}
+
+/// Linha r3 do Dashboard ("Para onde foi", "O que vem", "Recentes", "Pessoas").
+///
+/// "Para onde foi" e "Recentes" ficam no topo da área (`self_start`) em vez de esticar até a
+/// altura da linha: a grade estica por padrão, e com "O que vem" cheio (18 contas) eles
+/// herdavam a altura dele, com a rosca empurrada para o fim (#59) e a lista seguida de um bloco
+/// vazio (#60). "O que vem" segue esticando: é ele que dá a altura.
+fn r3(
+    t: &'static Tokens,
+    desk: &DeskView,
+    cols: u8,
+    narrow: bool,
+    state: &Entity<HubState>,
+    focus: &DashboardFocus,
+) -> Div {
     // Linha r3: grade própria, com as áreas do design. Sem "O que vem" (mês fechado) ou sem
     // "Pessoas" (um autor só) a área some e quem sobra ocupa o espaço dela (ver `r3_cell`).
     let (up, pe) = (desk.upcoming.is_some(), desk.people.is_some());
@@ -271,7 +296,7 @@ fn data(
         .gap(px(20.0))
         .w_full()
         .child(place(
-            where_card(t, &desk.where_it_went),
+            where_card(t, &desk.where_it_went).self_start(),
             cols,
             Area::Where,
             up,
@@ -286,31 +311,37 @@ fn data(
             pe,
         ));
     }
-    r3 = r3.child(place(
-        recent_card(t, &desk.recent, state, &focus.all),
-        cols,
-        Area::Recent,
-        up,
-        pe,
-    ));
-    if let Some(people) = &desk.people {
-        r3 = r3.child(place(
-            people_card(t, people, narrow, state, &focus.people),
+    let recent = recent_card(t, &desk.recent, state, &focus.all);
+    match &desk.people {
+        // Em 3 colunas "Recentes" e "Pessoas" dividem a coluna da direita. Em células separadas
+        // a linha 1 crescia junto com "O que vem" (que ocupa as duas) e o buraco só mudava de
+        // lugar: de dentro de Recentes para entre os dois cards. Empilhados numa coluna só, um
+        // segue o outro e a sobra fica embaixo.
+        Some(people) if cols == 3 => r3.child(place(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(20.0))
+                .min_w_0()
+                .self_start()
+                .child(recent)
+                .child(people_card(t, people, narrow, state, &focus.people)),
             cols,
-            Area::People,
+            Area::Recent,
             up,
-            pe,
-        ));
+            false,
+        )),
+        Some(people) => r3
+            .child(place(recent.self_start(), cols, Area::Recent, up, pe))
+            .child(place(
+                people_card(t, people, narrow, state, &focus.people),
+                cols,
+                Area::People,
+                up,
+                pe,
+            )),
+        None => r3.child(place(recent.self_start(), cols, Area::Recent, up, pe)),
     }
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(20.0))
-        .w_full()
-        .child(grid)
-        .child(r3)
-        .child(footer(t, app, true))
-        .into_any_element()
 }
 
 /// "Abrindo": esqueleto de blocos `surface_2` enquanto o núcleo sobe. Dizer "Nenhum dado" nesse
@@ -544,11 +575,15 @@ fn empty_line(t: &Tokens, text: &str) -> Div {
 }
 
 fn where_card(t: &'static Tokens, w: &DeskWhere) -> Card {
-    let mut card = Card::new(t)
+    // Sem `justify_between`: com o card mais alto que o conteúdo ele espalhava os blocos e
+    // descolava a rosca do título (#59).
+    let mut card = mark_card(Card::new(t), "onde-card")
         .gap(px(18.0))
-        .justify_between()
         .min_w_0()
-        .child(card_header(t, Icon::Pie, &w.title, None));
+        .child(mark(
+            card_header(t, Icon::Pie, &w.title, None),
+            "onde-cabecalho",
+        ));
     if let Some(empty) = &w.empty {
         return card.child(empty_line(t, empty));
     }
@@ -579,9 +614,7 @@ fn where_card(t: &'static Tokens, w: &DeskWhere) -> Card {
         );
     card = card.child(
         div().flex().justify_center().child(
-            div()
-                .relative()
-                .size(px(200.0))
+            mark(div().relative().size(px(200.0)), "onde-rosca")
                 .child(
                     Donut::new(
                         "onde-rosca",
@@ -924,26 +957,27 @@ fn recent_card(
     state: &Entity<HubState>,
     handle: &FocusHandle,
 ) -> Card {
-    let card = Card::new(t).gap(px(10.0)).min_w_0().child(card_header(
-        t,
-        Icon::Receipt,
-        &r.title,
-        Some(link(
+    let card = mark_card(Card::new(t), "recentes-card")
+        .gap(px(10.0))
+        .min_w_0()
+        .child(card_header(
             t,
-            "recentes-link",
-            &r.link,
-            Screen::Transactions,
-            state,
-            handle,
-        )),
-    ));
+            Icon::Receipt,
+            &r.title,
+            Some(link(
+                t,
+                "recentes-link",
+                &r.link,
+                Screen::Transactions,
+                state,
+                handle,
+            )),
+        ));
     if let Some(empty) = &r.empty {
         return card.child(empty_line(t, empty));
     }
     card.child(
-        div()
-            .flex()
-            .flex_col()
+        mark(div().flex().flex_col(), "recentes-lista")
             .children(r.lines.iter().enumerate().map(|(i, l)| recent_row(t, i, l))),
     )
 }
@@ -1039,7 +1073,7 @@ fn people_card(
         }
     });
     let legend = p.split.iter().map(|s| SharedString::from(s.name.clone()));
-    let mut card = Card::new(t)
+    let mut card = mark_card(Card::new(t), "pessoas-card")
         .gap(px(16.0))
         .min_w_0()
         .child(card_header(
@@ -1124,14 +1158,19 @@ pub(crate) fn card_header(t: &Tokens, glyph: Icon, title: &str, right: Option<An
                         .justify_center()
                         .child(icon(glyph, px(16.0), t.text)),
                 )
-                .child(
+                .child(mark(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .text_size(px(15.0))
                         .font_weight(fonts::weight(600))
                         .child(SharedString::from(title.to_string())),
-                ),
+                    "cab-titulo",
+                )),
         )
-        .children(right)
+        // O selo não encolhe e o título cede com reticências: sem isso, num card estreito o
+        // texto do título vazava por baixo do selo ("Reserva de emergê[Ainda não coberta]", #63).
+        .children(right.map(|r| mark(div().flex_none(), "cab-direita").child(r)))
 }
 
 /// Link "Ver …" do card: texto `accent` 13/600 com seta, 32 px de altura de alvo.
@@ -1682,8 +1721,12 @@ fn business_card(
 }
 
 /// Fração 0..=1 do `DeskView` para a escala inteira do canvas.
+///
+/// Fração positiva nunca vira 0: arredondar 0,0004 para zero apagaria a barra de um mês com
+/// pouco movimento (#62), e a geometria já dá a altura mínima a qualquer valor positivo.
 fn bar_units(fraction: f32) -> i64 {
-    (f64::from(fraction.clamp(0.0, 1.0)) * SCALE as f64).round() as i64
+    let units = (f64::from(fraction.clamp(0.0, 1.0)) * SCALE as f64).round() as i64;
+    if fraction > 0.0 { units.max(1) } else { units }
 }
 
 fn reserve_card(
@@ -2424,6 +2467,170 @@ mod tests {
         }
     }
 
+    /// Só a linha r3, no topo da janela de teste (a tela toda a poria abaixo da dobra).
+    struct R3Probe {
+        state: Entity<HubState>,
+        focus: DashboardFocus,
+        desk: DeskView,
+        cols: u8,
+    }
+
+    impl Render for R3Probe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().w(px(1100.0)).child(r3(
+                Tokens::of(true),
+                &self.desk,
+                self.cols,
+                false,
+                &self.state,
+                &self.focus,
+            ))
+        }
+    }
+
+    /// "O que vem" alto ao lado de "Para onde foi" e de "Recentes" com 3 itens (#59, #60).
+    fn desk_r3() -> DeskView {
+        let slice = |n: &str| crate::dashboard::desk::DeskSlice {
+            key: n.into(),
+            name: n.into(),
+            color: "accent".into(),
+            percent: "50,0%".into(),
+            amount: "R$ 24,99".into(),
+            share: 0.5,
+            ..crate::dashboard::desk::DeskSlice::default()
+        };
+        let due = |i: usize| DeskDue {
+            day: format!("{:02}", i + 1),
+            month: "dez".into(),
+            title: format!("Conta {i}"),
+            detail: "Pix".into(),
+            amount: "R$ 100,00".into(),
+            in_days: "em 3 dias".into(),
+            ..DeskDue::default()
+        };
+        let line = |i: usize| DeskRecentLine {
+            id: format!("l{i}"),
+            description: format!("Compra {i}"),
+            category: "Mercado".into(),
+            meta: "Mercado · hoje".into(),
+            amount: "−R$ 10,00".into(),
+            ..DeskRecentLine::default()
+        };
+        DeskView {
+            where_it_went: DeskWhere {
+                title: "Para onde foi".into(),
+                total: Some(crate::dashboard::money::Money::new(false).big(4_997)),
+                total_caption: "gastos no mês".into(),
+                slices: vec![slice("Mercado"), slice("Casa")],
+                ..DeskWhere::default()
+            },
+            upcoming: Some(DeskUpcoming {
+                title: "O que vem".into(),
+                window: "Próximos 15 dias".into(),
+                caption: "previstos em 12 contas".into(),
+                items: (0..12).map(due).collect(),
+                ..DeskUpcoming::default()
+            }),
+            recent: DeskRecent {
+                title: "Recentes".into(),
+                link: "Ver todos".into(),
+                lines: (0..3).map(line).collect(),
+                ..DeskRecent::default()
+            },
+            people: Some(DeskPeople {
+                title: "Pessoas".into(),
+                subtitle: "Gasto por pessoa".into(),
+                rows: ["Ana", "Rafael"]
+                    .iter()
+                    .map(|n| DeskPerson {
+                        name: (*n).into(),
+                        initial: n[..1].into(),
+                        amount: "R$ 10,00".into(),
+                        percent: "50,0%".into(),
+                        fill: 0.5,
+                        count: "1 despesa".into(),
+                        ..DeskPerson::default()
+                    })
+                    .collect(),
+                link: "Ver lançamentos por pessoa".into(),
+                ..DeskPeople::default()
+            }),
+            ..DeskView::default()
+        }
+    }
+
+    #[test]
+    fn rosca_e_recentes_nao_esticam_ate_o_que_vem() {
+        for cols in [3u8, 2] {
+            let mut cx = TestAppContext::single();
+            let state = cx.new(|_| HubState::new(with_data()));
+            let desk = desk_r3();
+            let (_view, window) = cx.add_window_view(|_, cx| R3Probe {
+                state,
+                focus: DashboardFocus::new(cx),
+                desk,
+                cols,
+            });
+            window.update(|w, cx| w.draw(cx).clear(cx));
+            let mut b = |n: &'static str| window.debug_bounds(n).unwrap_or_else(|| panic!("{n}"));
+            let (cab, rosca) = (b("onde-cabecalho"), b("onde-rosca"));
+            let folga = f32::from(rosca.origin.y - (cab.origin.y + cab.size.height));
+            assert!(
+                folga <= 18.5,
+                "{cols} colunas: rosca descolada do titulo ({folga})"
+            );
+            let (card, lista) = (b("recentes-card"), b("recentes-lista"));
+            let sobra = f32::from(
+                (card.origin.y + card.size.height) - (lista.origin.y + lista.size.height),
+            );
+            assert!(
+                sobra <= 24.5,
+                "{cols} colunas: Recentes com vazio ({sobra})"
+            );
+            let pessoas = b("pessoas-card");
+            let entre = f32::from(pessoas.origin.y - (card.origin.y + card.size.height));
+            assert!(
+                entre <= 20.5,
+                "{cols} colunas: buraco entre Recentes e Pessoas ({entre})"
+            );
+        }
+    }
+
+    struct HeaderProbe {
+        width: f32,
+    }
+
+    impl Render for HeaderProbe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().w(px(self.width)).child(card_header(
+                Tokens::of(true),
+                Icon::Shield,
+                "Reserva de emergência",
+                Some(div().w(px(140.0)).h(px(24.0)).into_any_element()),
+            ))
+        }
+    }
+
+    /// #63: título longo e selo no mesmo cabeçalho estreito não se sobrepõem.
+    #[test]
+    fn titulo_do_card_nao_passa_por_baixo_do_selo() {
+        for width in [260.0, 300.0, 400.0] {
+            let mut cx = TestAppContext::single();
+            let (_view, window) = cx.add_window_view(|_, _| HeaderProbe { width });
+            window.update(|w, cx| w.draw(cx).clear(cx));
+            let titulo = window.debug_bounds("cab-titulo").expect("titulo");
+            let selo = window.debug_bounds("cab-direita").expect("selo");
+            assert!(
+                titulo.origin.x + titulo.size.width <= selo.origin.x + px(0.5),
+                "{width}: {titulo:?} invade {selo:?}"
+            );
+            assert!(
+                f32::from(selo.size.width) >= 139.5,
+                "{width}: selo encolheu"
+            );
+        }
+    }
+
     /// "parcela 12 de 48" nunca pode ser cortada ("parcela 12 de 4" é outro número): com forma
     /// de pagamento longa e valor grande, o bloco da recorrência tem a largura do texto inteiro
     /// e fica dentro da coluna do card; quem cede é a forma (reticências). Monta o card, e não
@@ -2636,6 +2843,7 @@ mod tests {
         assert_eq!(bar_units(1.0), SCALE);
         assert_eq!(bar_units(1.7), SCALE);
         assert_eq!(bar_units(-0.2), 0);
+        assert_eq!(bar_units(0.0004), 1);
     }
 
     #[test]

@@ -1158,14 +1158,19 @@ pub(crate) fn card_header(t: &Tokens, glyph: Icon, title: &str, right: Option<An
                         .justify_center()
                         .child(icon(glyph, px(16.0), t.text)),
                 )
-                .child(
+                .child(mark(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .text_size(px(15.0))
                         .font_weight(fonts::weight(600))
                         .child(SharedString::from(title.to_string())),
-                ),
+                    "cab-titulo",
+                )),
         )
-        .children(right)
+        // O selo não encolhe e o título cede com reticências: sem isso, num card estreito o
+        // texto do título vazava por baixo do selo ("Reserva de emergê[Ainda não coberta]", #63).
+        .children(right.map(|r| mark(div().flex_none(), "cab-direita").child(r)))
 }
 
 /// Link "Ver …" do card: texto `accent` 13/600 com seta, 32 px de altura de alvo.
@@ -2587,6 +2592,41 @@ mod tests {
             assert!(
                 entre <= 20.5,
                 "{cols} colunas: buraco entre Recentes e Pessoas ({entre})"
+            );
+        }
+    }
+
+    struct HeaderProbe {
+        width: f32,
+    }
+
+    impl Render for HeaderProbe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().w(px(self.width)).child(card_header(
+                Tokens::of(true),
+                Icon::Shield,
+                "Reserva de emergência",
+                Some(div().w(px(140.0)).h(px(24.0)).into_any_element()),
+            ))
+        }
+    }
+
+    /// #63: título longo e selo no mesmo cabeçalho estreito não se sobrepõem.
+    #[test]
+    fn titulo_do_card_nao_passa_por_baixo_do_selo() {
+        for width in [260.0, 300.0, 400.0] {
+            let mut cx = TestAppContext::single();
+            let (_view, window) = cx.add_window_view(|_, _| HeaderProbe { width });
+            window.update(|w, cx| w.draw(cx).clear(cx));
+            let titulo = window.debug_bounds("cab-titulo").expect("titulo");
+            let selo = window.debug_bounds("cab-direita").expect("selo");
+            assert!(
+                titulo.origin.x + titulo.size.width <= selo.origin.x + px(0.5),
+                "{width}: {titulo:?} invade {selo:?}"
+            );
+            assert!(
+                f32::from(selo.size.width) >= 139.5,
+                "{width}: selo encolheu"
             );
         }
     }

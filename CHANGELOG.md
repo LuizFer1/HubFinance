@@ -6,6 +6,29 @@ Todas as mudanças relevantes do HubFinance ficam aqui. O formato segue o
 
 ## [Não lançado]
 
+## [1.6.1] - 2026-12-03
+
+Correções visuais da 1.6.0. Nenhuma mudança no protocolo `/v1`, no banco de sync, no `ui.json`
+nem no `assistant.db`.
+
+### Corrigido
+
+- **Dashboard, "Para onde foi":** o card não estica mais até a altura de "O que vem"; a rosca fica
+  colada ao título, com a legenda, e o total sai em centavos, igual a Despesas do mês (#59).
+- **Dashboard, "Recentes":** não herda a altura de "O que vem"; em 3 colunas, "Recentes" e
+  "Pessoas" ficam empilhados sem buraco entre eles (#60).
+- **Dashboard, Negócio · PJ:** sem o selo de porcentagem quando o resultado deste mês ou do
+  anterior é zero ("+100%" ao lado de R$ 0,00) (#61).
+- **Dashboard, Histórico:** mês com pouco movimento (o parcial, por exemplo) desenha as barras,
+  e a sobra abaixo de R$ 1.000 aparece em reais ("−R$ 49,97" em vez de "−0,0 mil") (#62).
+- **Reservas:** o selo "Ainda não coberta" não passa mais por cima do título do card; o título
+  cede com reticências (#63).
+- **Lançamentos, filtro de autor:** só lista perfis com algum lançamento vivo (ou já marcados no
+  filtro). O perfil de um aparelho desconectado com "apagar dados" continuava como um segundo
+  autor; os lançamentos vivos seguem em "Todos" (#64).
+- **Barra lateral:** o atalho (Ctrl+N) aparece dentro do item, à direita, no hover, em vez de um
+  tooltip que ficava sobre o nome do item ativo; no trilho estreito o tooltip continua (#65).
+
 ## [1.6.0] - 2026-12-03
 
 Nenhuma mudança no protocolo `/v1`, no banco de sync nem no `assistant.db`.
@@ -481,7 +504,8 @@ campo da 0.0.2 acontece.
 - Scripts `scripts/e2e.sh` (roteiro curl de pareamento e sync) e `scripts/seed-dashboard.sh`
   (carga de exemplo do dashboard).
 
-[Não lançado]: https://github.com/LuizFer1/HubFinance/compare/v1.6.0...HEAD
+[Não lançado]: https://github.com/LuizFer1/HubFinance/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/LuizFer1/HubFinance/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/LuizFer1/HubFinance/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/LuizFer1/HubFinance/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/LuizFer1/HubFinance/compare/v1.3.1...v1.4.0

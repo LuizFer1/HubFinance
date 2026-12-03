@@ -486,10 +486,11 @@ fn surplus_label(m: Money, minor: i64) -> String {
     }
 }
 
-/// Variação `+12%` / `−8%` de `cur` sobre `prev`, meio para cima como `Math.round`. Sem base
-/// (zero) não há porcentagem.
+/// Variação `+12%` / `−8%` de `cur` sobre `prev`, meio para cima como `Math.round`. Zero em
+/// qualquer lado não tem porcentagem: sem base não há divisão, e resultado zero sobre um mês
+/// negativo dava "+100%" ao lado de "R$ 0,00" (#61), um número que não diz nada.
 fn change_label(cur: i64, prev: i64) -> Option<(String, Tone)> {
-    if prev == 0 {
+    if prev == 0 || cur == 0 {
         return None;
     }
     let base = i128::from(prev).abs();
@@ -1563,6 +1564,17 @@ mod tests {
         assert!(u.over);
         assert_eq!(u.fill, 1.0);
         assert_eq!(u.percent, "150,0%");
+    }
+
+    #[test]
+    fn variacao_sem_porcentagem_com_zero_em_qualquer_lado() {
+        assert_eq!(change_label(0, -5_000), None);
+        assert_eq!(change_label(0, 5_000), None);
+        assert_eq!(change_label(5_000, 0), None);
+        assert_eq!(
+            change_label(5_000, 4_000),
+            Some(("+25%".to_string(), Tone::Income))
+        );
     }
 
     #[test]

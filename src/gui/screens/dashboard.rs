@@ -1430,7 +1430,10 @@ const TILE_PAD_COMPACT: f32 = 14.0;
 const PAIR_GAP: f32 = 10.0;
 /// Teto da largura de um caractere do valor, em em. Cobre a Inter (digito tabular 0,647,
 /// pontuacao 0,269) e o `NoopTextSystem` dos testes (0,6): com folga a menos o valor vazaria
-/// da tile na fonte real, que e o bug da issue #56.
+/// da tile na fonte real, que e o bug da issue #56. A folga sobre o digito e quase zero (0,65
+/// contra 0,647): a margem real vem da pontuacao e do "R$", mais estreitos que o teto. Se a
+/// fonte mudar (ou for regerada por `scripts/freeze-inter.sh`), meca de novo o avanco do digito
+/// tabular antes de manter este valor.
 const CHAR_EM: f32 = 0.65;
 
 /// Largura do card do bloco Negocio numa janela: conteudo = janela - barra lateral (232, ou o
@@ -1564,7 +1567,9 @@ fn business_card(
         .relative()
         .overflow_hidden()
         .child(sparkle(220.0, -44.0, -36.0))
-        .child(mark(div().flex().child(pill), "neg-conteudo"))
+        // Sonda de teste: a linha estica na largura util do card (align stretch do `Card`, que e
+        // flex coluna); o teste da largura do card depende disso.
+        .child(mark(div().flex().child(pill), "neg-linha-pilula"))
         .child(
             div()
                 .child(
@@ -2259,6 +2264,10 @@ mod tests {
 
     /// Faturado/Despesas PJ lado a lado (`true`) ou empilhadas, por janela e valor do par. A
     /// tabela é a decisão esperada de `pair_side_by_side` nas larguras reais do card.
+    ///
+    /// A 1440 a tabela não é monótona de propósito: o `value_size` reduz "R$ 1.234.567,89" (9
+    /// dígitos) para 14 px, então ele cabe lado a lado, enquanto "R$ 12.345,67" fica a 20 px e
+    /// empilha. Não é erro da tabela.
     const PAR_LADO_A_LADO: [(f32, &str, bool); 15] = [
         (960.0, "R$ 800,00", true),
         (960.0, "R$ 12.345,67", true),
@@ -2286,7 +2295,7 @@ mod tests {
     /// `PAR_LADO_A_LADO`, com os valores na mesma altura só quando lado a lado (o `min_w_0`
     /// antigo quebrava "Despesas PJ" a 1180).
     #[test]
-    fn livre_de_dividas_inteiro_nas_larguras_reais() {
+    fn negocio_inteiro_nas_larguras_reais() {
         for valor in ["\u{2212}R$ 12.345.678,90", "\u{2212}R$ 123.456.789,01"] {
             for (window, par, lado_a_lado) in PAR_LADO_A_LADO {
                 let width = business_card_width(window);
@@ -2378,7 +2387,7 @@ mod tests {
 
     /// `business_card_width` precisa bater com a largura real do card do bloco Negócio no
     /// painel montado (grade, gap e padding do conteúdo): é dela que sai a decisão de empilhar
-    /// Faturado/Despesas PJ. Mede a linha da pílula (`neg-conteudo`), que ocupa a largura útil
+    /// Faturado/Despesas PJ. Mede a linha da pílula (`neg-linha-pilula`), que ocupa a largura útil
     /// do card, e devolve o padding do card.
     #[test]
     fn largura_do_card_negocio_bate_com_o_painel() {
@@ -2404,8 +2413,8 @@ mod tests {
             });
             win.update(|w, cx| w.draw(cx).clear(cx));
             let content = win
-                .debug_bounds("neg-conteudo")
-                .unwrap_or_else(|| panic!("neg-conteudo a {window}"));
+                .debug_bounds("neg-linha-pilula")
+                .unwrap_or_else(|| panic!("neg-linha-pilula a {window}"));
             let card = f32::from(content.size.width) + 2.0 * card::PADDING;
             let esperado = business_card_width(window);
             assert!(

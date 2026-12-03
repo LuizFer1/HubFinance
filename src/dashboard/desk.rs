@@ -228,7 +228,7 @@ pub struct DeskTip {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeskWhere {
     pub title: String,
-    /// "R$ 10.767" no centro da rosca; `None` sem despesa no mês.
+    /// "R$ 10.767,40" no centro da rosca; `None` sem despesa no mês.
     pub total: Option<BigMoney>,
     /// "gastos no mês".
     pub total_caption: String,
@@ -947,7 +947,7 @@ fn where_card(ds: &Dataset, month: &str, m: Money) -> DeskWhere {
     );
     DeskWhere {
         title: "Para onde foi".to_string(),
-        total: (total > 0).then(|| m.big_whole(total)),
+        total: (total > 0).then(|| m.big(total)),
         total_caption: "gastos no mês".to_string(),
         empty: (total <= 0).then(|| format!("Nenhuma despesa em {}", month_long(month))),
         slices: shown,
@@ -1661,7 +1661,13 @@ mod tests {
     #[test]
     fn para_onde_foi_da_fixture() {
         let w = nov().where_it_went;
-        assert_eq!(w.total.as_ref().map(|t| t.whole.as_str()), Some("3.113"));
+        // Total exato, como "Despesas" do mês: arredondar dava "R$ 50" para R$ 49,97 (#59).
+        assert_eq!(
+            w.total
+                .as_ref()
+                .map(|t| (t.whole.as_str(), t.cents.as_str())),
+            Some(("3.113", ",41"))
+        );
         let got: Vec<(&str, &str, &str)> = w
             .slices
             .iter()

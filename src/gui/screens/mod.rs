@@ -21,3 +21,20 @@ fn mark<E: gpui::InteractiveElement>(e: E, name: &'static str) -> E {
 fn mark<E>(e: E, _name: &'static str) -> E {
     e
 }
+
+/// `mark` para o `Card`, que não é `InteractiveElement`.
+#[cfg(test)]
+fn mark_card(
+    c: crate::gui::components::card::Card,
+    name: &'static str,
+) -> crate::gui::components::card::Card {
+    c.debug_name(name)
+}
+
+#[cfg(not(test))]
+fn mark_card(
+    c: crate::gui::components::card::Card,
+    _name: &'static str,
+) -> crate::gui::components::card::Card {
+    c
+}

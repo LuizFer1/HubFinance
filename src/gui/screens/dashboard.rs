@@ -10,12 +10,12 @@ use gpui::{
     relative,
 };
 
-use super::mark;
+use super::{mark, mark_card};
 use crate::dashboard::aggregate::NO_CATEGORY_COLOR;
 use crate::dashboard::desk::{
     DeskBusiness, DeskDelta, DeskDue, DeskEmergency, DeskHistory, DeskHowAmI, DeskMonth,
     DeskPeople, DeskPerson, DeskRecent, DeskRecentLine, DeskReserve, DeskRise, DeskTip,
-    DeskUpcoming, DeskWhere,
+    DeskUpcoming, DeskView, DeskWhere,
 };
 use crate::dashboard::grafite::{LabeledValue, Tone};
 use crate::dashboard::money::BigMoney;
@@ -262,6 +262,30 @@ fn data(
             &focus.reserves,
         ))
         .child(history_card(t, &desk.history).col_span(wide));
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(20.0))
+        .w_full()
+        .child(grid)
+        .child(r3(t, desk, cols, narrow, state, focus))
+        .child(footer(t, app, true))
+        .into_any_element()
+}
+
+/// Linha r3 do Dashboard ("Para onde foi", "O que vem", "Recentes", "Pessoas").
+///
+/// "Para onde foi" fica no topo da área (`self_start`) em vez de esticar até a altura da linha:
+/// a grade estica por padrão, e com "O que vem" cheio (18 contas) ele herdava a altura dele,
+/// com a rosca empurrada para o fim (#59).
+fn r3(
+    t: &'static Tokens,
+    desk: &DeskView,
+    cols: u8,
+    narrow: bool,
+    state: &Entity<HubState>,
+    focus: &DashboardFocus,
+) -> Div {
     // Linha r3: grade própria, com as áreas do design. Sem "O que vem" (mês fechado) ou sem
     // "Pessoas" (um autor só) a área some e quem sobra ocupa o espaço dela (ver `r3_cell`).
     let (up, pe) = (desk.upcoming.is_some(), desk.people.is_some());
@@ -271,7 +295,7 @@ fn data(
         .gap(px(20.0))
         .w_full()
         .child(place(
-            where_card(t, &desk.where_it_went),
+            where_card(t, &desk.where_it_went).self_start(),
             cols,
             Area::Where,
             up,
@@ -302,15 +326,7 @@ fn data(
             pe,
         ));
     }
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(20.0))
-        .w_full()
-        .child(grid)
-        .child(r3)
-        .child(footer(t, app, true))
-        .into_any_element()
+    r3
 }
 
 /// "Abrindo": esqueleto de blocos `surface_2` enquanto o núcleo sobe. Dizer "Nenhum dado" nesse
@@ -544,11 +560,15 @@ fn empty_line(t: &Tokens, text: &str) -> Div {
 }
 
 fn where_card(t: &'static Tokens, w: &DeskWhere) -> Card {
-    let mut card = Card::new(t)
+    // Sem `justify_between`: com o card mais alto que o conteúdo ele espalhava os blocos e
+    // descolava a rosca do título (#59).
+    let mut card = mark_card(Card::new(t), "onde-card")
         .gap(px(18.0))
-        .justify_between()
         .min_w_0()
-        .child(card_header(t, Icon::Pie, &w.title, None));
+        .child(mark(
+            card_header(t, Icon::Pie, &w.title, None),
+            "onde-cabecalho",
+        ));
     if let Some(empty) = &w.empty {
         return card.child(empty_line(t, empty));
     }
@@ -579,9 +599,7 @@ fn where_card(t: &'static Tokens, w: &DeskWhere) -> Card {
         );
     card = card.child(
         div().flex().justify_center().child(
-            div()
-                .relative()
-                .size(px(200.0))
+            mark(div().relative().size(px(200.0)), "onde-rosca")
                 .child(
                     Donut::new(
                         "onde-rosca",
@@ -2420,6 +2438,103 @@ mod tests {
             assert!(
                 (card - esperado).abs() < 0.5,
                 "{window}: {card} != {esperado}"
+            );
+        }
+    }
+
+    /// Só a linha r3, no topo da janela de teste (a tela toda a poria abaixo da dobra).
+    struct R3Probe {
+        state: Entity<HubState>,
+        focus: DashboardFocus,
+        desk: DeskView,
+        cols: u8,
+    }
+
+    impl Render for R3Probe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().w(px(1100.0)).child(r3(
+                Tokens::of(true),
+                &self.desk,
+                self.cols,
+                false,
+                &self.state,
+                &self.focus,
+            ))
+        }
+    }
+
+    /// "O que vem" alto ao lado de "Para onde foi" (#59).
+    fn desk_r3() -> DeskView {
+        let slice = |n: &str| crate::dashboard::desk::DeskSlice {
+            key: n.into(),
+            name: n.into(),
+            color: "accent".into(),
+            percent: "50,0%".into(),
+            amount: "R$ 24,99".into(),
+            share: 0.5,
+            ..crate::dashboard::desk::DeskSlice::default()
+        };
+        let due = |i: usize| DeskDue {
+            day: format!("{:02}", i + 1),
+            month: "dez".into(),
+            title: format!("Conta {i}"),
+            detail: "Pix".into(),
+            amount: "R$ 100,00".into(),
+            in_days: "em 3 dias".into(),
+            ..DeskDue::default()
+        };
+        let line = |i: usize| DeskRecentLine {
+            id: format!("l{i}"),
+            description: format!("Compra {i}"),
+            category: "Mercado".into(),
+            meta: "Mercado · hoje".into(),
+            amount: "−R$ 10,00".into(),
+            ..DeskRecentLine::default()
+        };
+        DeskView {
+            where_it_went: DeskWhere {
+                title: "Para onde foi".into(),
+                total: Some(crate::dashboard::money::Money::new(false).big(4_997)),
+                total_caption: "gastos no mês".into(),
+                slices: vec![slice("Mercado"), slice("Casa")],
+                ..DeskWhere::default()
+            },
+            upcoming: Some(DeskUpcoming {
+                title: "O que vem".into(),
+                window: "Próximos 15 dias".into(),
+                caption: "previstos em 12 contas".into(),
+                items: (0..12).map(due).collect(),
+                ..DeskUpcoming::default()
+            }),
+            recent: DeskRecent {
+                title: "Recentes".into(),
+                link: "Ver todos".into(),
+                lines: (0..3).map(line).collect(),
+                ..DeskRecent::default()
+            },
+            ..DeskView::default()
+        }
+    }
+
+    #[test]
+    fn rosca_nao_estica_ate_o_que_vem() {
+        for cols in [3u8, 2] {
+            let mut cx = TestAppContext::single();
+            let state = cx.new(|_| HubState::new(with_data()));
+            let desk = desk_r3();
+            let (_view, window) = cx.add_window_view(|_, cx| R3Probe {
+                state,
+                focus: DashboardFocus::new(cx),
+                desk,
+                cols,
+            });
+            window.update(|w, cx| w.draw(cx).clear(cx));
+            let mut b = |n: &'static str| window.debug_bounds(n).unwrap_or_else(|| panic!("{n}"));
+            let (cab, rosca) = (b("onde-cabecalho"), b("onde-rosca"));
+            let folga = f32::from(rosca.origin.y - (cab.origin.y + cab.size.height));
+            assert!(
+                folga <= 18.5,
+                "{cols} colunas: rosca descolada do titulo ({folga})"
             );
         }
     }

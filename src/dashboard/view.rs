@@ -6,6 +6,8 @@
 //! `grafite` faz: a tela nunca formata dinheiro, entao "Ocultar valores" vale em toda tela de
 //! dados sem uma regra por view. Porcentagens, contagens, datas e nomes continuam visiveis.
 
+use std::collections::BTreeSet;
+
 use super::aggregate::NO_CATEGORY_COLOR;
 use super::contract::ReserveKind;
 use super::dataset::Dataset;
@@ -158,9 +160,19 @@ pub fn build_transactions(
             tone: if d < 0 { Tone::Expense } else { Tone::Income },
         }
     });
+    // Chip só para quem tem lançamento vivo (em qualquer mês, para os chips não piscarem ao
+    // trocar de mês), ou já está no filtro (para poder desmarcar). O perfil de um aparelho
+    // desconectado com "apagar dados" fica vivo (o hub nunca apaga perfil), mas os lançamentos
+    // dele viram tombstone: sem esta regra ele sobrava como um segundo "Luiz" que não filtra
+    // nada (#64). Perfil apagado (`deletedAt`) já ficava de fora em `alive_users`.
+    let authored: BTreeSet<&str> = dataset
+        .alive_transactions()
+        .filter_map(|t| t.user_id.as_deref())
+        .collect();
     let authors: Vec<AuthorOption> = dataset
         .alive_users()
         .into_iter()
+        .filter(|u| authored.contains(u.id.as_str()) || filters.authors.contains(&u.id))
         .map(|u| AuthorOption {
             id: u.id.clone(),
             name: u.name.clone(),
@@ -620,6 +632,64 @@ mod tests {
         assert_eq!(v.count_label, "0 lançamentos");
         assert_eq!(v.list_suffix, "com filtros");
         assert!(v.filtered_empty_text.starts_with("Nenhum lançamento de "));
+    }
+
+    /// #64: perfil vivo cujos lançamentos viraram tombstone (aparelho desconectado com "apagar
+    /// dados") e perfil apagado não viram chip; os lançamentos vivos seguem em "Todos".
+    #[test]
+    fn filtro_de_autor_sem_perfil_orfao_nem_apagado() {
+        use crate::dashboard::dataset::{RawRow, TRANSACTIONS, USERS};
+        let mut ds = fixtures();
+        let antes = build_transactions(&ds, "2026-09-24", "2026-09", &Filters::default(), false)
+            .list
+            .count;
+        let row = |table: &str, id: &str, deleted: bool, data: serde_json::Value| RawRow {
+            table: table.into(),
+            id: id.into(),
+            deleted_at: deleted.then(|| "1792615851103-0000-01M5GNXGH0SJNG6JJ172CP6883".into()),
+            seq: 900,
+            data: data.to_string(),
+        };
+        ds.apply([
+            row(
+                USERS,
+                "U8",
+                false,
+                serde_json::json!({ "name": "Luiz", "color": "slate" }),
+            ),
+            row(
+                USERS,
+                "U9",
+                true,
+                serde_json::json!({ "name": "Velho", "color": "sky" }),
+            ),
+            row(
+                TRANSACTIONS,
+                "T8",
+                true,
+                serde_json::json!({ "kind": "expense", "description": "x", "amountMinor": 100,
+                    "occurredOn": "2026-09-10", "userId": "U8" }),
+            ),
+            row(
+                TRANSACTIONS,
+                "T9",
+                false,
+                serde_json::json!({ "kind": "expense", "description": "x", "amountMinor": 100,
+                    "occurredOn": "2026-09-10", "userId": "U9" }),
+            ),
+        ]);
+        let v = build_transactions(&ds, "2026-09-24", "2026-09", &Filters::default(), false);
+        let ids: Vec<&str> = v.authors.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["U1", "U2"]);
+        // O lançamento vivo do perfil apagado continua na lista de "Todos".
+        assert_eq!(
+            v.list.count,
+            antes + 1,
+            "lancamento do perfil apagado sumiu"
+        );
+        // Já marcado no filtro, o chip fica para poder ser desmarcado.
+        let v = build_transactions(&ds, "2026-09-24", "2026-09", &so_autor("U8"), false);
+        assert!(v.authors.iter().any(|a| a.id == "U8"));
     }
 
     #[test]

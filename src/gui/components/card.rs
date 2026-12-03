@@ -14,6 +14,9 @@ pub struct Card {
     highlight: bool,
     style: StyleRefinement,
     children: Vec<AnyElement>,
+    /// Nome para os testes de medida (`debug_bounds`); só existe em teste.
+    #[cfg(test)]
+    debug: Option<&'static str>,
 }
 
 impl Card {
@@ -23,7 +26,16 @@ impl Card {
             highlight: false,
             style: StyleRefinement::default(),
             children: Vec::new(),
+            #[cfg(test)]
+            debug: None,
         }
+    }
+
+    /// Marca o card para `debug_bounds` nos testes de medida.
+    #[cfg(test)]
+    pub fn debug_name(mut self, name: &'static str) -> Card {
+        self.debug = Some(name);
+        self
     }
 
     /// Card do Negocio (PJ): destaque dourado, sem anel (o fundo ja separa do `bg`).
@@ -79,6 +91,13 @@ impl RenderOnce for Card {
             _ => base,
         };
         let mut base = base;
+        #[cfg(test)]
+        {
+            if let Some(name) = self.debug {
+                use gpui::InteractiveElement;
+                base = base.debug_selector(move || name.to_string());
+            }
+        }
         base.style().refine(&self.style);
         base.children(self.children)
     }

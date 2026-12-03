@@ -275,9 +275,10 @@ fn data(
 
 /// Linha r3 do Dashboard ("Para onde foi", "O que vem", "Recentes", "Pessoas").
 ///
-/// "Para onde foi" fica no topo da área (`self_start`) em vez de esticar até a altura da linha:
-/// a grade estica por padrão, e com "O que vem" cheio (18 contas) ele herdava a altura dele,
-/// com a rosca empurrada para o fim (#59).
+/// "Para onde foi" e "Recentes" ficam no topo da área (`self_start`) em vez de esticar até a
+/// altura da linha: a grade estica por padrão, e com "O que vem" cheio (18 contas) eles
+/// herdavam a altura dele, com a rosca empurrada para o fim (#59) e a lista seguida de um bloco
+/// vazio (#60). "O que vem" segue esticando: é ele que dá a altura.
 fn r3(
     t: &'static Tokens,
     desk: &DeskView,
@@ -310,23 +311,37 @@ fn r3(
             pe,
         ));
     }
-    r3 = r3.child(place(
-        recent_card(t, &desk.recent, state, &focus.all),
-        cols,
-        Area::Recent,
-        up,
-        pe,
-    ));
-    if let Some(people) = &desk.people {
-        r3 = r3.child(place(
-            people_card(t, people, narrow, state, &focus.people),
+    let recent = recent_card(t, &desk.recent, state, &focus.all);
+    match &desk.people {
+        // Em 3 colunas "Recentes" e "Pessoas" dividem a coluna da direita. Em células separadas
+        // a linha 1 crescia junto com "O que vem" (que ocupa as duas) e o buraco só mudava de
+        // lugar: de dentro de Recentes para entre os dois cards. Empilhados numa coluna só, um
+        // segue o outro e a sobra fica embaixo.
+        Some(people) if cols == 3 => r3.child(place(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(20.0))
+                .min_w_0()
+                .self_start()
+                .child(recent)
+                .child(people_card(t, people, narrow, state, &focus.people)),
             cols,
-            Area::People,
+            Area::Recent,
             up,
-            pe,
-        ));
+            false,
+        )),
+        Some(people) => r3
+            .child(place(recent.self_start(), cols, Area::Recent, up, pe))
+            .child(place(
+                people_card(t, people, narrow, state, &focus.people),
+                cols,
+                Area::People,
+                up,
+                pe,
+            )),
+        None => r3.child(place(recent.self_start(), cols, Area::Recent, up, pe)),
     }
-    r3
 }
 
 /// "Abrindo": esqueleto de blocos `surface_2` enquanto o núcleo sobe. Dizer "Nenhum dado" nesse
@@ -942,26 +957,27 @@ fn recent_card(
     state: &Entity<HubState>,
     handle: &FocusHandle,
 ) -> Card {
-    let card = Card::new(t).gap(px(10.0)).min_w_0().child(card_header(
-        t,
-        Icon::Receipt,
-        &r.title,
-        Some(link(
+    let card = mark_card(Card::new(t), "recentes-card")
+        .gap(px(10.0))
+        .min_w_0()
+        .child(card_header(
             t,
-            "recentes-link",
-            &r.link,
-            Screen::Transactions,
-            state,
-            handle,
-        )),
-    ));
+            Icon::Receipt,
+            &r.title,
+            Some(link(
+                t,
+                "recentes-link",
+                &r.link,
+                Screen::Transactions,
+                state,
+                handle,
+            )),
+        ));
     if let Some(empty) = &r.empty {
         return card.child(empty_line(t, empty));
     }
     card.child(
-        div()
-            .flex()
-            .flex_col()
+        mark(div().flex().flex_col(), "recentes-lista")
             .children(r.lines.iter().enumerate().map(|(i, l)| recent_row(t, i, l))),
     )
 }
@@ -1057,7 +1073,7 @@ fn people_card(
         }
     });
     let legend = p.split.iter().map(|s| SharedString::from(s.name.clone()));
-    let mut card = Card::new(t)
+    let mut card = mark_card(Card::new(t), "pessoas-card")
         .gap(px(16.0))
         .min_w_0()
         .child(card_header(
@@ -2463,7 +2479,7 @@ mod tests {
         }
     }
 
-    /// "O que vem" alto ao lado de "Para onde foi" (#59).
+    /// "O que vem" alto ao lado de "Para onde foi" e de "Recentes" com 3 itens (#59, #60).
     fn desk_r3() -> DeskView {
         let slice = |n: &str| crate::dashboard::desk::DeskSlice {
             key: n.into(),
@@ -2512,12 +2528,30 @@ mod tests {
                 lines: (0..3).map(line).collect(),
                 ..DeskRecent::default()
             },
+            people: Some(DeskPeople {
+                title: "Pessoas".into(),
+                subtitle: "Gasto por pessoa".into(),
+                rows: ["Ana", "Rafael"]
+                    .iter()
+                    .map(|n| DeskPerson {
+                        name: (*n).into(),
+                        initial: n[..1].into(),
+                        amount: "R$ 10,00".into(),
+                        percent: "50,0%".into(),
+                        fill: 0.5,
+                        count: "1 despesa".into(),
+                        ..DeskPerson::default()
+                    })
+                    .collect(),
+                link: "Ver lançamentos por pessoa".into(),
+                ..DeskPeople::default()
+            }),
             ..DeskView::default()
         }
     }
 
     #[test]
-    fn rosca_nao_estica_ate_o_que_vem() {
+    fn rosca_e_recentes_nao_esticam_ate_o_que_vem() {
         for cols in [3u8, 2] {
             let mut cx = TestAppContext::single();
             let state = cx.new(|_| HubState::new(with_data()));
@@ -2535,6 +2569,20 @@ mod tests {
             assert!(
                 folga <= 18.5,
                 "{cols} colunas: rosca descolada do titulo ({folga})"
+            );
+            let (card, lista) = (b("recentes-card"), b("recentes-lista"));
+            let sobra = f32::from(
+                (card.origin.y + card.size.height) - (lista.origin.y + lista.size.height),
+            );
+            assert!(
+                sobra <= 24.5,
+                "{cols} colunas: Recentes com vazio ({sobra})"
+            );
+            let pessoas = b("pessoas-card");
+            let entre = f32::from(pessoas.origin.y - (card.origin.y + card.size.height));
+            assert!(
+                entre <= 20.5,
+                "{cols} colunas: buraco entre Recentes e Pessoas ({entre})"
             );
         }
     }

@@ -50,6 +50,21 @@ pub fn scale_height(value: i64, top: i64, plot_h: f32) -> f32 {
     (value as f32 / top as f32).clamp(0.0, 1.0) * plot_h
 }
 
+/// Altura minima de uma barra com valor positivo no Historico. Sem ela, um mes parcial com
+/// R$ 49,97 contra um teto de R$ 6 mil dava ~1 px, e o hachurado a 40 % sumia de vez (#62).
+pub const MIN_BAR_H: f32 = 4.0;
+
+/// `scale_height` com piso de `MIN_BAR_H` para valor positivo: barra pequena aparece pequena,
+/// mas aparece. Zero continua sem barra.
+pub fn visible_height(value: i64, top: i64, plot_h: f32) -> f32 {
+    let h = scale_height(value, top, plot_h);
+    if value > 0 && top > 0 {
+        h.max(MIN_BAR_H.min(plot_h))
+    } else {
+        h
+    }
+}
+
 /// Largura de cada coluna quando a area util e dividida em `n` partes iguais.
 pub fn slot_width(plot: Rect, n: usize) -> f32 {
     if n == 0 { 0.0 } else { plot.w / n as f32 }
@@ -115,7 +130,7 @@ pub fn grouped_bars(months: &[Option<(i64, i64)>], top: i64, plot: Rect) -> Vec<
             let (income, expense) = (*m)?;
             let x0 = plot.x + i as f32 * slot + (slot - 2.0 * bar_w - BAR_GAP) / 2.0;
             let make = |k: f32, v: i64| {
-                let h = scale_height(v, top, plot.h);
+                let h = visible_height(v, top, plot.h);
                 Bar {
                     rect: Rect {
                         x: x0 + k * (bar_w + BAR_GAP),
@@ -332,6 +347,18 @@ mod tests {
         assert_eq!(scale_height(500, 200, 150.0), 150.0);
         assert_eq!(scale_height(-5, 200, 150.0), 0.0);
         assert_eq!(scale_height(5, 0, 150.0), 0.0);
+    }
+
+    #[test]
+    fn barra_minuscula_ganha_altura_minima() {
+        // #62: R$ 49,97 contra teto de R$ 6 mil.
+        let bars = grouped_bars(&[Some((0, 8))], 1000, PLOT);
+        let [inc, exp] = bars[0].expect("mes existe");
+        assert_eq!(inc.rect.h, 0.0);
+        assert_eq!(exp.rect.h, MIN_BAR_H);
+        assert_eq!(exp.rect.y + exp.rect.h, PLOT.y + PLOT.h);
+        assert_eq!(visible_height(0, 1000, 150.0), 0.0);
+        assert_eq!(visible_height(500, 1000, 150.0), 75.0);
     }
 
     #[test]

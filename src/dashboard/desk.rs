@@ -21,7 +21,9 @@ use super::dataset::Dataset;
 use super::grafite::{LabeledValue, Tone};
 use super::insights::{Author, HistoryRow, by_person, history};
 use super::list::to_row;
-use super::money::{AXIS_MASK, BigMoney, MASK, MINUS, Money, axis_label, group_thousands};
+use super::money::{
+    AXIS_MASK, BigMoney, MASK, MINUS, Money, axis_label, format_brl, group_thousands,
+};
 use super::periods::{
     days_between, days_in_month, month_long, month_of, month_short, partial_label, shift_day,
     shift_month,
@@ -210,7 +212,8 @@ pub struct DeskMonth {
     pub partial: bool,
     pub income: f32,
     pub expense: f32,
-    /// "+2,5 mil" embaixo do mês; vazio antes do primeiro lançamento.
+    /// "+2,5 mil" (ou "−R$ 49,97" abaixo de mil) embaixo do mês; vazio antes do primeiro
+    /// lançamento.
     pub surplus: String,
     pub surplus_negative: bool,
     /// Hover da barra: Receitas, Despesas, Sobrou/Faltou.
@@ -441,8 +444,8 @@ fn axis_plain(minor: i64) -> String {
 fn spoken_thousands(minor: i64) -> String {
     let body = match minor.cmp(&0) {
         std::cmp::Ordering::Equal => "0".to_string(),
-        std::cmp::Ordering::Greater => surplus_thousands(minor),
-        std::cmp::Ordering::Less => format!("{MINUS}{}", surplus_thousands(minor)),
+        std::cmp::Ordering::Greater => surplus_amount(minor),
+        std::cmp::Ordering::Less => format!("{MINUS}{}", surplus_amount(minor)),
     };
     body.replace(' ', "\u{a0}")
 }
@@ -467,22 +470,33 @@ fn partial_suffix(rows: &[&HistoryRow]) -> String {
         .unwrap_or_default()
 }
 
-/// Valor da sobra em milhares com uma casa fixa ("3,0 mil", "0,4 mil"): ao contrario do eixo
-/// ("15 mil"), o design desenha a sobra sempre com decimal, inclusive abaixo de R$ 1.000.
+/// Valor da sobra em milhares com uma casa fixa ("3,0 mil", "1,4 mil"): ao contrario do eixo
+/// ("15 mil"), o design desenha a sobra sempre com decimal. Abaixo de R$ 1.000 quem decide e
+/// `surplus_amount`.
 fn surplus_thousands(minor: i64) -> String {
     let tenths = (minor.unsigned_abs() + 5_000) / 10_000;
     format!("{},{} mil", group_thousands(tenths / 10), tenths % 10)
 }
 
-/// "+2,5 mil" / "−1,2 mil" / "0" embaixo de cada mês do Histórico.
+/// Abaixo de R$ 1.000 a escala em milhares apaga o valor: R$ 49,97 viraria "0,0 mil" (#62). Ali
+/// o valor sai em reais, com centavos; de R$ 1.000 para cima, em milhares com uma casa.
+fn surplus_amount(minor: i64) -> String {
+    if minor.unsigned_abs() < 100_000 {
+        format_brl(minor)
+    } else {
+        surplus_thousands(minor)
+    }
+}
+
+/// "+2,5 mil" / "−R$ 49,97" / "0" embaixo de cada mês do Histórico.
 fn surplus_label(m: Money, minor: i64) -> String {
     if m.hidden {
         return AXIS_MASK.to_string();
     }
     match minor.cmp(&0) {
         std::cmp::Ordering::Equal => "0".to_string(),
-        std::cmp::Ordering::Greater => format!("+{}", surplus_thousands(minor)),
-        std::cmp::Ordering::Less => format!("{MINUS}{}", surplus_thousands(minor)),
+        std::cmp::Ordering::Greater => format!("+{}", surplus_amount(minor)),
+        std::cmp::Ordering::Less => format!("{MINUS}{}", surplus_amount(minor)),
     }
 }
 
@@ -1582,7 +1596,11 @@ mod tests {
         let m = Money { hidden: false };
         assert_eq!(surplus_label(m, 300_000), "+3,0 mil");
         assert_eq!(surplus_label(m, 295_000), "+3,0 mil");
-        assert_eq!(surplus_label(m, 38_600), "+0,4 mil");
+        assert_eq!(surplus_label(m, 38_600), "+R$ 386,00");
+        // #62: dezembro parcial com R$ 49,97 de despesa lia "−0,0 mil".
+        assert_eq!(surplus_label(m, -4_997), format!("{MINUS}R$ 49,97"));
+        assert_eq!(surplus_label(m, 99_999), "+R$ 999,99");
+        assert_eq!(surplus_label(m, 100_000), "+1,0 mil");
         assert_eq!(surplus_label(m, -125_000), format!("{MINUS}1,3 mil"));
         assert_eq!(surplus_label(m, 0), "0");
     }
@@ -1658,11 +1676,11 @@ mod tests {
         let b = v.business.expect("negocio");
         assert_eq!(
             b.bars_label,
-            "Resultado PJ de junho a novembro: 0,6\u{a0}mil e 0,5\u{a0}mil (novembro parcial); média 0,6\u{a0}mil"
+            "Resultado PJ de junho a novembro: R$\u{a0}600,00 e R$\u{a0}500,00 (novembro parcial); média R$\u{a0}600,00"
         );
         assert_eq!(
             v.history.chart_label,
-            "Receitas e despesas de junho a novembro. Sobras: 1,4\u{a0}mil e 0,4\u{a0}mil (novembro parcial)."
+            "Receitas e despesas de junho a novembro. Sobras: 1,4\u{a0}mil e R$\u{a0}386,59 (novembro parcial)."
         );
         assert!(!v.history.chart_label.contains('+'));
     }

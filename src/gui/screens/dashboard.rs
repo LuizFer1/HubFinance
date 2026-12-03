@@ -1716,8 +1716,12 @@ fn business_card(
 }
 
 /// Fração 0..=1 do `DeskView` para a escala inteira do canvas.
+///
+/// Fração positiva nunca vira 0: arredondar 0,0004 para zero apagaria a barra de um mês com
+/// pouco movimento (#62), e a geometria já dá a altura mínima a qualquer valor positivo.
 fn bar_units(fraction: f32) -> i64 {
-    (f64::from(fraction.clamp(0.0, 1.0)) * SCALE as f64).round() as i64
+    let units = (f64::from(fraction.clamp(0.0, 1.0)) * SCALE as f64).round() as i64;
+    if fraction > 0.0 { units.max(1) } else { units }
 }
 
 fn reserve_card(
@@ -2799,6 +2803,7 @@ mod tests {
         assert_eq!(bar_units(1.0), SCALE);
         assert_eq!(bar_units(1.7), SCALE);
         assert_eq!(bar_units(-0.2), 0);
+        assert_eq!(bar_units(0.0004), 1);
     }
 
     #[test]

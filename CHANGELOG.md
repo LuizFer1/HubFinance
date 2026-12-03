@@ -6,20 +6,7 @@ Todas as mudanças relevantes do HubFinance ficam aqui. O formato segue o
 
 ## [Não lançado]
 
-### Adicionado
-
-- O painel lê os campos novos do app da Fase 8: parcelas das séries (`installments`), retirada que virou despesa (`expenseId`) e a tabela `invoicePayments` (pagamentos de fatura). Nenhum total muda.
-- Lançamentos de compra parcelada mostram "Parcela k/N" na lista e "parcela k de N" em "O que vem", como no celular.
-- "Movimentações" de Reservas mostra "Virou despesa" na retirada lançada também como despesa no celular.
-- Bloco Negócio do Dashboard mostra "Livre de dívidas" (capital aplicado menos dívidas, saldo de hoje).
-
-### Alterado
-
-- Remover um aparelho com a área Lançamentos marcada apaga também os pagamentos de fatura que ele registrou.
-- Fatura marcada como paga no celular sai de "O que vem" do Dashboard e do achado de faturas da Análise.
-- O QR de pareamento leva a porta HTTPS do hub (`?https=<porta>`), para o leitor de QR do app não supor a 7777.
-
-## [1.6.0] - 2026-12-01
+## [1.6.0] - 2026-12-03
 
 Nenhuma mudança no protocolo `/v1`, no banco de sync nem no `assistant.db`.
 
@@ -65,6 +52,23 @@ ignora o campo).
 - "Ocultar valores ao abrir" vira preferência de Ajustes; o olho do cabeçalho vale só até
   fechar o programa (a 1.5.0 lembrava o olho).
 - O menu da bandeja perde "Conectar um celular" e "Copiar endereço".
+
+### Adicionado (Fase 8)
+
+- O painel lê os campos novos do app da Fase 8: parcelas das séries (`installments`), retirada que virou despesa (`expenseId`) e a tabela `invoicePayments` (pagamentos de fatura). Nenhum total muda.
+- Lançamentos de compra parcelada mostram "Parcela k/N" na lista e "parcela k de N" em "O que vem", como no celular.
+- "Movimentações" de Reservas mostra "Virou despesa" na retirada lançada também como despesa no celular.
+- Bloco Negócio do Dashboard mostra "Livre de dívidas" (capital aplicado menos dívidas, saldo de hoje).
+
+### Alterado (Fase 8)
+
+- Remover um aparelho com a área Lançamentos marcada apaga também os pagamentos de fatura que ele registrou.
+- Fatura marcada como paga no celular sai de "O que vem" do Dashboard e do achado de faturas da Análise.
+- O QR de pareamento leva a porta HTTPS do hub (`?https=<porta>`), para o leitor de QR do app não supor a 7777.
+
+### Corrigido (Fase 8)
+
+- Os valores de Faturado e Despesas PJ do bloco Negócio não vazam mais da tile: quando não cabem lado a lado na largura do card, as duas tiles empilham (#56).
 
 ## [1.5.0] - 2026-11-26
 

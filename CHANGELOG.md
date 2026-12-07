@@ -6,20 +6,30 @@ Todas as mudanças relevantes do HubFinance ficam aqui. O formato segue o
 
 ## [Não lançado]
 
-### Adicionado
+## [1.6.1] - 2026-12-03
 
-- O painel lê os campos novos do app da Fase 8: parcelas das séries (`installments`), retirada que virou despesa (`expenseId`) e a tabela `invoicePayments` (pagamentos de fatura). Nenhum total muda.
-- Lançamentos de compra parcelada mostram "Parcela k/N" na lista e "parcela k de N" em "O que vem", como no celular.
-- "Movimentações" de Reservas mostra "Virou despesa" na retirada lançada também como despesa no celular.
-- Bloco Negócio do Dashboard mostra "Livre de dívidas" (capital aplicado menos dívidas, saldo de hoje).
+Correções visuais da 1.6.0. Nenhuma mudança no protocolo `/v1`, no banco de sync, no `ui.json`
+nem no `assistant.db`.
 
-### Alterado
+### Corrigido
 
-- Remover um aparelho com a área Lançamentos marcada apaga também os pagamentos de fatura que ele registrou.
-- Fatura marcada como paga no celular sai de "O que vem" do Dashboard e do achado de faturas da Análise.
-- O QR de pareamento leva a porta HTTPS do hub (`?https=<porta>`), para o leitor de QR do app não supor a 7777.
+- **Dashboard, "Para onde foi":** o card não estica mais até a altura de "O que vem"; a rosca fica
+  colada ao título, com a legenda, e o total sai em centavos, igual a Despesas do mês (#59).
+- **Dashboard, "Recentes":** não herda a altura de "O que vem"; em 3 colunas, "Recentes" e
+  "Pessoas" ficam empilhados sem buraco entre eles (#60).
+- **Dashboard, Negócio · PJ:** sem o selo de porcentagem quando o resultado deste mês ou do
+  anterior é zero ("+100%" ao lado de R$ 0,00) (#61).
+- **Dashboard, Histórico:** mês com pouco movimento (o parcial, por exemplo) desenha as barras,
+  e a sobra abaixo de R$ 1.000 aparece em reais ("−R$ 49,97" em vez de "−0,0 mil") (#62).
+- **Reservas:** o selo "Ainda não coberta" não passa mais por cima do título do card; o título
+  cede com reticências (#63).
+- **Lançamentos, filtro de autor:** só lista perfis com algum lançamento vivo (ou já marcados no
+  filtro). O perfil de um aparelho desconectado com "apagar dados" continuava como um segundo
+  autor; os lançamentos vivos seguem em "Todos" (#64).
+- **Barra lateral:** o atalho (Ctrl+N) aparece dentro do item, à direita, no hover, em vez de um
+  tooltip que ficava sobre o nome do item ativo; no trilho estreito o tooltip continua (#65).
 
-## [1.6.0] - 2026-12-01
+## [1.6.0] - 2026-12-03
 
 Nenhuma mudança no protocolo `/v1`, no banco de sync nem no `assistant.db`.
 
@@ -65,6 +75,23 @@ ignora o campo).
 - "Ocultar valores ao abrir" vira preferência de Ajustes; o olho do cabeçalho vale só até
   fechar o programa (a 1.5.0 lembrava o olho).
 - O menu da bandeja perde "Conectar um celular" e "Copiar endereço".
+
+### Adicionado (Fase 8)
+
+- O painel lê os campos novos do app da Fase 8: parcelas das séries (`installments`), retirada que virou despesa (`expenseId`) e a tabela `invoicePayments` (pagamentos de fatura). Nenhum total muda.
+- Lançamentos de compra parcelada mostram "Parcela k/N" na lista e "parcela k de N" em "O que vem", como no celular.
+- "Movimentações" de Reservas mostra "Virou despesa" na retirada lançada também como despesa no celular.
+- Bloco Negócio do Dashboard mostra "Livre de dívidas" (capital aplicado menos dívidas, saldo de hoje).
+
+### Alterado (Fase 8)
+
+- Remover um aparelho com a área Lançamentos marcada apaga também os pagamentos de fatura que ele registrou.
+- Fatura marcada como paga no celular sai de "O que vem" do Dashboard e do achado de faturas da Análise.
+- O QR de pareamento leva a porta HTTPS do hub (`?https=<porta>`), para o leitor de QR do app não supor a 7777.
+
+### Corrigido (Fase 8)
+
+- Os valores de Faturado e Despesas PJ do bloco Negócio não vazam mais da tile: quando não cabem lado a lado na largura do card, as duas tiles empilham (#56).
 
 ## [1.5.0] - 2026-11-26
 
@@ -477,7 +504,8 @@ campo da 0.0.2 acontece.
 - Scripts `scripts/e2e.sh` (roteiro curl de pareamento e sync) e `scripts/seed-dashboard.sh`
   (carga de exemplo do dashboard).
 
-[Não lançado]: https://github.com/LuizFer1/HubFinance/compare/v1.6.0...HEAD
+[Não lançado]: https://github.com/LuizFer1/HubFinance/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/LuizFer1/HubFinance/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/LuizFer1/HubFinance/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/LuizFer1/HubFinance/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/LuizFer1/HubFinance/compare/v1.3.1...v1.4.0

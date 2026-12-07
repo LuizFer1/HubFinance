@@ -90,6 +90,25 @@ pub struct Line {
     pub note: Option<String>,
 }
 
+/// O que cai junto com os lancamentos sem ser lancamento: pagamentos de fatura e ajustes de
+/// saldo ("3 pagamentos de fatura e 1 ajuste de saldo"). Entram no total do botao; sem esta nota
+/// o detalhe somaria menos que o numero.
+fn transaction_extras(d: &DeviceData) -> Option<String> {
+    let parts: Vec<String> = [
+        (
+            d.invoice_payments,
+            "pagamento de fatura",
+            "pagamentos de fatura",
+        ),
+        (d.balance_adjustments, "ajuste de saldo", "ajustes de saldo"),
+    ]
+    .into_iter()
+    .filter(|(n, _, _)| *n > 0)
+    .map(|(n, one, many)| plural(n, one, many))
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(" e "))
+}
+
 /// As linhas do design e o total. O total e a soma de **tudo** o que a escrita apaga (metas,
 /// lancamentos e seus pagamentos de fatura, reservas e seus movimentos, series e seus
 /// reajustes): contar so as cinco linhas mostradas faria o numero do botao divergir do que
@@ -105,16 +124,7 @@ pub fn erase_lines(d: &DeviceData) -> (Vec<Line>, usize) {
     reserves_note.extend(area_notes(Area::Reserves, d));
     let adjustments_note = (d.adjustments > 0)
         .then(|| format!("e {}", plural(d.adjustments, "reajuste", "reajustes")));
-    let payments_note = (d.invoice_payments > 0).then(|| {
-        format!(
-            "e {}",
-            plural(
-                d.invoice_payments,
-                "pagamento de fatura",
-                "pagamentos de fatura"
-            )
-        )
-    });
+    let payments_note = transaction_extras(d).map(|extras| format!("e {extras}"));
     let join = |notes: Vec<String>| (!notes.is_empty()).then(|| notes.join(". "));
     let all = [
         Line {
@@ -166,13 +176,7 @@ pub fn erase_summary(d: &DeviceData) -> String {
             "Recorrências" => {
                 (d.adjustments > 0).then(|| plural(d.adjustments, "reajuste", "reajustes"))
             }
-            "Lançamentos" => (d.invoice_payments > 0).then(|| {
-                plural(
-                    d.invoice_payments,
-                    "pagamento de fatura",
-                    "pagamentos de fatura",
-                )
-            }),
+            "Lançamentos" => transaction_extras(d),
             _ => None,
         }
     };
@@ -348,6 +352,7 @@ mod tests {
             transactions: 128,
             internal_transfers: 4,
             invoice_payments: 0,
+            balance_adjustments: 0,
             reserves: 2,
             reserve_movements: 14,
             reserves_kept: 1,
@@ -370,6 +375,32 @@ mod tests {
             last_seen_at: None,
             user_known: known,
         }
+    }
+
+    #[test]
+    fn ajustes_de_saldo_entram_na_nota_e_no_total_de_lancamentos() {
+        let d = DeviceData {
+            transactions: 2,
+            invoice_payments: 3,
+            balance_adjustments: 1,
+            ..DeviceData::default()
+        };
+        let (lines, total) = erase_lines(&d);
+        assert_eq!(
+            lines[0].note.as_deref(),
+            Some("e 3 pagamentos de fatura e 1 ajuste de saldo")
+        );
+        assert_eq!(total, 6);
+        assert_eq!(
+            erase_summary(&d),
+            "2 lançamentos e 3 pagamentos de fatura e 1 ajuste de saldo"
+        );
+        let so = DeviceData {
+            balance_adjustments: 2,
+            ..DeviceData::default()
+        };
+        assert_eq!(erase_lines(&so).0.len(), 1);
+        assert_eq!(erase_summary(&so), "2 ajustes de saldo");
     }
 
     #[test]
@@ -705,6 +736,7 @@ mod tests {
             &id("PG", 1),
             json!({ "paymentMethodId": id("PM", 1) }),
         );
+        put_row(&store, A, "balanceAdjustments", &id("BA", 1), json!({}));
         put_row(&store, A, "recurrences", &id("RC", 1), json!({}));
         put_row(
             &store,
@@ -741,7 +773,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(usize::try_from(after - before).unwrap(), total);
-        assert_eq!(total, 10);
+        assert_eq!(total, 11);
     }
 
     fn person(name: &str, known: bool) -> Person {

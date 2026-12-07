@@ -245,6 +245,91 @@ pub(crate) mod tests {
         assert_eq!(state.dataset.ignored_total(), 0);
     }
 
+    /// `balanceAdjustments` (ajuste do "Saldo total" no app) e tabela propria justamente para nao
+    /// ser receita nem despesa. O hub a guarda e a repassa como qualquer linha, mas o painel nao
+    /// a le: nenhuma soma do mes pode mudar. Sem este teste, alguem que a acrescentasse a
+    /// `TABLE_NAMES` (ou a marcasse dentro de `transactions`) faria painel e celular divergirem.
+    #[tokio::test]
+    async fn ajuste_de_saldo_sincroniza_mas_nao_muda_os_totais_do_mes() {
+        use crate::dashboard::aggregate::month_summary;
+
+        const OTHER: &str = "01HZZZZZZZZZZZZZZZZZZZZZZB";
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        store
+            .apply_batch(
+                ORIGIN,
+                &[
+                    push_entry(
+                        "transactions",
+                        "01HZZZZZZZZZZZZZZZZZZZZZT1",
+                        1000,
+                        false,
+                        json!({ "kind": "income", "description": "Salario",
+                            "amountMinor": 500_000, "occurredOn": "2026-12-05" }),
+                    ),
+                    push_entry(
+                        "transactions",
+                        "01HZZZZZZZZZZZZZZZZZZZZZT2",
+                        1000,
+                        false,
+                        json!({ "kind": "expense", "description": "Mercado",
+                            "amountMinor": 120_000, "occurredOn": "2026-12-06" }),
+                    ),
+                ],
+            )
+            .unwrap();
+        let mut state = DashboardState::default();
+        state.refresh(&store, SystemTime::now()).await.unwrap();
+        let before = month_summary(&state.dataset, "2026-12");
+        assert_eq!(before.current.income_minor, 500_000);
+        assert_eq!(before.current.expense_minor, 120_000);
+        assert_eq!(before.current.balance_minor, 380_000);
+        let dataset_before = Arc::clone(&state.dataset);
+
+        // O aparelho A empurra um ajuste positivo e um negativo, no mesmo mes dos lancamentos.
+        let adjustments = [
+            ("01HZZZZZZZZZZZZZZZZZZZZZA1", 250_000),
+            ("01HZZZZZZZZZZZZZZZZZZZZZA2", -75_000),
+        ];
+        let out = store
+            .apply_batch(
+                ORIGIN,
+                &adjustments.map(|(id, amount)| {
+                    push_entry(
+                        "balanceAdjustments",
+                        id,
+                        2000,
+                        false,
+                        json!({ "amountMinor": amount, "occurredOn": "2026-12-07" }),
+                    )
+                }),
+            )
+            .unwrap();
+        assert_eq!(out.accepted.len(), 2, "{:?}", out.rejected);
+
+        // O aparelho B recebe as duas linhas, sem `dirty`, com o valor intacto.
+        let page = store.pull_after(0, OTHER, 100).unwrap();
+        let pulled: Vec<_> = page
+            .rows
+            .iter()
+            .filter(|r| r.table == "balanceAdjustments")
+            .collect();
+        assert_eq!(pulled.len(), 2);
+        for (row, (id, amount)) in pulled.iter().zip(adjustments) {
+            assert_eq!(row.row["id"], json!(id));
+            assert_eq!(row.row["amountMinor"], json!(amount));
+            assert!(row.row.get("dirty").is_none());
+        }
+
+        // O painel nao le a tabela: nada aplicado, nada ignorado, mesmo `Arc`, mesmos totais.
+        let report = state.refresh(&store, SystemTime::now()).await.unwrap();
+        assert_eq!(report.applied, 0);
+        assert_eq!(state.dataset.ignored_total(), 0);
+        assert!(Arc::ptr_eq(&dataset_before, &state.dataset));
+        assert_eq!(month_summary(&state.dataset, "2026-12"), before);
+        assert!(!state.is_behind(&store).await.unwrap());
+    }
+
     #[tokio::test]
     async fn push_sem_evento_e_recuperado_no_tique() {
         let store = Arc::new(Store::open_in_memory().unwrap());

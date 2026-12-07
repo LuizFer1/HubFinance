@@ -6,6 +6,18 @@ Todas as mudanças relevantes do HubFinance ficam aqui. O formato segue o
 
 ## [Não lançado]
 
+Prepara o hub para o ajuste de saldo do app (tabela `balanceAdjustments`). Nenhuma mudança no
+protocolo `/v1`, no banco de sync, no `ui.json` nem no `assistant.db`.
+
+### Alterado
+
+- **Ajuste de saldo:** o hub guarda e repassa as linhas de `balanceAdjustments` como as de
+  qualquer tabela, e o painel as ignora: o ajuste não entra na renda, na despesa nem no saldo de
+  nenhum mês, igual ao celular (#69).
+- **Desconectar aparelho:** a área "Lançamentos" passa a apagar também os ajustes de saldo do
+  aparelho (contados no modal como "ajuste de saldo"), para o "Saldo total" dos celulares não
+  ficar errado depois do apagão (#69).
+
 ## [1.6.1] - 2026-12-03
 
 Correções visuais da 1.6.0. Nenhuma mudança no protocolo `/v1`, no banco de sync, no `ui.json`

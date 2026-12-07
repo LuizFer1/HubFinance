@@ -44,11 +44,18 @@ impl Area {
     }
 }
 
+/// Ajustes do "Saldo total" do app (tabela propria, fora de `transactions`, para nao contar como
+/// receita nem despesa de mes nenhum). O dashboard nao le a tabela (nao esta em `TABLE_NAMES`);
+/// ela entra aqui so porque o app soma o ajuste ao saldo. Se o nome mudar no app, esta constante
+/// e o unico lugar a trocar: com o nome errado a area nao apaga nada e o teste de contagem falha.
+const BALANCE_ADJUSTMENTS: &str = "balanceAdjustments";
+
 /// Tabelas do app que alguma area pode apagar; o `GROUP BY` de deteccao olha so estas.
-const AREA_TABLES: [&str; 7] = [
+const AREA_TABLES: [&str; 8] = [
     "budgets",
     "transactions",
     "invoicePayments",
+    BALANCE_ADJUSTMENTS,
     "reserves",
     "reserveMovements",
     "recurrences",
@@ -103,6 +110,10 @@ pub struct DeviceData {
     /// lancamentos daquela fatura nao tem sentido. Apagar um pagamento "despaga" a fatura em
     /// todos os aparelhos.
     pub invoice_payments: usize,
+    /// Ajustes de saldo do aparelho: tambem caem com a area Lancamentos. O ajuste corrige a soma
+    /// dos lancamentos ("o saldo real e X"); apagados os lancamentos, o ajuste sobraria sozinho e
+    /// o "Saldo total" do celular ficaria errado depois do apagao.
+    pub balance_adjustments: usize,
     /// Reservas que caem (todas com os seus movimentos).
     pub reserves: usize,
     pub reserve_movements: usize,
@@ -123,7 +134,9 @@ impl DeviceData {
     pub fn items(&self, area: Area) -> usize {
         match area {
             Area::Budgets => self.budgets,
-            Area::Transactions => self.transactions + self.invoice_payments,
+            Area::Transactions => {
+                self.transactions + self.invoice_payments + self.balance_adjustments
+            }
             Area::Reserves => self.reserves + self.reserve_movements,
             Area::Recurrences => self.recurrences + self.adjustments,
         }
@@ -148,6 +161,7 @@ impl DeviceData {
             transactions: keep(Area::Transactions, self.transactions),
             internal_transfers: keep(Area::Transactions, self.internal_transfers),
             invoice_payments: keep(Area::Transactions, self.invoice_payments),
+            balance_adjustments: keep(Area::Transactions, self.balance_adjustments),
             reserves: keep(Area::Reserves, self.reserves),
             reserve_movements: keep(Area::Reserves, self.reserve_movements),
             reserves_kept: keep(Area::Reserves, self.reserves_kept),
@@ -279,6 +293,17 @@ fn plan(conn: &Connection, device_id: &str) -> rusqlite::Result<Plan> {
         targets.push(Target {
             area: Area::Transactions,
             table: "invoicePayments",
+            id,
+        });
+    }
+
+    // Ajustes de saldo: caem com Lancamentos; ninguem os referencia. So os do aparelho (mesmo
+    // criterio `owned_by`): o ajuste de outro aparelho corrige o saldo dele e continua.
+    for id in owned_ids(conn, device_id, BALANCE_ADJUSTMENTS)? {
+        summary.balance_adjustments += 1;
+        targets.push(Target {
+            area: Area::Transactions,
+            table: BALANCE_ADJUSTMENTS,
             id,
         });
     }
@@ -716,6 +741,64 @@ mod tests {
             .unwrap();
         assert!(!alive(&store, "invoicePayments", &id("PG", 1)));
         assert!(alive(&store, "invoicePayments", &id("PG", 2)));
+    }
+
+    #[test]
+    fn lancamentos_apagam_ajustes_de_saldo_do_aparelho_e_so_eles() {
+        let store = store_with_devices();
+        let adjustment = json!({ "amountMinor": -12_000, "occurredOn": "2026-12-01" });
+        own(
+            &store,
+            BALANCE_ADJUSTMENTS,
+            &id("BA", 1),
+            adjustment.clone(),
+        );
+        put(&store, B, BALANCE_ADJUSTMENTS, &id("BA", 2), B, adjustment);
+        let d = store.device_data(A).unwrap();
+        assert_eq!(d.balance_adjustments, 1);
+        assert_eq!(d.items(Area::Transactions), 1);
+        // Outra area nao toca o ajuste: ele so cai com os lancamentos.
+        for area in [Area::Budgets, Area::Reserves, Area::Recurrences] {
+            store.erase_device_rows(A, only(area)).unwrap().unwrap();
+            assert!(alive(&store, BALANCE_ADJUSTMENTS, &id("BA", 1)), "{area:?}");
+        }
+        let report = store
+            .erase_device_rows(A, only(Area::Transactions))
+            .unwrap()
+            .unwrap();
+        assert_eq!(report.balance_adjustments, 1);
+        let gone = stored(&store, BALANCE_ADJUSTMENTS, &id("BA", 1));
+        assert!(gone.deleted_at.is_some());
+        assert_eq!(gone.origin, store.hub_device_id);
+        // O ajuste do outro aparelho continua vivo, e o apagado volta pelo pull do B.
+        assert!(alive(&store, BALANCE_ADJUSTMENTS, &id("BA", 2)));
+        let page = store.pull_after(0, B, 100).unwrap();
+        assert!(page.rows.iter().any(|r| r.table == BALANCE_ADJUSTMENTS
+            && r.row["id"] == json!(id("BA", 1))
+            && !r.row["deletedAt"].is_null()));
+    }
+
+    #[test]
+    fn aparelho_so_com_ajuste_de_saldo_e_orfao_ate_apagar() {
+        let store = store_with_devices();
+        own(
+            &store,
+            BALANCE_ADJUSTMENTS,
+            &id("BA", 1),
+            json!({ "amountMinor": 5_000, "occurredOn": "2026-12-01" }),
+        );
+        let data = store.devices_data().unwrap();
+        assert!(!data[A].is_empty());
+        assert!(
+            store.device_data_counts().unwrap()[A]
+                .iter()
+                .any(|c| c.table == BALANCE_ADJUSTMENTS && c.count == 1)
+        );
+        store
+            .erase_device_rows(A, only(Area::Transactions))
+            .unwrap()
+            .unwrap();
+        assert!(!store.devices_data().unwrap().contains_key(A));
     }
 
     #[test]

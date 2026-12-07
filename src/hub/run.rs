@@ -494,6 +494,11 @@ fn erased_summary(report: &DeviceData) -> String {
             "pagamento de fatura",
             "pagamentos de fatura",
         ),
+        (
+            report.balance_adjustments,
+            "ajuste de saldo",
+            "ajustes de saldo",
+        ),
         (report.budgets, "meta", "metas"),
         (report.reserves, "reserva", "reservas"),
         (
@@ -1372,6 +1377,16 @@ mod tests {
             erased_summary(&report),
             "2 lançamentos, 3 pagamentos de fatura"
         );
+    }
+
+    #[test]
+    fn resumo_do_que_foi_apagado_conta_ajustes_de_saldo() {
+        let report = DeviceData {
+            transactions: 2,
+            balance_adjustments: 1,
+            ..DeviceData::default()
+        };
+        assert_eq!(erased_summary(&report), "2 lançamentos, 1 ajuste de saldo");
     }
 
     #[test]

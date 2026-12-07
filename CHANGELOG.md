@@ -6,6 +6,8 @@ Todas as mudanças relevantes do HubFinance ficam aqui. O formato segue o
 
 ## [Não lançado]
 
+## [1.6.2] - 2026-12-07
+
 Prepara o hub para o ajuste de saldo do app (tabela `balanceAdjustments`). Nenhuma mudança no
 protocolo `/v1`, no banco de sync, no `ui.json` nem no `assistant.db`.
 
@@ -516,7 +518,8 @@ campo da 0.0.2 acontece.
 - Scripts `scripts/e2e.sh` (roteiro curl de pareamento e sync) e `scripts/seed-dashboard.sh`
   (carga de exemplo do dashboard).
 
-[Não lançado]: https://github.com/LuizFer1/HubFinance/compare/v1.6.1...HEAD
+[Não lançado]: https://github.com/LuizFer1/HubFinance/compare/v1.6.2...HEAD
+[1.6.2]: https://github.com/LuizFer1/HubFinance/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/LuizFer1/HubFinance/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/LuizFer1/HubFinance/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/LuizFer1/HubFinance/compare/v1.4.0...v1.5.0

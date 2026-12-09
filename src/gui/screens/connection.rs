@@ -40,7 +40,7 @@ const REMOVE_HANDLES: usize = 8;
 /// branco soma o padding de 14 de cada lado em volta dele.
 const QR_SIDE: f32 = 168.0;
 /// Lado do QR do endereco da CA em "Como instalar", zona de silencio inclusa. O endereco tem de
-/// 22 a 29 bytes (versoes 2 e 3, 33 a 37 modulos com a margem): 148 px da modulo de 4 px nos dois,
+/// 22 a 29 bytes (versoes 2 e 3, 33 a 37 modulos com a margem): 148 px sao 37 modulos de 4 px, cabe nos dois,
 /// inteiro, como o `qr_view` exige.
 const CA_QR_SIDE: f32 = 148.0;
 
@@ -1366,7 +1366,7 @@ mod tests {
 
     #[test]
     fn aviso_longo_da_atividade_fica_na_linha_e_o_ponto_alinha_com_o_texto() {
-        let long = "3 linhas ignoradas: vieram de uma versão mais nova do app, e este texto                     continua por muito mais do que cabe numa linha de atividade estreita";
+        let long = "3 linhas ignoradas: vieram de uma versão mais nova do app, e este texto continua por muito mais do que cabe numa linha de atividade estreita";
         for window in [1440.0_f32, 960.0, 760.0] {
             let dir = tempfile::tempdir().unwrap();
             let app = app_with_activity(dir.path(), long, ActivityKind::Warning);
@@ -1415,12 +1415,16 @@ mod tests {
             ActivityKind::Warning,
         );
         let (_, b) = measure(app, 1440.0, &["atv-linha", "atv-texto"]);
-        assert!(right(&b[1]) <= right(&b[0]) + 0.5);
+        // Folga de sobra na linha: com `truncate()`, o texto cortado ocuparia a linha toda.
+        assert!(
+            right(&b[1]) < right(&b[0]) - 1.0,
+            "texto curto ocupou a linha toda (cortado?)"
+        );
         assert!(f32::from(b[1].size.height) < 24.0);
         let dir = tempfile::tempdir().unwrap();
         let app = app_with_activity(dir.path(), "Pixel 8 sincronizou", ActivityKind::Info);
         let (_, b) = measure(app, 1440.0, &["atv-linha", "atv-texto"]);
-        assert!(right(&b[1]) <= right(&b[0]) + 0.5);
+        assert!(right(&b[1]) < right(&b[0]) - 1.0);
     }
 
     #[test]

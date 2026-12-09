@@ -444,8 +444,6 @@ fn qr_url(primary: Option<Ipv4Addr>, http_port: u16, https_port: u16, token: &st
     format!("http://{host}:{http_port}/p/{token}?https={https_port}")
 }
 
-/// Um push vira linha na atividade e conta como sync (`last_sync_at`), mesmo rejeitado: o
-/// celular esteve ali e a instalacao ociosa nao pode reiniciar o hub no meio disso.
 /// A linha de Atividade quando o dashboard ignora linhas fora do contrato de campos: uma frase
 /// sem nome de tabela, que a pessoa entende sem conhecer o modelo do app. A causa e quase sempre
 /// uma versao do app mais nova que este hub.
@@ -469,6 +467,8 @@ fn ignored_tables_detail(ignored: &std::collections::BTreeMap<String, BTreeSet<S
         .join(", ")
 }
 
+/// Um push vira linha na atividade e conta como sync (`last_sync_at`), mesmo rejeitado: o
+/// celular esteve ali e a instalacao ociosa nao pode reiniciar o hub no meio disso.
 fn note_pushed(snap: &mut Snapshot, name: &str, accepted: usize, ignored: usize, rejected: usize) {
     let total = accepted + ignored + rejected;
     let mut details = Vec::new();

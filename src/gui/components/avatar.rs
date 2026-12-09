@@ -6,6 +6,8 @@
 //! Se a decodificacao falhar (cabecalho valido, dados corrompidos), `with_fallback` desenha a
 //! inicial sobre a cor do perfil em vez de um circulo vazio.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{
@@ -33,6 +35,37 @@ pub fn format_of(bytes: &[u8]) -> Option<ImageFormat> {
 /// Foto pronta para o `img()`. `None` = formato desconhecido (cai na inicial).
 pub fn photo(bytes: &[u8]) -> Option<Arc<Image>> {
     format_of(bytes).map(|f| Arc::new(Image::from_bytes(f, bytes.to_vec())))
+}
+
+/// Os bytes (que seguram o endereco da chave) e a imagem; `None` = formato desconhecido.
+type CachedPhoto = (Arc<[u8]>, Option<Arc<Image>>);
+
+thread_local! {
+    /// Fotos ja viradas imagem, por alocacao dos bytes do modelo (o `Arc` fica guardado junto: o
+    /// endereco so e reaproveitado depois que sai daqui). Sem isso cada quadro refaria o
+    /// `to_vec()` e o hash da foto inteira; a tela so enxerga a foto nova quando o modelo
+    /// decodifica outra.
+    static PHOTOS: RefCell<HashMap<usize, CachedPhoto>> = RefCell::new(HashMap::new());
+}
+
+/// Quantas fotos o cache guarda antes de recomecar (poucos perfis; e so um teto).
+const PHOTO_CACHE_MAX: usize = 64;
+
+/// `photo` com cache pela alocacao dos bytes decodificados pelo modelo.
+pub fn cached_photo(bytes: &Arc<[u8]>) -> Option<Arc<Image>> {
+    let key = Arc::as_ptr(bytes).cast::<u8>() as usize;
+    PHOTOS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((_, image)) = cache.get(&key) {
+            return image.clone();
+        }
+        if cache.len() >= PHOTO_CACHE_MAX {
+            cache.clear();
+        }
+        let image = photo(bytes);
+        cache.insert(key, (Arc::clone(bytes), image.clone()));
+        image
+    })
 }
 
 /// Primeira letra maiuscula do nome, ou "?" se vazio. Pela primeira *letra*, nao pelo primeiro
@@ -78,6 +111,11 @@ impl Avatar {
     pub fn photo(mut self, photo: Option<Arc<Image>>) -> Avatar {
         self.photo = photo;
         self
+    }
+
+    /// A foto vinda do modelo (`App::user_photo`/`device_photo`); `None` fica com a inicial.
+    pub fn photo_bytes(self, bytes: Option<&Arc<[u8]>>) -> Avatar {
+        self.photo(bytes.and_then(cached_photo))
     }
 
     pub fn size(mut self, size: f32) -> Avatar {
@@ -163,5 +201,18 @@ mod tests {
         let mut i = photo_img(foto, 36.0);
         assert!(i.style().corner_radii.top_left.is_some());
         assert!(i.style().corner_radii.bottom_right.is_some());
+    }
+
+    #[test]
+    fn foto_do_modelo_vira_imagem_uma_vez() {
+        let bytes: Arc<[u8]> = Arc::from(&[0x89, b'P', b'N', b'G', 0][..]);
+        let a = cached_photo(&bytes).expect("png");
+        let b = cached_photo(&bytes).expect("png");
+        assert!(Arc::ptr_eq(&a, &b), "o mesmo Arc: nada refeito por quadro");
+        // Outra alocacao (outra foto) e outra imagem; formato desconhecido cai na inicial.
+        let outra: Arc<[u8]> = Arc::from(&[0x89, b'P', b'N', b'G', 1][..]);
+        assert!(!Arc::ptr_eq(&a, &cached_photo(&outra).unwrap()));
+        let lixo: Arc<[u8]> = Arc::from(&b"nada"[..]);
+        assert!(cached_photo(&lixo).is_none());
     }
 }

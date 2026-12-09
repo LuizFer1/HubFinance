@@ -367,6 +367,9 @@ pub struct DeskPerson {
     pub initial: String,
     /// Token de cor do perfil; `None` em "Sem autor"/"Perfil removido".
     pub color: Option<String>,
+    /// Id do perfil vivo, para a tela achar a foto (`App::user_photo`); `None` em "Sem autor" e
+    /// "Perfil removido", que ficam com a inicial.
+    pub user_id: Option<String>,
     pub amount: String,
     /// "56,8%" do gasto total do mês.
     pub percent: String,
@@ -1197,6 +1200,10 @@ fn people_card(ds: &Dataset, month: &str, m: Money) -> Option<DeskPeople> {
                     .map_or_else(String::new, |c| c.to_uppercase().collect()),
                 color: match &g.author {
                     Author::Person { color, .. } => Some(color.clone()),
+                    _ => None,
+                },
+                user_id: match &g.author {
+                    Author::Person { id, .. } => Some(id.clone()),
                     _ => None,
                 },
                 amount: m.brl(g.expense_minor),

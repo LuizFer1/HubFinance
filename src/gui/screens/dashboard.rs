@@ -269,7 +269,7 @@ fn data(
         .gap(px(20.0))
         .w_full()
         .child(grid)
-        .child(r3(t, desk, cols, narrow, state, focus))
+        .child(r3(t, app, desk, cols, narrow, state, focus))
         .child(footer(t, app, true))
         .into_any_element()
 }
@@ -285,6 +285,7 @@ fn data(
 /// da direita só o card de baixo cresce (`flex_1`).
 fn r3(
     t: &'static Tokens,
+    app: &Model,
     desk: &DeskView,
     cols: u8,
     narrow: bool,
@@ -329,7 +330,7 @@ fn r3(
                 .gap(px(20.0))
                 .min_w_0()
                 .child(recent)
-                .child(people_card(t, people, narrow, state, &focus.people).flex_1()),
+                .child(people_card(t, app, people, narrow, state, &focus.people).flex_1()),
             cols,
             Area::Recent,
             up,
@@ -338,7 +339,7 @@ fn r3(
         Some(people) => r3
             .child(place(recent, cols, Area::Recent, up, pe))
             .child(place(
-                people_card(t, people, narrow, state, &focus.people),
+                people_card(t, app, people, narrow, state, &focus.people),
                 cols,
                 Area::People,
                 up,
@@ -1013,7 +1014,7 @@ fn person_token(color: &Option<String>) -> &str {
     color.as_deref().unwrap_or(NO_CATEGORY_COLOR)
 }
 
-fn person_row(t: &'static Tokens, i: usize, p: &DeskPerson) -> Div {
+fn person_row(t: &'static Tokens, app: &Model, i: usize, p: &DeskPerson) -> Div {
     let detail = match &p.top {
         Some(top) => format!("{} · {}", p.count, top.text),
         None => p.count.clone(),
@@ -1022,7 +1023,16 @@ fn person_row(t: &'static Tokens, i: usize, p: &DeskPerson) -> Div {
         .flex()
         .items_center()
         .gap(px(12.0))
-        .child(Avatar::new(p.name.clone(), person_token(&p.color).to_string(), t).size(36.0))
+        .child(
+            Avatar::new(p.name.clone(), person_token(&p.color).to_string(), t)
+                .photo_bytes(
+                    p.user_id
+                        .as_deref()
+                        .and_then(|id| app.user_photo(id))
+                        .map(|a| &a.bytes),
+                )
+                .size(36.0),
+        )
         .child(
             div()
                 .flex_1()
@@ -1076,6 +1086,7 @@ fn person_row(t: &'static Tokens, i: usize, p: &DeskPerson) -> Div {
 /// 3 colunas (`show_narrow_blocks`); com 3 colunas o card já tem altura de sobra.
 fn people_card(
     t: &'static Tokens,
+    app: &Model,
     p: &DeskPeople,
     narrow: bool,
     state: &Entity<HubState>,
@@ -1125,7 +1136,12 @@ fn people_card(
         .child(
             mark(div().flex().flex_col(), "pessoas-linhas")
                 .gap(px(18.0))
-                .children(p.rows.iter().enumerate().map(|(i, r)| person_row(t, i, r))),
+                .children(
+                    p.rows
+                        .iter()
+                        .enumerate()
+                        .map(|(i, r)| person_row(t, app, i, r)),
+                ),
         );
     if narrow {
         card = card.child(
@@ -2570,6 +2586,7 @@ mod tests {
 
     /// Só a linha r3, no topo da janela de teste (a tela toda a poria abaixo da dobra).
     struct R3Probe {
+        app: Model,
         state: Entity<HubState>,
         focus: DashboardFocus,
         desk: DeskView,
@@ -2582,6 +2599,7 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
             div().w(px(self.width)).child(r3(
                 Tokens::of(true),
+                &self.app,
                 &self.desk,
                 self.cols,
                 show_narrow_blocks(self.cols),
@@ -2589,6 +2607,11 @@ mod tests {
                 &self.focus,
             ))
         }
+    }
+
+    /// O modelo que a sonda precisa so para as fotos (nenhuma, aqui).
+    fn probe_app() -> Model {
+        app_with(Snapshot::default(), std::env::temp_dir()).0
     }
 
     /// "O que vem" alto ao lado de "Para onde foi" e de "Recentes" com 3 itens (#59, #60).
@@ -2716,6 +2739,7 @@ mod tests {
                 let state = cx.new(|_| HubState::new(with_data()));
                 let desk = desk_r3_with(contas, upcoming, people);
                 let (_view, win) = cx.add_window_view(|_, cx| R3Probe {
+                    app: probe_app(),
                     state,
                     focus: DashboardFocus::new(cx),
                     desk,
@@ -2913,6 +2937,7 @@ mod tests {
             let state = cx.new(|_| HubState::new(with_data()));
             let desk = desk_r3();
             let (_view, window) = cx.add_window_view(|_, cx| R3Probe {
+                app: probe_app(),
                 state,
                 focus: DashboardFocus::new(cx),
                 desk,

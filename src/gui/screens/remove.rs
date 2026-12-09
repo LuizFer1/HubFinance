@@ -288,6 +288,7 @@ fn confirm_body(t: &'static Tokens, app: &Model, who: &Subject<'_>) -> AnyElemen
                         person.color.clone().unwrap_or_default(),
                         t,
                     )
+                    .photo_bytes(app.device_photo(&person.device_id).map(|a| &a.bytes))
                     .size(48.0),
                 )
                 .child(

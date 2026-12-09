@@ -817,6 +817,7 @@ fn users_card(
                         p.color.clone().unwrap_or_default(),
                         t,
                     )
+                    .photo_bytes(app.device_photo(&p.device_id).map(|a| &a.bytes))
                     .size(44.0),
                 )
                 .child(

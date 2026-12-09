@@ -151,6 +151,8 @@ pub const INITIAL_SIZE: Size = Size::new(1440.0, 900.0);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopyTarget {
     Address,
+    /// Endereco HTTP da pagina da CA (`connect::ca_url`), em "Como instalar".
+    CaAddress,
     /// Impressao digital da CA (tela Conexao): o dono confere com o que o celular mostra.
     Fingerprint,
     /// Pastas de Ajustes > Sobre: copiaveis mesmo sem rede, ao contrario dos enderecos.
@@ -377,6 +379,11 @@ pub struct App {
     /// quadro. Chave pelo token deixava o QR com o IP antigo quando a rede mudava (o hub troca a
     /// URL do mesmo token). `None` dentro do par = URL que nao cabe num QR.
     pub(crate) qr_cache: Option<(String, Option<crate::ui_model::qr::QrMatrix>)>,
+    /// Matriz do QR do endereco da CA (`connect::ca_url`), em "Como instalar": gerada uma vez por
+    /// URL e solta ao sair da tela, como o `qr_cache`. Separada dele porque os dois QRs vivem ao
+    /// mesmo tempo (o do pareamento so existe com um codigo valendo). `None` dentro do par = URL
+    /// que nao cabe num QR.
+    pub(crate) ca_qr_cache: Option<(String, Option<crate::ui_model::qr::QrMatrix>)>,
     /// Sistema escolhido no "Ver como" do cartao do certificado. Proprio da tela.
     pub(crate) cert_os: PhoneOs,
     /// Menu "Ver como" da tela Conexao aberto.
@@ -653,6 +660,7 @@ impl App {
             pairing_seen: false,
             pairing_last: None,
             qr_cache: None,
+            ca_qr_cache: None,
             cert_os: PhoneOs::default(),
             cert_menu_open: false,
             notice: None,
@@ -1258,6 +1266,19 @@ pub(crate) fn step(app: &mut App, message: Msg) -> Vec<Effect> {
         }
         _ => {}
     }
+    // QR do endereco da CA: so enquanto a Conexao esta na tela (com a janela escondida nao ha quem
+    // veja), e recalculado se o IP ou a porta mudarem.
+    let ca_wanted = (app.screen == Screen::Connection && !app.window_hiding)
+        .then(|| connect::ca_url(&app.snapshot))
+        .flatten();
+    match ca_wanted {
+        Some(url) if app.ca_qr_cache.as_ref().map(|(u, _)| u) != Some(&url) => {
+            let matrix = crate::ui_model::qr::matrix(&url);
+            app.ca_qr_cache = Some((url, matrix));
+        }
+        Some(_) => {}
+        None => app.ca_qr_cache = None,
+    }
     // Uma vez por mensagem, depois de tudo: a deteccao de "abriu agora" nao depende de qual
     // dos cinco dialogos (ou qual caminho, snapshot incluso) mudou o estado.
     let scene = app.scene();
@@ -1734,6 +1755,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
         Msg::Copy(target) => {
             let text = match target {
                 CopyTarget::Address => connect::hub_url(&app.snapshot),
+                CopyTarget::CaAddress => connect::ca_url(&app.snapshot),
                 CopyTarget::Fingerprint => app.snapshot.ca_fingerprint.clone(),
                 CopyTarget::DataDir => Some(app.snapshot.data_dir.display().to_string()),
                 CopyTarget::LogsDir => Some(
@@ -2558,6 +2580,68 @@ pub(crate) mod tests {
         app.copied = Some((CopyTarget::Address, Instant::now()));
         let _ = update(&mut app, Msg::CopyExpired);
         assert!(app.copied.is_none());
+    }
+
+    #[test]
+    fn copiar_o_endereco_da_ca_manda_o_http_e_so_com_rede() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut snap = Snapshot {
+            https_port: 7777,
+            http_port: 7778,
+            ..Snapshot::default()
+        };
+        let (mut app, _rx, _tx) = app_with(snap.clone(), dir.path().to_path_buf());
+        // Sem rede nao ha o que copiar: o rotulo nao vira "Copiado".
+        let effects = update(&mut app, Msg::Copy(CopyTarget::CaAddress));
+        assert!(effects.is_empty() && !app.is_copied(CopyTarget::CaAddress));
+
+        snap.addresses = vec![std::net::Ipv4Addr::new(192, 168, 0, 12)];
+        app.snapshot = snap;
+        let effects = update(&mut app, Msg::Copy(CopyTarget::CaAddress));
+        assert!(app.is_copied(CopyTarget::CaAddress));
+        assert!(!app.is_copied(CopyTarget::Address));
+        assert!(
+            effects.iter().any(|e| matches!(
+                e,
+                Effect::CopyToClipboard(t) if t == "http://192.168.0.12:7778/"
+            )),
+            "{effects:?}"
+        );
+    }
+
+    #[test]
+    fn qr_da_ca_so_existe_com_a_conexao_aberta_e_acompanha_o_endereco() {
+        let dir = tempfile::tempdir().unwrap();
+        let snap = Snapshot {
+            status: Status::Running,
+            addresses: vec![std::net::Ipv4Addr::new(192, 168, 0, 12)],
+            https_port: 7777,
+            http_port: 7778,
+            ..Snapshot::default()
+        };
+        let (mut app, _rx, _tx) = app_with(snap.clone(), dir.path().to_path_buf());
+        // Fora da Conexao, nada e calculado.
+        let _ = update(&mut app, Msg::Snapshot(Box::new(snap.clone())));
+        assert!(app.ca_qr_cache.is_none());
+
+        app.screen = Screen::Connection;
+        let _ = update(&mut app, Msg::Snapshot(Box::new(snap.clone())));
+        let (url, matrix) = app.ca_qr_cache.clone().unwrap();
+        assert_eq!(url, "http://192.168.0.12:7778/");
+        assert_eq!(matrix, crate::ui_model::qr::matrix(&url));
+        assert!(matrix.is_some());
+
+        // Troca de rede: o QR segue o novo endereco, nao fica com o IP antigo.
+        let mut moved = snap.clone();
+        moved.addresses = vec![std::net::Ipv4Addr::new(10, 0, 0, 7)];
+        let _ = update(&mut app, Msg::Snapshot(Box::new(moved)));
+        assert_eq!(app.ca_qr_cache.as_ref().unwrap().0, "http://10.0.0.7:7778/");
+
+        // Sem rede ou fora da tela, o cache e solto.
+        let mut offline = snap;
+        offline.addresses.clear();
+        let _ = update(&mut app, Msg::Snapshot(Box::new(offline)));
+        assert!(app.ca_qr_cache.is_none());
     }
 
     #[test]

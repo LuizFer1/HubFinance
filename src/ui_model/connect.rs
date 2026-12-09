@@ -23,6 +23,19 @@ pub fn hub_url(snap: &Snapshot) -> Option<String> {
         .map(|ip| format!("https://{ip}:{}", snap.https_port))
 }
 
+/// `http://<ip>:<porta_http>/`: a pagina da CA, com o botao "Baixar certificado". E o endereco que
+/// o passo 1 de "Como instalar" manda abrir. Fica no HTTP (e nao no `hub_url`) porque o celular
+/// ainda nao confia no certificado do HTTPS: instalar a CA e justamente o que vem antes. Sem rede,
+/// ou com o servidor ainda sem porta (0), nada.
+pub fn ca_url(snap: &Snapshot) -> Option<String> {
+    if snap.http_port == 0 {
+        return None;
+    }
+    snap.addresses
+        .first()
+        .map(|ip| format!("http://{ip}:{}/", snap.http_port))
+}
+
 // ---- conexao sem aparelho ----
 
 /// Sem aparelho ativo e com o nucleo no ar. No `Starting` a lista ainda vem vazia do snapshot
@@ -174,6 +187,33 @@ mod tests {
         assert_eq!(hub_url(&snap), None);
         snap.addresses = vec![Ipv4Addr::new(192, 168, 0, 12)];
         assert_eq!(hub_url(&snap).as_deref(), Some("https://192.168.0.12:7777"));
+    }
+
+    #[test]
+    fn endereco_da_ca_e_o_http_da_pagina_do_certificado() {
+        let mut snap = Snapshot {
+            https_port: 7777,
+            http_port: 7778,
+            ..Snapshot::default()
+        };
+        // Sem rede, nada: o passo 1 mostra "indisponivel" em vez de um endereco que nao abre.
+        assert_eq!(ca_url(&snap), None);
+        snap.addresses = vec![Ipv4Addr::new(192, 168, 0, 12)];
+        assert_eq!(ca_url(&snap).as_deref(), Some("http://192.168.0.12:7778/"));
+        // Nunca o HTTPS do sync, nem a porta dele: o celular ainda nao confia na CA.
+        assert!(!ca_url(&snap).unwrap().contains("7777"));
+        // Servidor ainda sem porta (boot): nada, e nao ":0".
+        snap.http_port = 0;
+        assert_eq!(ca_url(&snap), None);
+    }
+
+    #[test]
+    fn passo_um_aponta_para_o_endereco_que_aparece_logo_abaixo() {
+        for os in [PhoneOs::Android, PhoneOs::Iphone] {
+            let first = certificate_steps(os)[0];
+            assert!(first.contains("endereço abaixo"), "{first}");
+            assert!(first.contains("Baixar certificado"), "{first}");
+        }
     }
 
     #[test]

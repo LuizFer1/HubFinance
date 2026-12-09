@@ -28,7 +28,7 @@ use crate::gui::theme::Tokens;
 use crate::hub::snapshot::{ActivityKind, PairingView};
 use crate::ui_model::app::{App as Model, CopyTarget, Msg};
 use crate::ui_model::connect::{
-    ACTIVITY_SHOWN, PairingState, PhoneOs, activity_time, certificate_steps, code_groups,
+    ACTIVITY_SHOWN, PairingState, PhoneOs, activity_time, ca_url, certificate_steps, code_groups,
     expires_label, fingerprint_label, hub_url, is_up, pairing_state, sync_label,
 };
 use crate::ui_model::shell::plural;
@@ -39,11 +39,16 @@ const REMOVE_HANDLES: usize = 8;
 /// Lado do SVG do QR no artboard (`width=168`, já com a zona de silêncio: viewBox 33). O quadro
 /// branco soma o padding de 14 de cada lado em volta dele.
 const QR_SIDE: f32 = 168.0;
+/// Lado do QR do endereco da CA em "Como instalar", zona de silencio inclusa. O endereco tem de
+/// 22 a 29 bytes (versoes 2 e 3, 33 a 37 modulos com a margem): 148 px da modulo de 4 px nos dois,
+/// inteiro, como o `qr_view` exige.
+const CA_QR_SIDE: f32 = 148.0;
 
 pub struct ConnectionFocus {
     pub generate: FocusHandle,
     pub copy_address: FocusHandle,
     pub copy_fingerprint: FocusHandle,
+    pub copy_ca: FocusHandle,
     pub os_trigger: FocusHandle,
     pub os: Vec<FocusHandle>,
     pub remove: Vec<FocusHandle>,
@@ -55,6 +60,7 @@ impl ConnectionFocus {
             generate: cx.focus_handle().tab_stop(true),
             copy_address: cx.focus_handle().tab_stop(true),
             copy_fingerprint: cx.focus_handle().tab_stop(true),
+            copy_ca: cx.focus_handle().tab_stop(true),
             os_trigger: cx.focus_handle().tab_stop(true),
             os: (0..2).map(|_| cx.focus_handle().tab_stop(true)).collect(),
             remove: (0..REMOVE_HANDLES)
@@ -249,7 +255,7 @@ const STEPS: [(&str, &str); 4] = [
     ),
     (
         "Instale o certificado do hub",
-        "Uma vez por aparelho. Veja o passo a passo ao lado.",
+        "Uma vez por aparelho. Veja o passo a passo em Certificado do hub.",
     ),
     ("No app, abra Ajustes", "Menu inferior › Ajustes."),
     (
@@ -649,6 +655,76 @@ fn address_card(
         .into_any_element()
 }
 
+/// Nomes de medida dos passos de "Como instalar" (so os testes leem).
+const CERT_STEP_MARKS: [&str; 3] = ["conexao-passo-1", "conexao-passo-2", "conexao-passo-3"];
+
+/// Endereco da pagina da CA (`http://<ip>:<porta>/`) com "Copiar" e um QR: e o que o celular abre
+/// para tocar em "Baixar certificado". Sem rede o campo diz "indisponivel" e nao ha QR.
+fn ca_address(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &ConnectionFocus,
+) -> Div {
+    let url = ca_url(&app.snapshot);
+    let has = url.is_some();
+    let url_now = url.clone();
+    let qr = app
+        .ca_qr_cache
+        .as_ref()
+        .filter(|(u, _)| Some(u) == url_now.as_ref())
+        .and_then(|(_, m)| m.clone())
+        .map(|m| qr_view(m, CA_QR_SIDE));
+    mark(div(), "conexao-ca-endereco")
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .gap(px(10.0))
+        .py(px(6.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .min_w_0()
+                .child(field(t, url).bg(t.surface))
+                .child(
+                    mark(div().flex_none(), "conexao-copiar-ca").child(
+                        // O botao esta sobre o painel `surface-2`: o anel de foco abre o vao
+                        // nessa cor, e nao na do card.
+                        copy_button(
+                            t,
+                            app,
+                            state,
+                            &focus.copy_ca,
+                            "conexao-copiar-ca",
+                            CopyTarget::CaAddress,
+                            has,
+                        )
+                        .ring_gap(t.surface_2),
+                    ),
+                ),
+        )
+        .when_some(qr, |d, q| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .min_w_0()
+                    .child(
+                        // Fundo branco nos dois temas, como o QR do pareamento.
+                        mark(div().flex_none(), "conexao-ca-qr")
+                            .p(px(8.0))
+                            .rounded(px(12.0))
+                            .bg(gpui::white())
+                            .child(q),
+                    )
+                    .child(muted(t, 12.0, "Ou aponte a câmera do celular para o QR.").flex_1()),
+            )
+        })
+}
+
 fn certificate_card(
     t: &'static Tokens,
     app: &Model,
@@ -685,15 +761,23 @@ fn certificate_card(
     let mut list = div().flex().flex_col().gap(px(4.0));
     for (i, step) in steps.iter().enumerate() {
         list = list.child(
-            div()
-                .flex()
-                .gap(px(8.0))
-                .text_size(px(12.0))
-                .line_height(px(20.0))
-                .text_color(t.muted)
-                .child(format!("{}.", i + 1))
-                .child(text_fill().child(SharedString::from(*step))),
+            mark(
+                div(),
+                CERT_STEP_MARKS.get(i).copied().unwrap_or("conexao-passo-n"),
+            )
+            .flex()
+            .gap(px(8.0))
+            .text_size(px(12.0))
+            .line_height(px(20.0))
+            .text_color(t.muted)
+            .child(format!("{}.", i + 1))
+            .child(text_fill().child(SharedString::from(*step))),
         );
+        // O passo 1 manda abrir "o endereço abaixo": ele aparece logo depois do passo, antes do
+        // passo 2, e nao no fim da lista.
+        if i == 0 {
+            list = list.child(ca_address(t, app, state, focus));
+        }
     }
     mark_card(Card::new(t), "conexao-certificado")
         .flex_1()
@@ -1165,6 +1249,88 @@ mod tests {
                 && f32::from(address.origin.y) < bottom(cert) - 0.5;
             // Duas colunas de 360 mais o vao de 20: de 880 para cima cabem lado a lado.
             assert_eq!(side_by_side, window >= 880.0, "{window}: lado a lado?");
+        }
+    }
+
+    /// O app como o `update` o deixa com a Conexao aberta: e ele que guarda o QR da CA.
+    fn with_ca_qr(mut app: Model) -> Model {
+        let snap = app.snapshot.clone();
+        let _ = crate::ui_model::app::update(&mut app, Msg::Snapshot(Box::new(snap)));
+        app
+    }
+
+    #[test]
+    fn endereco_da_ca_fica_logo_abaixo_do_passo_um_nos_dois_sistemas() {
+        for os in [PhoneOs::Android, PhoneOs::Iphone] {
+            for window in [1440.0_f32, 960.0] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut app = with_ca_qr(running_app(dir.path()));
+                app.cert_os = os;
+                assert!(app.ca_qr_cache.as_ref().is_some_and(|(_, m)| m.is_some()));
+                let (_, b) = measure(
+                    app,
+                    window,
+                    &[
+                        "conexao-certificado",
+                        "conexao-passo-1",
+                        "conexao-ca-endereco",
+                        "conexao-copiar-ca",
+                        "conexao-ca-qr",
+                        "conexao-passo-2",
+                    ],
+                );
+                let (cert, step1, addr, copy, qr, step2) =
+                    (&b[0], &b[1], &b[2], &b[3], &b[4], &b[5]);
+                let ctx = format!("{os:?} a {window}");
+                // Logo abaixo do passo 1 e antes do passo 2.
+                assert!(f32::from(addr.origin.y) >= bottom(step1) - 0.5, "{ctx}");
+                assert!(bottom(addr) <= f32::from(step2.origin.y) + 0.5, "{ctx}");
+                // Tudo dentro do card do certificado.
+                for (name, el) in [("endereco", addr), ("copiar", copy), ("qr", qr)] {
+                    assert!(right(el) <= right(cert) + 0.5, "{ctx}: {name} fora do card");
+                    assert!(
+                        bottom(el) <= bottom(cert) + 0.5,
+                        "{ctx}: {name} abaixo do card"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sem_rede_o_endereco_da_ca_diz_indisponivel_e_nao_tem_qr() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = running_app(dir.path());
+        app.snapshot.addresses.clear();
+        let app = with_ca_qr(app);
+        assert!(app.ca_qr_cache.is_none());
+        let mut cx = TestAppContext::single();
+        let mut app = app;
+        app.window_size = Size::new(1440.0, 900.0);
+        let state = cx.new(|_| HubState::new(app));
+        let (_view, window) = cx.add_window_view(|_, cx| Probe {
+            state,
+            focus: ConnectionFocus::new(cx),
+            dark: true,
+        });
+        window.update(|w, cx| w.draw(cx).clear(cx));
+        assert!(window.debug_bounds("conexao-ca-endereco").is_some());
+        assert!(window.debug_bounds("conexao-ca-qr").is_none());
+    }
+
+    /// O QR do endereco da CA tem de dar modulo inteiro de 4 px em qualquer IP e porta possiveis
+    /// (o `qr_view` borra com modulo fracionario).
+    #[test]
+    fn qr_da_ca_cabe_com_modulo_inteiro_em_qualquer_endereco() {
+        use crate::gui::qr::{module_px, modules_with_quiet};
+        for url in [
+            "http://10.0.0.7:7778/",
+            "http://192.168.0.12:7778/",
+            "http://255.255.255.255:65535/",
+        ] {
+            let m = crate::ui_model::qr::matrix(url).unwrap();
+            assert_eq!(module_px(&m, CA_QR_SIDE), 4.0, "{url}");
+            assert!(4.0 * modules_with_quiet(&m) as f32 <= CA_QR_SIDE, "{url}");
         }
     }
 

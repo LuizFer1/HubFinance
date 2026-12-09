@@ -805,9 +805,8 @@ mod tests {
         assert_eq!(snap.dashboard.alive_reserve_movements().count(), 0);
         assert_eq!(snap.dashboard.reserve_count(), 0);
         assert!(
-            snap.activity
-                .iter()
-                .any(|e| e.text == "Removido: Pixel da Ana; apagado: 2 lançamentos, 1 reserva, 1 movimento de reserva"),
+            snap.activity.iter().any(|e| e.text
+                == "Removido: Pixel da Ana; apagado: 2 lançamentos, 1 reserva e 1 movimento"),
             "{:?}",
             snap.activity.iter().map(|e| &e.text).collect::<Vec<_>>()
         );

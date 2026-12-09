@@ -508,36 +508,11 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// "128 lançamentos, 3 metas": so o que foi apagado, so contagens.
+/// "128 lançamentos, 3 metas e 1 transferência": so o que foi apagado, so contagens. Vem de
+/// `DeviceData::summary`, a mesma redacao do resumo do modal: o log nao pode dizer "51
+/// lançamentos" onde o dialogo disse "50 lançamentos e 1 transferência".
 fn erased_summary(report: &DeviceData) -> String {
-    let parts = [
-        (report.transactions, "lançamento", "lançamentos"),
-        (
-            report.invoice_payments,
-            "pagamento de fatura",
-            "pagamentos de fatura",
-        ),
-        (
-            report.balance_adjustments,
-            "ajuste de saldo",
-            "ajustes de saldo",
-        ),
-        (report.budgets, "meta", "metas"),
-        (report.reserves, "reserva", "reservas"),
-        (
-            report.reserve_movements,
-            "movimento de reserva",
-            "movimentos de reserva",
-        ),
-        (report.recurrences, "recorrência", "recorrências"),
-        (report.adjustments, "reajuste", "reajustes"),
-    ];
-    parts
-        .iter()
-        .filter(|(n, _, _)| *n > 0)
-        .map(|(n, one, many)| plural(*n, one, many))
-        .collect::<Vec<_>>()
-        .join(", ")
+    report.summary()
 }
 
 impl Hub {
@@ -1416,7 +1391,7 @@ mod tests {
         };
         assert_eq!(
             erased_summary(&report),
-            "128 lançamentos, 1 meta, 2 reservas, 14 movimentos de reserva"
+            "128 lançamentos, 2 reservas, 14 movimentos e 1 meta"
         );
         assert_eq!(erased_summary(&DeviceData::default()), "");
     }
@@ -1430,7 +1405,7 @@ mod tests {
         };
         assert_eq!(
             erased_summary(&report),
-            "2 lançamentos, 3 pagamentos de fatura"
+            "2 lançamentos e 3 pagamentos de fatura"
         );
     }
 
@@ -1441,7 +1416,24 @@ mod tests {
             balance_adjustments: 1,
             ..DeviceData::default()
         };
-        assert_eq!(erased_summary(&report), "2 lançamentos, 1 ajuste de saldo");
+        assert_eq!(erased_summary(&report), "2 lançamentos e 1 ajuste de saldo");
+    }
+
+    #[test]
+    fn resumo_do_log_tira_as_transferencias_internas_dos_lancamentos_e_agrupa_o_milhar() {
+        // 4.689 em `transactions` inclui 1 transferencia interna: o modal diz "4.688
+        // lançamentos ... 1 transferência", e o log tem de dizer o mesmo.
+        let report = DeviceData {
+            transactions: 4_689,
+            internal_transfers: 1,
+            recurrences: 2,
+            adjustments: 1,
+            ..DeviceData::default()
+        };
+        assert_eq!(
+            erased_summary(&report),
+            "4.688 lançamentos, 2 recorrências, 1 reajuste e 1 transferência"
+        );
     }
 
     #[test]

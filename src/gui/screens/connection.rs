@@ -975,24 +975,40 @@ fn activity_card(t: &'static Tokens, app: &Model, now: SystemTime) -> AnyElement
                         .child(SharedString::from(activity_time(e.at, now, app.offset))),
                 )
                 .child(
-                    div()
+                    // `flex_1` + `min_w_0`: a linha ocupa o que sobra ao lado da hora e pode
+                    // encolher abaixo do texto, que entao termina em reticencias em vez de ser
+                    // cortado seco. O ponto fica centrado na linha: `items_baseline` o alinhava
+                    // pela borda de baixo (ele nao tem texto), e ele descia do texto.
+                    mark(div(), "atv-linha")
                         .id(SharedString::from(format!("atv-{i}")))
-                        .flex()
-                        .items_baseline()
-                        .gap(px(8.0))
+                        .flex_1()
                         .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
                         .text_color(color)
                         .when(dot, |d| {
-                            d.child(div().size(px(7.0)).flex_none().rounded_full().bg(color))
+                            d.child(
+                                mark(div(), "atv-ponto")
+                                    .size(px(7.0))
+                                    .flex_none()
+                                    .rounded_full()
+                                    .bg(color),
+                            )
                         })
-                        .child(SharedString::from(e.text.clone())),
+                        .child(
+                            mark(div(), "atv-texto")
+                                .min_w_0()
+                                .truncate()
+                                .child(SharedString::from(e.text.clone())),
+                        ),
                 ),
         );
     }
     if app.snapshot.activity.is_empty() {
         list = list.child(muted(t, 13.0, "Nada aconteceu ainda."));
     }
-    Card::new(t)
+    mark_card(Card::new(t), "conexao-atividade-card")
         .h_full()
         .flex()
         .flex_col()
@@ -1332,6 +1348,79 @@ mod tests {
             assert_eq!(module_px(&m, CA_QR_SIDE), 4.0, "{url}");
             assert!(4.0 * modules_with_quiet(&m) as f32 <= CA_QR_SIDE, "{url}");
         }
+    }
+
+    fn app_with_activity(dir: &std::path::Path, text: &str, kind: ActivityKind) -> Model {
+        let mut app = running_app(dir);
+        app.snapshot.activity = vec![ActivityEntry {
+            at: SystemTime::now(),
+            kind,
+            text: text.into(),
+        }];
+        app
+    }
+
+    fn center_y(b: &gpui::Bounds<gpui::Pixels>) -> f32 {
+        f32::from(b.origin.y) + f32::from(b.size.height) / 2.0
+    }
+
+    #[test]
+    fn aviso_longo_da_atividade_fica_na_linha_e_o_ponto_alinha_com_o_texto() {
+        let long = "3 linhas ignoradas: vieram de uma versão mais nova do app, e este texto                     continua por muito mais do que cabe numa linha de atividade estreita";
+        for window in [1440.0_f32, 960.0, 760.0] {
+            let dir = tempfile::tempdir().unwrap();
+            let app = app_with_activity(dir.path(), long, ActivityKind::Warning);
+            let (_, b) = measure(
+                app,
+                window,
+                &[
+                    "atv-linha",
+                    "atv-ponto",
+                    "atv-texto",
+                    "conexao-atividade-card",
+                ],
+            );
+            let (row, dot, text, card) = (&b[0], &b[1], &b[2], &b[3]);
+            // O texto nao passa da linha (reticencias), e a linha e de uma linha so.
+            assert!(
+                right(text) <= right(row) + 0.5,
+                "{window}: texto passou da linha"
+            );
+            assert!(
+                f32::from(text.size.height) < 24.0,
+                "{window}: quebrou em varias linhas"
+            );
+            // Ponto centrado no texto: ate 1 px de diferenca, e nao rente a borda de baixo.
+            assert!(
+                (center_y(dot) - center_y(text)).abs() <= 1.0,
+                "{window}: ponto em {} e texto em {}",
+                center_y(dot),
+                center_y(text)
+            );
+            assert!(
+                right(row) <= right(card) + 0.5,
+                "{window}: linha fora do card"
+            );
+        }
+    }
+
+    /// Linha curta com ponto (aviso) e sem ponto (informacao): o texto curto nao e esticado nem
+    /// cortado.
+    #[test]
+    fn aviso_curto_da_atividade_cabe_inteiro() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_with_activity(
+            dir.path(),
+            "1 linha ignorada: veio de uma versão mais nova do app",
+            ActivityKind::Warning,
+        );
+        let (_, b) = measure(app, 1440.0, &["atv-linha", "atv-texto"]);
+        assert!(right(&b[1]) <= right(&b[0]) + 0.5);
+        assert!(f32::from(b[1].size.height) < 24.0);
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_with_activity(dir.path(), "Pixel 8 sincronizou", ActivityKind::Info);
+        let (_, b) = measure(app, 1440.0, &["atv-linha", "atv-texto"]);
+        assert!(right(&b[1]) <= right(&b[0]) + 0.5);
     }
 
     #[test]

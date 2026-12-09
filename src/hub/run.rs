@@ -446,6 +446,29 @@ fn qr_url(primary: Option<Ipv4Addr>, http_port: u16, https_port: u16, token: &st
 
 /// Um push vira linha na atividade e conta como sync (`last_sync_at`), mesmo rejeitado: o
 /// celular esteve ali e a instalacao ociosa nao pode reiniciar o hub no meio disso.
+/// A linha de Atividade quando o dashboard ignora linhas fora do contrato de campos: uma frase
+/// sem nome de tabela, que a pessoa entende sem conhecer o modelo do app. A causa e quase sempre
+/// uma versao do app mais nova que este hub.
+fn ignored_rows_notice(total: usize) -> String {
+    if total == 1 {
+        "1 linha ignorada: veio de uma versão mais nova do app".to_string()
+    } else {
+        format!(
+            "{} ignoradas: vieram de uma versão mais nova do app",
+            plural(total, "linha", "linhas")
+        )
+    }
+}
+
+/// `reserveMovements: 1, reserves: 1`: o detalhe por tabela, so para o log em arquivo.
+fn ignored_tables_detail(ignored: &std::collections::BTreeMap<String, BTreeSet<String>>) -> String {
+    ignored
+        .iter()
+        .map(|(table, ids)| format!("{table}: {}", ids.len()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn note_pushed(snap: &mut Snapshot, name: &str, accepted: usize, ignored: usize, rejected: usize) {
     let total = accepted + ignored + rejected;
     let mut details = Vec::new();
@@ -1055,20 +1078,16 @@ impl Hub {
             Ok(report) => {
                 self.snap.dashboard = Arc::clone(&self.dashboard.dataset);
                 if report.ignored_total > ignored_before {
-                    let detail: Vec<String> = self
-                        .dashboard
-                        .dataset
-                        .ignored
-                        .iter()
-                        .map(|(table, ids)| format!("{table}: {}", ids.len()))
-                        .collect();
+                    // A tela mostra so a frase; as tabelas (jargao do app) vao para o log, sem id
+                    // de linha.
+                    tracing::warn!(
+                        ignored = report.ignored_total,
+                        tables = %ignored_tables_detail(&self.dashboard.dataset.ignored),
+                        "linhas fora do contrato de campos ignoradas no dashboard"
+                    );
                     self.snap.log(
                         ActivityKind::Warning,
-                        format!(
-                            "Dashboard: {} fora do contrato de campos ({})",
-                            plural(report.ignored_total, "linha", "linhas"),
-                            detail.join(", ")
-                        ),
+                        ignored_rows_notice(report.ignored_total),
                     );
                 }
             }
@@ -1157,6 +1176,42 @@ mod tests {
         assert!(!changed(&Some(failed.clone()), &failed));
         // Voltou a falhar depois de um intervalo em dia: e uma passagem nova.
         assert!(changed(&Some(UpdateStatus::UpToDate), &failed));
+    }
+
+    #[test]
+    fn aviso_de_linhas_ignoradas_e_uma_frase_sem_nome_de_tabela() {
+        assert_eq!(
+            ignored_rows_notice(3),
+            "3 linhas ignoradas: vieram de uma versão mais nova do app"
+        );
+        // Singular concorda: "1 linhas" seria erro de portugues na Atividade.
+        assert_eq!(
+            ignored_rows_notice(1),
+            "1 linha ignorada: veio de uma versão mais nova do app"
+        );
+        for n in [1, 2, 1_500] {
+            let text = ignored_rows_notice(n);
+            assert!(!text.contains("contrato"), "{text}");
+            assert!(
+                !text.contains("reserve") && !text.contains("transaction"),
+                "{text}"
+            );
+            assert!(!text.contains('('), "{text}");
+        }
+    }
+
+    #[test]
+    fn detalhe_por_tabela_fica_so_para_o_log_e_sem_ids() {
+        let mut ignored = std::collections::BTreeMap::new();
+        ignored.insert("reserves".to_string(), BTreeSet::from(["01HX".to_string()]));
+        ignored.insert(
+            "reserveMovements".to_string(),
+            BTreeSet::from(["A".to_string(), "B".to_string()]),
+        );
+        let detail = ignored_tables_detail(&ignored);
+        assert_eq!(detail, "reserveMovements: 2, reserves: 1");
+        assert!(!detail.contains("01HX"));
+        assert_eq!(ignored_tables_detail(&Default::default()), "");
     }
 
     #[test]

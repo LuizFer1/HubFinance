@@ -598,7 +598,14 @@ fn how_am_i(ds: &Dataset, today: &str, month: &str, m: Money) -> DeskHowAmI {
     let daily = t.expense_minor.saturating_add(last_day / 2) / last_day;
     DeskHowAmI {
         title: "Como estou".to_string(),
-        balance_label: format!("Saldo do mês · 1 a {last_day} {}", month_short(month)),
+        // No mês corrente os totais somam o mês inteiro (inclusive o que tem data futura), então
+        // "1 a {hoje}" prometia um corte que não existe (homefinance#170). Mês fechado é inteiro
+        // de fato e mantém o intervalo.
+        balance_label: if is_current {
+            "Saldo do mês".to_string()
+        } else {
+            format!("Saldo do mês · 1 a {last_day} {}", month_short(month))
+        },
         balance: m.big(t.balance_minor),
         balance_negative: t.balance_minor < 0,
         delta,
@@ -1273,7 +1280,8 @@ mod tests {
     #[test]
     fn como_estou_da_fixture() {
         let c = nov().how_am_i;
-        assert_eq!(c.balance_label, "Saldo do mês · 1 a 19 nov");
+        // Sem o "1 a 19 nov": os totais somam o mês inteiro, o intervalo prometia um corte em hoje.
+        assert_eq!(c.balance_label, "Saldo do mês");
         // 3.500,00 - 3.113,41.
         assert_eq!(
             (c.balance.whole.as_str(), c.balance.cents.as_str()),

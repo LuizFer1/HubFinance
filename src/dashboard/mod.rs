@@ -575,6 +575,62 @@ pub(crate) fn fixtures_grafite() -> dataset::Dataset {
     dataset_from(grafite_rows())
 }
 
+/// "Hoje" do vetor de gastos unicos: quarta, 9 de dezembro de 2026 (dia 9 de 31, 22 restantes).
+#[cfg(test)]
+pub(crate) const ONE_OFF_TODAY: &str = "2026-12-09";
+
+/// Vetor "gastos unicos" (homefinance#153, par do app: `oneOffState` de `grafite.fake.ts`):
+/// dezembro, dia 9, com aluguel (R$ 1.800) e mensalidade (R$ 1.299) lancados como despesa
+/// **comum** no dia 9, seis gastos pequenos e o salario. Sem recorrencia. Em centavos:
+///
+/// - avulsos ate hoje, em ordem: 2500, 3200, 4500, 6000, 8900, 12000, 129900, 180000; mediana
+///   inferior = a[3] = 6000, limite = 10 x 6000 = 60000;
+/// - unicos = 129900 + 180000 = 309900; do dia a dia = 37100;
+/// - media = round(37100 / 9) = 4122; projetado = round(37100 x 22 / 9) = 90689;
+/// - despesa lancada 347000; prevista 347000 + 90689 = 437689; receita 600000;
+/// - sobra prevista = 162311 (sem a regra seriam -595222: o "vao faltar" que nao existe).
+#[cfg(test)]
+pub(crate) fn fixtures_one_off() -> dataset::Dataset {
+    use serde_json::json;
+
+    let mut rows: Vec<GrafiteRow> = vec![(
+        dataset::USERS,
+        "UL".to_string(),
+        json!({ "name": "Luiz", "color": "teal" }),
+    )];
+    for (id, kind, description, amount, on) in [
+        ("1205-1-SALARIO", "income", "Salário", 600_000, "2026-12-05"),
+        ("1202-1-PADARIA", "expense", "Padaria", 2_500, "2026-12-02"),
+        ("1203-1-UBER", "expense", "Uber", 3_200, "2026-12-03"),
+        ("1204-1-CAFE", "expense", "Café", 4_500, "2026-12-04"),
+        ("1206-1-FEIRA", "expense", "Feira", 6_000, "2026-12-06"),
+        ("1208-1-MERCADO", "expense", "Mercado", 8_900, "2026-12-08"),
+        ("1208-2-JANTAR", "expense", "Jantar", 12_000, "2026-12-08"),
+        (
+            "1209-1-ALUGUEL",
+            "expense",
+            "Aluguel",
+            180_000,
+            "2026-12-09",
+        ),
+        (
+            "1209-2-MENSALIDADE",
+            "expense",
+            "Mensalidade",
+            129_900,
+            "2026-12-09",
+        ),
+    ] {
+        rows.push((
+            dataset::TRANSACTIONS,
+            id.to_string(),
+            json!({ "kind": kind, "description": description, "amountMinor": amount,
+                    "occurredOn": on, "userId": "UL" }),
+        ));
+    }
+    dataset_from(rows)
+}
+
 /// Dataset de exemplo das tarefas de agregacao, lista e telas: duas pessoas vivas e uma
 /// apagada, cinco categorias (uma apagada), formas de pagamento (uma apagada), uma
 /// recorrencia mensal e lancamentos em marco, julho, agosto e setembro de 2026 com os casos

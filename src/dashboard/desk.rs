@@ -951,8 +951,14 @@ fn where_card(ds: &Dataset, month: &str, m: Money) -> DeskWhere {
                 .then_with(|| a.amount_minor.cmp(&b.amount_minor))
                 .then_with(|| b.name.cmp(&a.name))
         })
-        .map(|(s, before)| {
-            let percent = percent_tenths(s.amount_minor - before, before);
+        .map(|(s, before)| (s, percent_tenths(s.amount_minor - before, before)))
+        // Alta menor que 0,05% arredonda para "0,0%": não é notícia. Filtra antes de mascarar,
+        // senão o "•••" esconderia o zero e a pílula apareceria vazia de sentido.
+        .filter(|(_, percent)| percent != "0,0%")
+        .map(|(s, percent)| {
+            // A alta é uma razão entre dois meses de valores: oculta, "263,3%" entregaria o
+            // gasto do mês anterior a quem sabe o atual (spec 6.9: "•••" sem "R$").
+            let percent = m.share(percent);
             DeskRise {
                 sentence: format!(
                     "{} subiu {percent} em relação a {}",
@@ -962,9 +968,7 @@ fn where_card(ds: &Dataset, month: &str, m: Money) -> DeskWhere {
                 category: s.name.clone(),
                 percent,
             }
-        })
-        // Alta menor que 0,05% arredonda para "0,0%": não é notícia.
-        .filter(|r| r.percent != "0,0%");
+        });
     let chart_label = format!(
         "Despesas por categoria: {}",
         shown
@@ -1853,6 +1857,18 @@ mod tests {
         // Sem despesa em setembro, outubro não tem base de comparação: sem frase.
         let oct = build_desk(&fixtures_grafite(), None, GRAFITE_TODAY, "2026-10", false);
         assert_eq!(oct.where_it_went.rise, None);
+    }
+
+    /// #82: a alta mes a mes e uma razao entre valores: com o olho fechado a pilula segue
+    /// (a categoria e o mes nao sao valor), mas o percentual vira "•••".
+    #[test]
+    fn oculto_mascara_o_percentual_da_alta() {
+        let hidden = build_desk(&fixtures_grafite(), None, GRAFITE_TODAY, "2026-11", true);
+        let r = hidden.where_it_went.rise.expect("Compras subiu");
+        assert_eq!(r.category, "Compras");
+        assert_eq!(r.percent, "•••");
+        assert_eq!(r.sentence, "Compras subiu ••• em relação a outubro");
+        assert!(!r.sentence.chars().any(|c| c.is_ascii_digit()));
     }
 
     /// Uma categoria pequena que some em "Outros" e sobe muito não pode ser citada na frase.

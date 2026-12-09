@@ -646,8 +646,15 @@ fn where_card(t: &'static Tokens, w: &DeskWhere) -> Card {
                 .rounded(px(14.0))
                 .bg(t.surface_2)
                 .text_size(px(13.0))
-                .child(icon(Icon::ArrowUpRightW22, px(14.0), t.warning))
-                .child(rise_sentence(t, rise)),
+                // O icone nao encolhe e a frase divide a linha (`text_fill`): sem o `min_w_0` a
+                // frase sem quebra definia o minimo do item e estourava a pilula e o card em
+                // 1180 e 1280 px (#80).
+                .child(
+                    div()
+                        .flex_none()
+                        .child(icon(Icon::ArrowUpRightW22, px(14.0), t.warning)),
+                )
+                .child(mark(text_fill(), "onde-alta").child(rise_sentence(t, rise))),
         );
     }
     let legend = w.slices.iter().enumerate().map(|(i, s)| {
@@ -1439,36 +1446,47 @@ fn how_am_i(
                 .child(SharedString::from(first.clone())),
         );
     }
-    let mut card = Card::new(t)
+    // Cabecalho e saldo andam juntos: e a sobra de altura (o card PJ do lado e mais alto) que se
+    // reparte entre os tres blocos (saldo, uso, tiles) com `justify_between`. Antes ela ia toda
+    // para um vazio de ~100 px entre a barra de uso e as tiles (`mt_auto`), e o vazio sumia com
+    // os valores ocultos (as tiles do PJ passam a 2 colunas).
+    let mut card = mark_card(Card::new(t), "como-card")
         .gap(px(22.0))
         .min_w_0()
-        .child(card_header(
-            t,
-            Icon::Pulse,
-            &v.title,
-            Some(link(
-                t,
-                "como-link",
-                &v.link,
-                Screen::Transactions,
-                state,
-                handle,
-            )),
-        ))
+        .justify_between()
         .child(
-            div()
+            mark(div(), "como-topo")
+                .flex()
+                .flex_col()
+                .gap(px(22.0))
+                .child(card_header(
+                    t,
+                    Icon::Pulse,
+                    &v.title,
+                    Some(link(
+                        t,
+                        "como-link",
+                        &v.link,
+                        Screen::Transactions,
+                        state,
+                        handle,
+                    )),
+                ))
                 .child(
                     div()
-                        .text_size(px(13.0))
-                        .text_color(t.muted)
-                        .child(SharedString::from(v.balance_label.clone())),
-                )
-                .child(headline),
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(t.muted)
+                                .child(SharedString::from(v.balance_label.clone())),
+                        )
+                        .child(headline),
+                ),
         );
     if let Some(u) = &v.usage {
         let fill = if u.over { t.danger } else { t.expense };
         card = card.child(
-            div()
+            mark(div(), "como-uso")
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
@@ -1496,8 +1514,7 @@ fn how_am_i(
         );
     }
     card.child(
-        div()
-            .mt_auto()
+        mark(div(), "como-tiles")
             .grid()
             .grid_cols(3)
             .gap(px(12.0))
@@ -1937,10 +1954,17 @@ fn value_row(t: &'static Tokens, id: &'static str, item: &LabeledValue, suffix: 
                 .child(Money::new(id, item.value.clone(), 13.0, t).weight(600))
                 .when(!suffix.is_empty(), |d| {
                     d.child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(fonts::weight(600))
-                            .child(SharedString::from(suffix.to_string())),
+                        // Mesma altura de linha do `Money` (1,05): o gpui nao informa a linha de
+                        // base ao `items_baseline`, que cai no fundo da caixa. Com a altura padrao
+                        // (maior) o "/mes" ficava ~3 px acima do valor, visivel e oculto (#84).
+                        mark(
+                            div()
+                                .text_size(px(13.0))
+                                .line_height(relative(crate::gui::components::money::LINE_HEIGHT))
+                                .font_weight(fonts::weight(600))
+                                .child(SharedString::from(suffix.to_string())),
+                            "res-essencial-sufixo",
+                        ),
                     )
                 }),
             id,
@@ -2638,6 +2662,59 @@ mod tests {
         }
     }
 
+    /// A sobra de altura do "Como estou" (o card PJ do lado e mais alto) se reparte entre os tres
+    /// blocos: o vao entre o saldo e a barra de uso e o vao entre a barra e as tiles sao iguais,
+    /// em vez de um vazio so entre a barra e as tiles.
+    #[test]
+    fn como_estou_reparte_a_sobra_de_altura_entre_os_blocos() {
+        for window in [1440.0_f32, 1180.0] {
+            let mut app = with_data();
+            let mut b = business_full("R$ 12.345,67", "R$ 12.345,67");
+            b.pro_labore = Some("R$ 5.000,00 foram para a casa como pró-labore.".into());
+            app.desk.business = Some(b);
+            app.desk.how_am_i.usage = Some(crate::dashboard::desk::DeskUsage {
+                text: "Despesas já usaram 40,0% das receitas".into(),
+                percent: "40,0%".into(),
+                fill: 0.4,
+                over: false,
+            });
+            app.window_size = Size::new(window, 900.0);
+            let width = content_width(window);
+            let mut cx = TestAppContext::single();
+            let state = cx.new(|_| HubState::new(app));
+            let (_view, win) = cx.add_window_view(|_, cx| Probe {
+                state,
+                focus: DashboardFocus::new(cx),
+                width,
+                dark: true,
+                renders: Rc::new(Counter::new(0)),
+            });
+            win.update(|w, cx| w.draw(cx).clear(cx));
+            let mut m = |n: &'static str| win.debug_bounds(n).unwrap_or_else(|| panic!("{n}"));
+            let (card, topo, uso, tiles) = (
+                m("como-card"),
+                m("como-topo"),
+                m("como-uso"),
+                m("como-tiles"),
+            );
+            let bottom = |b: gpui::Bounds<gpui::Pixels>| f32::from(b.origin.y + b.size.height);
+            let (vao1, vao2) = (
+                f32::from(uso.origin.y) - bottom(topo),
+                f32::from(tiles.origin.y) - bottom(uso),
+            );
+            assert!((vao1 - vao2).abs() <= 1.0, "{window}: vaos {vao1} x {vao2}");
+            assert!(
+                vao1 >= 22.0 - 0.5,
+                "{window}: vao menor que o minimo ({vao1})"
+            );
+            // As tiles terminam no fim util do card: a sobra nao fica embaixo delas.
+            assert!(
+                (bottom(card) - card::PADDING - bottom(tiles)).abs() <= 1.0,
+                "{window}: sobra embaixo das tiles"
+            );
+        }
+    }
+
     /// Só a linha r3, no topo da janela de teste (a tela toda a poria abaixo da dobra).
     struct R3Probe {
         app: Model,
@@ -2926,6 +3003,11 @@ mod tests {
             link: "Ver reservas".into(),
             ..DeskReserve::default()
         };
+        desk.where_it_went.rise = Some(DeskRise {
+            sentence: "Saúde e bem-estar subiu 263,3% em relação a novembro".into(),
+            category: "Saúde e bem-estar".into(),
+            percent: "263,3%".into(),
+        });
         app.desk.where_it_went = desk.where_it_went;
         app.desk.people = desk.people;
         app.desk.upcoming = desk.upcoming;
@@ -2952,6 +3034,12 @@ mod tests {
             *v = right(get(n)) - card::PADDING + 0.5;
         }
         let inner_right = |card: &str| inner.iter().find(|(n, _)| *n == card).map(|(_, v)| *v);
+        // O "/mes" tem a altura de linha do valor: nao fica mais alto que ele (#84).
+        let sufixo = get("res-essencial-sufixo");
+        assert!(
+            f32::from(sufixo.size.height) <= 13.0 * 1.05 + 0.5,
+            "sufixo /mes com altura de linha maior que a do valor: {sufixo:?}"
+        );
         for n in ["res-saldo", "res-essencial", "res-total"] {
             assert!(
                 right(get(n)) <= inner_right("reserva-card").unwrap_or(0.0),
@@ -2974,6 +3062,12 @@ mod tests {
                 "{i} passa da borda de Para onde foi"
             );
         }
+        // A pilula da maior alta quebra a frase em vez de passar da borda do card.
+        assert!(
+            right(get("onde-alta")) <= inner_right("onde-card").unwrap_or(0.0),
+            "a frase da alta passa da borda de Para onde foi: {:?}",
+            get("onde-alta")
+        );
         // Itens da mesma linha da legenda (0 e 1): o primeiro termina antes do segundo começar.
         assert!(
             right(get("onde-leg-0")) <= f32::from(get("onde-leg-1").origin.x) + 0.5,

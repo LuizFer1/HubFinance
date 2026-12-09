@@ -9,8 +9,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    App, Hsla, Image, ImageFormat, IntoElement, ObjectFit, ParentElement, RenderOnce, SharedString,
-    Styled, StyledImage, Window, div, img, px,
+    App, Div, Hsla, Image, ImageFormat, Img, IntoElement, ObjectFit, ParentElement, RenderOnce,
+    SharedString, Styled, StyledImage, Window, div, img, px,
 };
 
 use crate::dashboard::colors::{Mode, token_color};
@@ -86,43 +86,44 @@ impl Avatar {
     }
 }
 
+/// A inicial sobre a cor do perfil. O raio vai AQUI, no elemento que tem a cor: o GPUI recorta o
+/// conteudo por uma mascara retangular (`overflow_hidden` nao segue o `rounded` do pai), entao
+/// um filho `size_full()` sem raio pintava um quadrado por cima do circulo.
+fn badge(letter: SharedString, color: Hsla, on: Hsla, size: f32) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded_full()
+        .bg(color)
+        .text_color(on)
+        .text_size(px(size * 0.42))
+        .font_weight(fonts::weight(600))
+        .child(letter)
+}
+
+/// A foto, tambem com o raio no proprio elemento de imagem (mesmo motivo do `badge`).
+fn photo_img(photo: Arc<Image>, size: f32) -> Img {
+    img(photo)
+        .size(px(size))
+        .rounded_full()
+        .object_fit(ObjectFit::Cover)
+}
+
 impl RenderOnce for Avatar {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let t = self.tokens;
-        let base = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(self.size))
-            .rounded_full()
-            .overflow_hidden();
         let color = profile_color(&self.color_token, t);
         let on = t.on_highlight;
         let size = self.size;
         let letter = SharedString::from(initial(&self.name));
         // Texto escuro sobre a cor do perfil: as cores sao claras o bastante nos dois temas.
-        let badge = move || {
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size_full()
-                .bg(color)
-                .text_color(on)
-                .text_size(px(size * 0.42))
-                .font_weight(fonts::weight(600))
-                .child(letter.clone())
-                .into_any_element()
-        };
+        let fallback = move || badge(letter.clone(), color, on, size).into_any_element();
+        let base = div().flex().flex_none().size(px(size)).rounded_full();
         match self.photo {
-            Some(photo) => base.child(
-                img(photo)
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-                    .with_fallback(badge),
-            ),
-            None => base.child(badge()),
+            Some(photo) => base.child(photo_img(photo, size).with_fallback(fallback)),
+            None => base.child(fallback()),
         }
     }
 }
@@ -149,5 +150,18 @@ mod tests {
         assert_eq!(initial("  ágata"), "Á");
         assert_eq!(initial(""), "?");
         assert_eq!(initial("— "), "?");
+    }
+
+    #[test]
+    fn inicial_e_foto_levam_o_raio_no_proprio_elemento() {
+        // O GPUI nao recorta pelo raio do pai: quem pinta (cor ou imagem) precisa ter o seu.
+        let mut b = badge("A".into(), gpui::black(), gpui::white(), 36.0);
+        assert!(b.style().corner_radii.top_left.is_some());
+        assert!(b.style().corner_radii.bottom_right.is_some());
+        assert!(b.style().background.is_some());
+        let foto = photo(&[0x89, b'P', b'N', b'G', 0]).unwrap();
+        let mut i = photo_img(foto, 36.0);
+        assert!(i.style().corner_radii.top_left.is_some());
+        assert!(i.style().corner_radii.bottom_right.is_some());
     }
 }

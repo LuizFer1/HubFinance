@@ -43,6 +43,9 @@ const QR_SIDE: f32 = 168.0;
 /// 22 a 29 bytes (versoes 2 e 3, 33 a 37 modulos com a margem): 148 px sao 37 modulos de 4 px, cabe nos dois,
 /// inteiro, como o `qr_view` exige.
 const CA_QR_SIDE: f32 = 148.0;
+/// Largura minima da frase do QR com o "Copiar" (o botao tem ~90 px): abaixo disso a coluna da
+/// frase quebra para baixo do QR.
+const CA_HINT_MIN: f32 = 110.0;
 
 pub struct ConnectionFocus {
     pub generate: FocusHandle,
@@ -193,7 +196,9 @@ fn stack_cards(cols: u8, address: AnyElement, certificate: AnyElement) -> Div {
             .flex()
             .flex_row()
             .flex_wrap()
-            .items_stretch()
+            // Cada card com a propria altura: o certificado e bem mais alto que o endereco e,
+            // esticado, o card do endereco ganhava ~400 px vazios (960 px).
+            .items_start()
             .gap(px(20.0))
             .child(half(address))
             .child(half(certificate))
@@ -229,14 +234,18 @@ fn pairing_card(
         (PairingState::Expired, _) => expired_side(t, app, state, focus, up),
         _ => idle_side(t, state, focus, up),
     };
-    Card::new(t)
+    mark_card(Card::new(t), "conexao-pareamento")
         .flex()
         .flex_col()
         .gap(px(20.0))
         .h_full()
         .child(card_header(t, Icon::Phone, "Parear um aparelho", None))
         .child(
+            // `flex_1`: o card estica ate a altura da coluna vizinha (Endereco + Certificado) e
+            // o miolo tem de acompanhar, senao os passos ficavam no topo e a sobra virava um
+            // vazio no fim do card (~300 px em 1440, ~500 em 1180).
             div()
+                .flex_1()
                 .flex()
                 .flex_wrap()
                 .gap(px(28.0))
@@ -266,15 +275,24 @@ const STEPS: [(&str, &str); 4] = [
 
 fn steps_column(t: &'static Tokens) -> Div {
     // A linha vertical que liga os números: 2 px na cor do divisor, de 14 a 30 px das pontas.
-    let mut list = div().relative().flex().flex_col().gap(px(26.0)).child(
-        div()
-            .absolute()
-            .left(px(13.0))
-            .top(px(14.0))
-            .bottom(px(30.0))
-            .w(px(2.0))
-            .bg(t.divider),
-    );
+    // `flex_1` + `justify_between`: a sobra de altura (card esticado pela coluna do lado) abre o
+    // espaco entre os passos em vez de se juntar no fim; o vao de 26 px e o minimo.
+    let mut list = div()
+        .relative()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .justify_between()
+        .gap(px(26.0))
+        .child(
+            div()
+                .absolute()
+                .left(px(13.0))
+                .top(px(14.0))
+                .bottom(px(30.0))
+                .w(px(2.0))
+                .bg(t.divider),
+        );
     for (i, (title, detail)) in STEPS.iter().enumerate() {
         list = list.child(
             div()
@@ -658,6 +676,34 @@ fn address_card(
 /// Nomes de medida dos passos de "Como instalar" (so os testes leem).
 const CERT_STEP_MARKS: [&str; 3] = ["conexao-passo-1", "conexao-passo-2", "conexao-passo-3"];
 
+/// Campo do endereco da CA: como `field`, mas o texto quebra em vez de ganhar reticencias. E o
+/// endereco que a pessoa digita no celular: cortado em "http://192.168.0.5..." escondia a porta.
+/// Em 12 px o endereco comum (~25 caracteres) cabe em uma linha ate nas colunas mais estreitas;
+/// o pior caso (29) desce para a segunda linha, inteiro, em vez de perder o fim.
+fn ca_field(t: &'static Tokens, value: Option<String>) -> Div {
+    let body = match value {
+        Some(v) => mark(div(), "conexao-ca-texto")
+            .min_w_0()
+            .child(SharedString::from(v)),
+        None => muted(t, 13.0, "indisponível"),
+    };
+    mark(div().flex().min_w_0(), "conexao-ca-campo").child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h(px(40.0))
+            .flex()
+            .items_center()
+            .px(px(12.0))
+            .py(px(8.0))
+            .rounded(px(12.0))
+            .bg(t.surface)
+            .text_size(px(12.0))
+            .font_family("Consolas")
+            .child(body),
+    )
+}
+
 /// Endereco da pagina da CA (`http://<ip>:<porta>/`) com "Copiar" e um QR: e o que o celular abre
 /// para tocar em "Baixar certificado". Sem rede o campo diz "indisponivel" e nao ha QR.
 fn ca_address(
@@ -675,54 +721,60 @@ fn ca_address(
         .filter(|(u, _)| Some(u) == url_now.as_ref())
         .and_then(|(_, m)| m.clone())
         .map(|m| qr_view(m, CA_QR_SIDE));
+    let copy = mark(div().flex_none(), "conexao-copiar-ca").child(
+        // O botao esta sobre o painel `surface-2`: o anel de foco abre o vao nessa cor, e nao na
+        // do card.
+        copy_button(
+            t,
+            app,
+            state,
+            &focus.copy_ca,
+            "conexao-copiar-ca",
+            CopyTarget::CaAddress,
+            has,
+        )
+        .ring_gap(t.surface_2),
+    );
+    // O endereco ocupa a largura inteira da coluna e o "Copiar" desce para a linha de baixo (ao
+    // lado do QR, quando ha): lado a lado o campo sobrava ~100 px e cortava "http://192.168.0.5..."
+    // sem mostrar a porta, que e justo o que a pessoa digita no celular.
+    let below = match qr {
+        // `flex_wrap`: na coluna estreita (1180 px) o QR, a frase e o "Copiar" nao cabem lado a
+        // lado e a frase desce com o botao, em vez de o botao sair do card.
+        Some(q) => div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(12.0))
+            .min_w_0()
+            .child(
+                // Fundo branco nos dois temas, como o QR do pareamento.
+                mark(div().flex_none(), "conexao-ca-qr")
+                    .p(px(8.0))
+                    .rounded(px(12.0))
+                    .bg(gpui::white())
+                    .child(q),
+            )
+            .child(
+                mark(text_fill(), "conexao-ca-dica")
+                    .min_w(px(CA_HINT_MIN))
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(10.0))
+                    .child(muted(t, 12.0, "Ou aponte a câmera do celular para o QR."))
+                    .child(copy),
+            ),
+        None => div().flex().child(copy),
+    };
     mark(div(), "conexao-ca-endereco")
         .flex()
         .flex_col()
         .min_w_0()
         .gap(px(10.0))
         .py(px(6.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .min_w_0()
-                .child(field(t, url).bg(t.surface))
-                .child(
-                    mark(div().flex_none(), "conexao-copiar-ca").child(
-                        // O botao esta sobre o painel `surface-2`: o anel de foco abre o vao
-                        // nessa cor, e nao na do card.
-                        copy_button(
-                            t,
-                            app,
-                            state,
-                            &focus.copy_ca,
-                            "conexao-copiar-ca",
-                            CopyTarget::CaAddress,
-                            has,
-                        )
-                        .ring_gap(t.surface_2),
-                    ),
-                ),
-        )
-        .when_some(qr, |d, q| {
-            d.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .min_w_0()
-                    .child(
-                        // Fundo branco nos dois temas, como o QR do pareamento.
-                        mark(div().flex_none(), "conexao-ca-qr")
-                            .p(px(8.0))
-                            .rounded(px(12.0))
-                            .bg(gpui::white())
-                            .child(q),
-                    )
-                    .child(muted(t, 12.0, "Ou aponte a câmera do celular para o QR.").flex_1()),
-            )
-        })
+        .child(ca_field(t, url))
+        .child(below)
 }
 
 fn certificate_card(
@@ -1275,10 +1327,38 @@ mod tests {
         app
     }
 
+    /// O card do pareamento estica ate a altura da coluna do lado (Endereco + Certificado): o
+    /// aviso "Nao conectou?" fica no fim do card, sem um vazio embaixo dele. E, com os cards lado
+    /// a lado em 2 colunas, o do endereco nao ganha a altura do certificado.
+    #[test]
+    fn sobra_de_altura_nao_vira_vazio_no_fim_dos_cards() {
+        use crate::gui::components::card;
+        for window in [1440.0_f32, 1180.0] {
+            let dir = tempfile::tempdir().unwrap();
+            let app = with_ca_qr(running_app(dir.path()));
+            let (_, b) = measure(app, window, &["conexao-pareamento", "conexao-aviso-pilula"]);
+            let (card_b, pilula) = (&b[0], &b[1]);
+            let vazio = bottom(card_b) - card::PADDING - bottom(pilula);
+            assert!(
+                vazio.abs() <= 1.0,
+                "{window}: vazio de {vazio} px no fim do card"
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let app = with_ca_qr(running_app(dir.path()));
+        let (_, b) = measure(app, 960.0, &["conexao-endereco", "conexao-certificado"]);
+        assert!(
+            b[0].size.height < b[1].size.height,
+            "endereco esticado ate a altura do certificado: {:?} x {:?}",
+            b[0].size,
+            b[1].size
+        );
+    }
+
     #[test]
     fn endereco_da_ca_fica_logo_abaixo_do_passo_um_nos_dois_sistemas() {
         for os in [PhoneOs::Android, PhoneOs::Iphone] {
-            for window in [1440.0_f32, 960.0] {
+            for window in [1440.0_f32, 1180.0, 960.0] {
                 let dir = tempfile::tempdir().unwrap();
                 let mut app = with_ca_qr(running_app(dir.path()));
                 app.cert_os = os;
@@ -1293,16 +1373,42 @@ mod tests {
                         "conexao-copiar-ca",
                         "conexao-ca-qr",
                         "conexao-passo-2",
+                        "conexao-ca-campo",
+                        "conexao-ca-dica",
+                        "conexao-ca-texto",
                     ],
                 );
                 let (cert, step1, addr, copy, qr, step2) =
                     (&b[0], &b[1], &b[2], &b[3], &b[4], &b[5]);
+                let (campo, dica, texto) = (&b[6], &b[7], &b[8]);
                 let ctx = format!("{os:?} a {window}");
                 // Logo abaixo do passo 1 e antes do passo 2.
                 assert!(f32::from(addr.origin.y) >= bottom(step1) - 0.5, "{ctx}");
                 assert!(bottom(addr) <= f32::from(step2.origin.y) + 0.5, "{ctx}");
                 // Tudo dentro do card do certificado.
-                for (name, el) in [("endereco", addr), ("copiar", copy), ("qr", qr)] {
+                // O endereco tem a largura da coluna (nao o que sobra ao lado do "Copiar") e cabe
+                // numa linha so: cortado ou quebrado escondia a porta.
+                assert!(
+                    f32::from(texto.size.height) < 25.0,
+                    "{ctx}: endereco em mais de uma linha ({:?})",
+                    texto.size
+                );
+                assert!(
+                    (right(campo) - right(addr)).abs() <= 0.5,
+                    "{ctx}: campo nao ocupa a coluna"
+                );
+                // A frase do QR quebra dentro da caixa, e o "Copiar" fica abaixo do endereco.
+                assert!(right(dica) <= right(addr) + 0.5, "{ctx}: frase do QR fora");
+                assert!(
+                    f32::from(copy.origin.y) >= bottom(campo) - 0.5,
+                    "{ctx}: Copiar nao desceu"
+                );
+                for (name, el) in [
+                    ("endereco", addr),
+                    ("copiar", copy),
+                    ("qr", qr),
+                    ("dica", dica),
+                ] {
                     assert!(right(el) <= right(cert) + 0.5, "{ctx}: {name} fora do card");
                     assert!(
                         bottom(el) <= bottom(cert) + 0.5,

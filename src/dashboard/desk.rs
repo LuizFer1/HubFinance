@@ -578,6 +578,9 @@ fn how_am_i(ds: &Dataset, today: &str, month: &str, m: Money) -> DeskHowAmI {
     });
     let usage = (t.income_minor > 0).then(|| {
         let percent = percent_tenths(t.expense_minor, t.income_minor);
+        // A razão despesa/receita é uma conta sobre valores: com eles ocultos, "15,3%" entregaria
+        // a proporção da renda gasta (spec 6.9: "•••" sem "R$"). `fill` fica: é só a forma.
+        let percent = m.share(percent);
         DeskUsage {
             text: format!("Despesas já usaram {percent} das receitas"),
             percent,
@@ -613,7 +616,8 @@ fn business_card(b: &Dataset, today: &str, month: &str, m: Money) -> DeskBusines
     let prev_month = shift_month(month, -1);
     let prev = business_panel(b, &prev_month);
     let delta = change_label(p.result_minor, prev.result_minor).map(|(value, tone)| DeskDelta {
-        value,
+        // "+15%" sobre o resultado revela o resultado do mês anterior a quem sabe o atual.
+        value: m.share(value),
         suffix: format!("vs. {}", month_short(&prev_month)),
         tone,
     });
@@ -1718,6 +1722,54 @@ mod tests {
         assert_eq!(
             hidden.business.as_ref().map(|b| b.bars_label.as_str()),
             Some("Resultado PJ de junho a novembro: valores ocultos (novembro parcial)")
+        );
+    }
+
+    /// #82: porcentagem e variação calculadas sobre valores somem com o olho fechado (spec 6.9:
+    /// "•••" sem "R$"); a forma (barra) continua, e sem ocultar tudo segue igual.
+    #[test]
+    fn oculto_nao_deixa_porcentagem_de_valor_nem_delta() {
+        let (all, biz) = negocio_fixture(Some(40_000));
+        let build = |hidden| {
+            build_desk(
+                &all.for_book(Book::Personal),
+                Some(&biz),
+                GRAFITE_TODAY,
+                "2026-11",
+                hidden,
+            )
+        };
+        let shown = build(false);
+        let hidden = build(true);
+        let tem_digito = |s: &str| s.chars().any(|c| c.is_ascii_digit());
+
+        let u = hidden.how_am_i.usage.as_ref().expect("uso");
+        assert_eq!(u.text, "Despesas já usaram ••• das receitas");
+        assert_eq!(u.percent, "•••");
+        assert!(!u.text.contains("R$"));
+        // A barra segue o mesmo preenchimento: é forma, a decisão do eixo/barras é do dono.
+        assert_eq!(Some(u.fill), shown.how_am_i.usage.as_ref().map(|s| s.fill));
+        let d = hidden.how_am_i.delta.as_ref().expect("delta");
+        assert!(!tem_digito(&d.value), "delta do Como estou: {}", d.value);
+
+        let b = hidden.business.as_ref().expect("negocio");
+        let delta = b.delta.as_ref().expect("delta PJ");
+        assert_eq!(delta.value, "•••");
+        assert!(!tem_digito(&delta.value));
+        // O sufixo "vs. out" é o mês, não valor: continua.
+        assert_eq!(delta.suffix, "vs. out");
+
+        // Inverso: visível, o texto e o delta voltam.
+        let su = shown.how_am_i.usage.as_ref().expect("uso");
+        assert_eq!(su.text, "Despesas já usaram 89,0% das receitas");
+        assert_eq!(su.percent, "89,0%");
+        assert_eq!(
+            shown
+                .business
+                .as_ref()
+                .and_then(|b| b.delta.as_ref())
+                .map(|d| d.value.as_str()),
+            Some("+25%")
         );
     }
 

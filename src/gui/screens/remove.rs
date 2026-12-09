@@ -876,6 +876,40 @@ mod tests {
     }
 
     #[test]
+    fn dados_com_apagar_tudo_em_960x640_cabe_na_janela_com_a_margem() {
+        use Msg::{AskRemove, ChooseRemove, RemoveContinue};
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = model(dir.path(), vec![device("D1", false)]);
+        for m in [
+            AskRemove("D1".into()),
+            RemoveContinue,
+            ChooseRemove(RemoveChoice::EraseAll),
+        ] {
+            let _ = update(&mut app, m);
+        }
+        assert_eq!(
+            app.confirm_remove.as_ref().map(|x| x.step),
+            Some(RemoveStep::Data)
+        );
+        let mut cx = TestAppContext::single();
+        let state = cx.new(|_| HubState::new(app));
+        let (_view, window) = cx.add_window_view(|_, cx| SmallProbe {
+            state,
+            focus: RemoveFocus::new(cx),
+        });
+        window.update(|w, cx| w.draw(cx).clear(cx));
+        let dialogo = window.debug_bounds("modal-dialog").expect("dialogo");
+        let top = f32::from(dialogo.origin.y);
+        let bottom = f32::from(dialogo.origin.y + dialogo.size.height);
+        let margin = crate::gui::components::modal::MARGIN;
+        assert!(top >= margin - 0.5, "o dialogo subiu demais: {top}");
+        assert!(
+            bottom <= 640.0 - margin + 0.5,
+            "o dialogo desceu demais: {bottom}"
+        );
+    }
+
+    #[test]
     fn revisar_em_960x640_quebra_o_aviso_na_caixa_e_cabe_na_janela() {
         use Msg::{AskRemove, ChooseRemove, RemoveContinue};
         let dir = tempfile::tempdir().unwrap();

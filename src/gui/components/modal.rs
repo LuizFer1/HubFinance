@@ -5,7 +5,8 @@
 //! decide o `Msg` (fechar, voltar um passo, cancelar). O overlay inteiro captura o mouse, para o
 //! clique no scrim nunca "vazar" para um botao da tela por baixo.
 //!
-//! Tres faixas: cabecalho (stepper, X e titulo), corpo (os `child`) e rodape (`footer`). O cartao
+//! Quatro faixas: cabecalho (stepper, X e titulo), introducao opcional (`intro`), corpo (os
+//! `child`) e rodape (`footer`). O cartao
 //! nunca passa da altura da janela menos `MARGIN` de cada lado; quando o conteudo nao cabe, so o
 //! corpo rola e o rodape com os botoes continua a vista. Sem isso, num 960x640 o X ia para cima
 //! da barra de titulo e o "Continuar" saia pela borda de baixo, inalcancavel.
@@ -44,6 +45,7 @@ pub struct Modal {
     width: f32,
     focus: Option<FocusHandle>,
     close_focus: Option<FocusHandle>,
+    intro: Option<AnyElement>,
     footer: Option<AnyElement>,
     children: Vec<AnyElement>,
 }
@@ -60,6 +62,7 @@ impl Modal {
             width: WIDTH,
             focus: None,
             close_focus: None,
+            intro: None,
             footer: None,
             children: Vec::new(),
         }
@@ -104,6 +107,17 @@ impl Modal {
     /// Foco do X ("Fechar e cancelar"): crie com `tab_stop(true)` para o Tab chegar nele.
     pub fn close_focus(mut self, handle: &FocusHandle) -> Modal {
         self.close_focus = Some(handle.clone());
+        self
+    }
+}
+
+impl Modal {
+    /// Texto de apoio logo abaixo do titulo, mais colado a ele que o corpo (vao de 14 em vez de
+    /// 22). Fica numa faixa propria, fora da rolagem: dentro do corpo o recuo negativo poria a
+    /// primeira linha acima do limite do `overflow` e a rolagem cortaria o acento e o topo das
+    /// letras.
+    pub fn intro(mut self, intro: impl IntoElement) -> Modal {
+        self.intro = Some(intro.into_any_element());
         self
     }
 }
@@ -181,6 +195,8 @@ impl RenderOnce for Modal {
             .p(px(3.0))
             .m(px(-3.0))
             .children(self.children);
+        #[cfg(test)]
+        let body = body.debug_selector(|| "modal-body".to_string());
 
         let dialog = div()
             .id("modal-dialog")
@@ -211,6 +227,17 @@ impl RenderOnce for Modal {
                         .font_weight(fonts::weight(600))
                         .child(title),
                 )
+            })
+            .when_some(self.intro, |d, intro| {
+                let strip = div().flex_none().mt(px(-8.0)).child(intro);
+                #[cfg(test)]
+                let strip = {
+                    use gpui::InteractiveElement;
+                    strip
+                        .id("modal-intro")
+                        .debug_selector(|| "modal-intro".to_string())
+                };
+                d.child(strip)
             })
             .when(has_body, |d| d.child(body))
             .when_some(self.footer, |d, footer| {
@@ -282,6 +309,11 @@ mod tests {
             div().relative().w(px(960.0)).h(px(640.0)).child(
                 Modal::new("teste-modal", Tokens::of(true))
                     .title("Remover Lucas do hub?")
+                    .intro(
+                        div()
+                            .h(px(22.0))
+                            .debug_selector(|| "intro-teste".to_string()),
+                    )
                     .reduce_motion(true)
                     .child(
                         div()
@@ -323,6 +355,24 @@ mod tests {
         let footer_bottom = f32::from(footer.origin.y + footer.size.height);
         assert!(footer_bottom <= bottom, "o rodape saiu do dialogo");
         assert_eq!(f32::from(footer.size.height), 40.0, "o rodape encolheu");
+    }
+
+    #[test]
+    fn introducao_fica_fora_do_corpo_que_rola() {
+        let mut cx = TestAppContext::single();
+        let (_view, window) = cx.add_window_view(|_, _| Probe { body_h: 2000.0 });
+        window.update(|w, cx| w.draw(cx).clear(cx));
+        let intro = window.debug_bounds("intro-teste").expect("introducao");
+        let body = window.debug_bounds("modal-body").expect("corpo");
+        // O recorte da rolagem e o limite do corpo: a introducao nao pode comecar acima dele
+        // nem entrar nele, senao a primeira linha perde o topo (acento do "A" de "Analise").
+        let intro_bottom = f32::from(intro.origin.y + intro.size.height);
+        assert!(
+            intro_bottom <= f32::from(body.origin.y) + 3.5,
+            "a introducao invade o corpo rolavel: fim {intro_bottom}, corpo {}",
+            f32::from(body.origin.y)
+        );
+        assert_eq!(f32::from(intro.size.height), 22.0);
     }
 
     #[test]

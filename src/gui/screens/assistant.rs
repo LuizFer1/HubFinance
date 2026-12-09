@@ -319,7 +319,7 @@ pub fn setup_dialog(
             .reduce_motion(app.motion.reduce())
             .close_focus(&focus.setup_close)
             .on_close(move |_, cx| dispatch_later(&close, Msg::CloseAssistantSetup, cx))
-            .child(muted(t, 14.0, 21.7, setup_text::INTRO).mt(px(-8.0)))
+            .intro(muted(t, 14.0, 21.7, setup_text::INTRO))
             .child(
                 div()
                     .id("assistente-config-corpo")
@@ -822,7 +822,7 @@ pub fn envelope_dialog(
             .reduce_motion(app.motion.reduce())
             .close_focus(&focus.env_close)
             .on_close(move |_, cx| dispatch_later(&close, Msg::CloseEnvelope, cx))
-            .child(muted(t, 14.0, 21.7, env_text::intro(settings)).mt(px(-8.0)))
+            .intro(muted(t, 14.0, 21.7, env_text::intro(settings)))
             .child(
                 div()
                     .id("assistente-envelope-corpo")

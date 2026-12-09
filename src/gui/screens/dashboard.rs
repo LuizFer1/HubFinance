@@ -30,6 +30,7 @@ use crate::gui::components::focus;
 use crate::gui::components::money::Money;
 use crate::gui::components::progress::Progress;
 use crate::gui::components::sparkle::sparkle;
+use crate::gui::components::text_fill;
 use crate::gui::components::tooltip::Line;
 use crate::gui::fonts;
 use crate::gui::icons::{Icon, icon};
@@ -663,7 +664,7 @@ fn where_card(t: &'static Tokens, w: &DeskWhere) -> Card {
                             .rounded_full()
                             .bg(token(t, &s.color)),
                     )
-                    .child(SharedString::from(name)),
+                    .child(text_fill().child(SharedString::from(name))),
             )
             .child(div().ml(px(16.0)).mt(px(4.0)).child(Money::new(
                 SharedString::from(format!("onde-{i}")),
@@ -916,6 +917,7 @@ fn recent_row(t: &'static Tokens, i: usize, l: &DeskRecentLine) -> Div {
                         .gap(px(8.0))
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(14.0))
                                 .font_weight(fonts::weight(500))
                                 .child(SharedString::from(l.description.clone())),
@@ -1009,15 +1011,16 @@ fn person_row(t: &'static Tokens, i: usize, p: &DeskPerson) -> Div {
                         .gap(px(8.0))
                         .child(
                             div()
+                                .min_w_0()
                                 .font_weight(fonts::weight(500))
                                 .child(SharedString::from(p.name.clone())),
                         )
-                        .child(Money::new(
+                        .child(div().flex_none().child(Money::new(
                             SharedString::from(format!("pes-{i}")),
                             p.amount.clone(),
                             14.0,
                             t,
-                        )),
+                        ))),
                 )
                 .child(
                     // O design pinta todas as barras em `muted`: a cor do perfil fica no avatar.
@@ -1033,8 +1036,14 @@ fn person_row(t: &'static Tokens, i: usize, p: &DeskPerson) -> Div {
                         .mt(px(6.0))
                         .text_size(px(12.0))
                         .text_color(t.muted)
-                        .child(SharedString::from(detail))
-                        .child(SharedString::from(p.percent.clone())),
+                        // O detalhe quebra; a porcentagem é curta e fica inteira ("78,9%" passava
+                        // da borda do card, #80).
+                        .child(text_fill().child(SharedString::from(detail)))
+                        .child(
+                            div()
+                                .flex_none()
+                                .child(SharedString::from(p.percent.clone())),
+                        ),
                 ),
         )
 }
@@ -1136,11 +1145,16 @@ fn people_card(
 
 /// Cabeçalho do card: bolinha com ícone, título 15/600 e, à direita, o que vier.
 pub(crate) fn card_header(t: &Tokens, glyph: Icon, title: &str, right: Option<AnyElement>) -> Div {
+    // `flex_wrap`: num card estreito (3 colunas a 1180 px: ~233 px úteis) o selo da direita não
+    // cabe ao lado de "Reserva" e o título virava "Rese…" (#80). Quando os dois não cabem juntos
+    // o selo desce para a linha de baixo, à direita (`ml_auto`); o título só perde letras
+    // (reticências) se nem sozinho cabe na linha (`max_w_full` + `min_w_0` + `truncate`).
     div()
         .flex()
+        .flex_wrap()
         .items_center()
-        .justify_between()
-        .gap(px(12.0))
+        .gap_x(px(12.0))
+        .gap_y(px(4.0))
         .min_h(px(32.0))
         .child(
             div()
@@ -1148,6 +1162,7 @@ pub(crate) fn card_header(t: &Tokens, glyph: Icon, title: &str, right: Option<An
                 .items_center()
                 .gap(px(10.0))
                 .min_w_0()
+                .max_w_full()
                 .child(
                     div()
                         .size(px(32.0))
@@ -1171,7 +1186,7 @@ pub(crate) fn card_header(t: &Tokens, glyph: Icon, title: &str, right: Option<An
         )
         // O selo não encolhe e o título cede com reticências: sem isso, num card estreito o
         // texto do título vazava por baixo do selo ("Reserva de emergê[Ainda não coberta]", #63).
-        .children(right.map(|r| mark(div().flex_none(), "cab-direita").child(r)))
+        .children(right.map(|r| mark(div().flex_none().ml_auto(), "cab-direita").child(r)))
 }
 
 /// Link "Ver …" do card: texto `accent` 13/600 com seta, 32 px de altura de alvo.
@@ -1405,9 +1420,10 @@ fn how_am_i(
                         .gap(px(12.0))
                         .text_size(px(13.0))
                         .text_color(t.muted)
-                        .child(SharedString::from(u.text.clone()))
+                        .child(text_fill().child(SharedString::from(u.text.clone())))
                         .child(
                             div()
+                                .flex_none()
                                 .text_color(t.text)
                                 .font_weight(fonts::weight(600))
                                 .child(SharedString::from(u.percent.clone())),
@@ -1601,12 +1617,22 @@ fn business_card(
     // Faturado e Despesas PJ dividem a linha: um tamanho so, pelo maior dos dois.
     let pair = value_size(&[&b.income.value, &b.expense.value], true);
     let side_by_side = pair_side_by_side(&[&b.income.value, &b.expense.value], pair, card_width);
-    let mut card = Card::highlight(t)
+    let mut card = mark_card(Card::highlight(t), "neg-card")
         .gap(px(18.0))
         .min_w_0()
         .relative()
-        .overflow_hidden()
-        .child(sparkle(220.0, -44.0, -36.0))
+        // Sem `overflow_hidden` no card: ele zera o tamanho mínimo automático do item da grade e
+        // a linha ficava na altura de "Como estou", cortando "Despesas PJ" e "Livre de dívidas"
+        // (#80). Quem recorta é só a camada do brilho, que é absoluta e não afeta o layout.
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .overflow_hidden()
+                .child(sparkle(220.0, -44.0, -36.0)),
+        )
         // Sonda de teste: a linha estica na largura util do card (align stretch do `Card`, que e
         // flex coluna); o teste da largura do card depende disso.
         .child(mark(div().flex().child(pill), "neg-linha-pilula"))
@@ -1709,14 +1735,15 @@ fn business_card(
         );
     }
     if let Some(text) = &b.pro_labore {
-        card = card.child(
+        card = card.child(mark(
             div()
                 .mt_auto()
                 .text_size(px(13.0))
                 .line_height(relative(1.5))
                 .text_color(muted)
                 .child(SharedString::from(text.clone())),
-        );
+            "neg-prolabore",
+        ));
     }
     card.into_any_element()
 }
@@ -1834,12 +1861,18 @@ fn value_row(t: &'static Tokens, id: &'static str, item: &LabeledValue) -> Div {
         .border_t_1()
         .border_color(t.divider)
         .text_size(px(13.0))
+        // O rótulo cede (quebra de linha) e o valor não: "R$ 2.500,00/mês" passava da borda do
+        // card a 1180 px porque nenhum dos dois podia encolher (#80).
         .child(
-            div()
+            text_fill()
                 .text_color(t.muted)
                 .child(SharedString::from(item.label.clone())),
         )
-        .child(Money::new(id, item.value.clone(), 13.0, t).weight(600))
+        .child(
+            div()
+                .flex_none()
+                .child(Money::new(id, item.value.clone(), 13.0, t).weight(600)),
+        )
 }
 
 /// Linhas do tooltip de um mês: os pares que o `DeskView` entrega, o último em negrito
@@ -2468,6 +2501,55 @@ mod tests {
         }
     }
 
+    /// #80: dentro da grade do painel o card PJ mostra tudo. Com `overflow_hidden` o tamanho
+    /// mínimo automático de um item de grade vira 0 e a linha ficava na altura de "Como estou":
+    /// "Despesas PJ" saía pela metade e "Livre de dívidas" sumia.
+    #[test]
+    fn negocio_nao_e_cortado_pela_linha_da_grade() {
+        use crate::gui::shell::sidebar::{RAIL_WIDTH, WIDTH};
+        for window in [960.0_f32, 1180.0, 1280.0, 1440.0] {
+            let mut app = with_data();
+            let mut b = business_full("\u{2212}R$ 12.345,67", "R$ 12.345,67");
+            b.pro_labore = Some(
+                "R$ 5.000,00 foram para a casa como pró-labore. DAS de R$ 588,00 vence em 20 dez."
+                    .into(),
+            );
+            app.desk.business = Some(b);
+            app.window_size = Size::new(window, 900.0);
+            let side = if crate::ui_model::shell::is_rail(window) {
+                RAIL_WIDTH
+            } else {
+                WIDTH
+            };
+            let width = window - side - 2.0 * crate::gui::root::CONTENT_PAD_X;
+            let mut cx = TestAppContext::single();
+            let state = cx.new(|_| HubState::new(app));
+            let (_view, win) = cx.add_window_view(|_, cx| Probe {
+                state,
+                focus: DashboardFocus::new(cx),
+                width,
+                dark: true,
+                renders: Rc::new(Counter::new(0)),
+            });
+            win.update(|w, cx| w.draw(cx).clear(cx));
+            let mut m = |n: &'static str| win.debug_bounds(n).unwrap_or_else(|| panic!("{n}"));
+            let card = m("neg-card");
+            let bottom = card.origin.y + card.size.height;
+            for n in [
+                "neg-faturado-tile",
+                "neg-despesas-tile",
+                "neg-livre-tile",
+                "neg-prolabore",
+            ] {
+                let e = m(n);
+                assert!(
+                    e.origin.y + e.size.height <= bottom - px(card::PADDING) + px(0.5),
+                    "{window}: {n} cortado pelo card ({e:?} em {card:?})"
+                );
+            }
+        }
+    }
+
     /// Só a linha r3, no topo da janela de teste (a tela toda a poria abaixo da dobra).
     struct R3Probe {
         state: Entity<HubState>,
@@ -2652,7 +2734,7 @@ mod tests {
         }
     }
 
-    /// #63: título longo e selo no mesmo cabeçalho estreito não se sobrepõem.
+    /// #63/#80: título longo e selo no mesmo cabeçalho estreito não se sobrepõem.
     #[test]
     fn titulo_do_card_nao_passa_por_baixo_do_selo() {
         for width in [260.0, 300.0, 400.0] {
@@ -2661,13 +2743,48 @@ mod tests {
             window.update(|w, cx| w.draw(cx).clear(cx));
             let titulo = window.debug_bounds("cab-titulo").expect("titulo");
             let selo = window.debug_bounds("cab-direita").expect("selo");
-            assert!(
-                titulo.origin.x + titulo.size.width <= selo.origin.x + px(0.5),
-                "{width}: {titulo:?} invade {selo:?}"
-            );
+            // Lado a lado o título termina antes do selo; se não cabem juntos (#80) o selo
+            // desce para a linha de baixo. Nos dois casos as caixas não se cruzam.
+            let ao_lado = titulo.origin.x + titulo.size.width <= selo.origin.x + px(0.5);
+            let abaixo = titulo.origin.y + titulo.size.height <= selo.origin.y + px(0.5);
+            assert!(ao_lado || abaixo, "{width}: {titulo:?} invade {selo:?}");
             assert!(
                 f32::from(selo.size.width) >= 139.5,
                 "{width}: selo encolheu"
+            );
+        }
+    }
+
+    struct ShortHeaderProbe {
+        width: f32,
+        title: &'static str,
+    }
+
+    impl Render for ShortHeaderProbe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().w(px(self.width)).child(card_header(
+                Tokens::of(true),
+                Icon::Shield,
+                self.title,
+                Some(div().w(px(110.0)).h(px(24.0)).into_any_element()),
+            ))
+        }
+    }
+
+    /// #80: título curto ("Reserva", "O que vem") não vira "Rese…" ao lado do selo num card
+    /// estreito (3 colunas a 1180 px: ~233 px úteis): o selo desce e o título fica inteiro.
+    #[test]
+    fn titulo_curto_nao_vira_reticencias_ao_lado_do_selo() {
+        // NoopTextSystem: 0,6em por caractere (15 px de fonte).
+        for (title, width) in [("Reserva", 233.0), ("O que vem", 233.0), ("Reserva", 180.0)] {
+            let mut cx = TestAppContext::single();
+            let (_view, window) = cx.add_window_view(|_, _| ShortHeaderProbe { width, title });
+            window.update(|w, cx| w.draw(cx).clear(cx));
+            let titulo = window.debug_bounds("cab-titulo").expect("titulo");
+            let inteiro = title.chars().count() as f32 * 9.0;
+            assert!(
+                f32::from(titulo.size.width) >= inteiro - 0.5,
+                "{title} a {width}: cortado ({titulo:?}, texto {inteiro})"
             );
         }
     }

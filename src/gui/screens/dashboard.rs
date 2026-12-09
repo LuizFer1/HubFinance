@@ -279,9 +279,10 @@ fn data(
 /// Todos os cards da linha esticam até a altura da área (a grade estica por padrão), então as
 /// bordas de baixo dos cards lado a lado coincidem (#87). O conteúdo de cada card fica no topo
 /// (o `Card` é uma coluna `justify_start`): a sobra vai para o fim do card, nunca entre os
-/// blocos. É o que impede de voltar a rosca empurrada para o fim (#59) e a lista seguida de um
-/// bloco vazio no meio (#60), que nasceram de `justify_between`/`flex_1` entre os blocos. Na
-/// coluna da direita só o card de baixo cresce (`flex_1`).
+/// blocos (nenhum usa `mt_auto`: nem o link de "Pessoas" nem a pílula "Depois:"). É o que
+/// impede de voltar a rosca empurrada para o fim (#59) e a lista seguida de um bloco vazio no
+/// meio (#60), que nasceram de `justify_between`/`flex_1`/`mt_auto` entre os blocos. Na coluna
+/// da direita só o card de baixo cresce (`flex_1`).
 fn r3(
     t: &'static Tokens,
     desk: &DeskView,
@@ -650,8 +651,7 @@ fn where_card(t: &'static Tokens, w: &DeskWhere) -> Card {
     }
     let legend = w.slices.iter().enumerate().map(|(i, s)| {
         let name = format!("{} · {}", s.name, s.percent);
-        div()
-            .min_w_0()
+        mark(div().min_w_0(), legend_mark(i))
             .child(
                 div()
                     .flex()
@@ -683,6 +683,25 @@ fn where_card(t: &'static Tokens, w: &DeskWhere) -> Card {
             .gap_y(px(14.0))
             .children(legend),
     )
+}
+
+/// Nome de sonda do item `i` da legenda da rosca (só o teste de medida le).
+fn legend_mark(i: usize) -> &'static str {
+    match i {
+        0 => "onde-leg-0",
+        1 => "onde-leg-1",
+        2 => "onde-leg-2",
+        _ => "onde-leg-n",
+    }
+}
+
+/// Nome de sonda da porcentagem da pessoa `i` (só o teste de medida le).
+fn person_percent_mark(i: usize) -> &'static str {
+    match i {
+        0 => "pes-pct-0",
+        1 => "pes-pct-1",
+        _ => "pes-pct-n",
+    }
 }
 
 /// "Mercado subiu 8,4% em relação a outubro" com o percentual em `warning` e negrito (o
@@ -853,17 +872,16 @@ fn upcoming_card(t: &'static Tokens, u: &DeskUpcoming) -> Card {
         );
     }
     card = card.child(
-        div()
-            .flex()
-            .flex_col()
+        mark(div().flex().flex_col(), "vem-lista")
             .children(u.items.iter().enumerate().map(|(i, d)| due_row(t, i, d))),
     );
     if let Some(later) = &u.later {
         // Pílula `surface_2` (não uma borda de topo): "Depois:" e a data em muted, o título e o
         // valor em `text` 600.
+        // Sem `mt_auto`: a pílula fica colada na lista (só o gap do card a separa da última
+        // conta); se o card esticar, a sobra vai para baixo dela (#87).
         card = card.child(
-            div()
-                .mt_auto()
+            mark(div(), "vem-pilula")
                 .flex()
                 .items_center()
                 .justify_between()
@@ -1044,11 +1062,12 @@ fn person_row(t: &'static Tokens, i: usize, p: &DeskPerson) -> Div {
                         // O detalhe quebra; a porcentagem é curta e fica inteira ("78,9%" passava
                         // da borda do card, #80).
                         .child(text_fill().child(SharedString::from(detail)))
-                        .child(
+                        .child(mark(
                             div()
                                 .flex_none()
                                 .child(SharedString::from(p.percent.clone())),
-                        ),
+                            person_percent_mark(i),
+                        )),
                 ),
         )
 }
@@ -1104,9 +1123,7 @@ fn people_card(
             ),
         ))
         .child(
-            div()
-                .flex()
-                .flex_col()
+            mark(div().flex().flex_col(), "pessoas-linhas")
                 .gap(px(18.0))
                 .children(p.rows.iter().enumerate().map(|(i, r)| person_row(t, i, r))),
         );
@@ -1137,8 +1154,10 @@ fn people_card(
                 ),
         );
     }
-    // Wrapper flex em linha: o link (`flex_none`) ocupa só o texto, não a largura do card.
-    card.child(div().mt_auto().flex().child(link(
+    // Wrapper flex em linha: o link (`flex_none`) ocupa só o texto, não a largura do card. Sem
+    // `mt_auto`: o link vem logo depois das linhas e a sobra do card fica abaixo dele; com ele
+    // o espaço que o `flex_1` dá ao card ia para o meio, entre as pessoas e o link (#60, #87).
+    card.child(mark(div().flex(), "pessoas-link").child(link(
         t,
         "pessoas-link",
         &p.link,
@@ -1778,11 +1797,10 @@ fn reserve_card(
         tone_pill(t, tone, e.headline.clone(), lead).into_any_element()
     });
     let mut rows: Vec<(&'static str, &LabeledValue)> = Vec::new();
-    let mut card =
-        Card::new(t)
-            .gap(px(18.0))
-            .min_w_0()
-            .child(card_header(t, Icon::Shield, &r.title, pill));
+    let mut card = mark_card(Card::new(t), "reserva-card")
+        .gap(px(18.0))
+        .min_w_0()
+        .child(card_header(t, Icon::Shield, &r.title, pill));
     if let Some(e) = &r.emergency {
         card = card.child(emergency_block(t, e));
         rows.push(("res-saldo", &e.balance));
@@ -1873,11 +1891,12 @@ fn value_row(t: &'static Tokens, id: &'static str, item: &LabeledValue) -> Div {
                 .text_color(t.muted)
                 .child(SharedString::from(item.label.clone())),
         )
-        .child(
+        .child(mark(
             div()
                 .flex_none()
                 .child(Money::new(id, item.value.clone(), 13.0, t).weight(600)),
-        )
+            id,
+        ))
 }
 
 /// Linhas do tooltip de um mês: os pares que o `DeskView` entrega, o último em negrito
@@ -2511,7 +2530,6 @@ mod tests {
     /// "Despesas PJ" saía pela metade e "Livre de dívidas" sumia.
     #[test]
     fn negocio_nao_e_cortado_pela_linha_da_grade() {
-        use crate::gui::shell::sidebar::{RAIL_WIDTH, WIDTH};
         for window in [960.0_f32, 1180.0, 1280.0, 1440.0] {
             let mut app = with_data();
             let mut b = business_full("\u{2212}R$ 12.345,67", "R$ 12.345,67");
@@ -2521,12 +2539,7 @@ mod tests {
             );
             app.desk.business = Some(b);
             app.window_size = Size::new(window, 900.0);
-            let side = if crate::ui_model::shell::is_rail(window) {
-                RAIL_WIDTH
-            } else {
-                WIDTH
-            };
-            let width = window - side - 2.0 * crate::gui::root::CONTENT_PAD_X;
+            let width = content_width(window);
             let mut cx = TestAppContext::single();
             let state = cx.new(|_| HubState::new(app));
             let (_view, win) = cx.add_window_view(|_, cx| Probe {
@@ -2625,6 +2638,14 @@ mod tests {
                 window: "Próximos 15 dias".into(),
                 caption: format!("previstos em {contas} contas"),
                 items: (0..contas).map(due).collect(),
+                // A pílula "Depois:" entra no fixture: é ela que o `mt_auto` jogava para o fim
+                // do card quando "O que vem" esticava (#87).
+                later: Some(crate::dashboard::desk::DeskLater {
+                    title: "Fatura".into(),
+                    date: "20 dez".into(),
+                    amount: "R$ 300,00".into(),
+                    label: "Depois: Fatura · 20 dez".into(),
+                }),
                 ..DeskUpcoming::default()
             }),
             recent: DeskRecent {
@@ -2739,6 +2760,24 @@ mod tests {
                         eq(bottom(recentes), bottom(p), "Recentes x Pessoas");
                     }
                 }
+                // A sobra vai para o fim do card, não para o meio: a pílula "Depois:" fica colada
+                // na última conta e o link de "Pessoas" logo depois das linhas.
+                if upcoming {
+                    let (lista, pilula) = (get("vem-lista"), get("vem-pilula"));
+                    let vao = f32::from(pilula.origin.y) - bottom(lista);
+                    assert!(
+                        (0.0..=20.0).contains(&vao),
+                        "{tag}: pilula Depois: longe da lista ({vao})"
+                    );
+                }
+                if people {
+                    let (linhas, link) = (get("pessoas-linhas"), get("pessoas-link"));
+                    let vao = f32::from(link.origin.y) - bottom(linhas);
+                    assert!(
+                        (0.0..80.0).contains(&vao),
+                        "{tag}: vao entre as pessoas e o link ({vao})"
+                    );
+                }
                 // O conteúdo não se move: a rosca fica logo abaixo do título e a lista de
                 // Recentes termina no fim da lista (a sobra é do card, não do meio).
                 let (cab, rosca) = (get("onde-cabecalho"), get("onde-rosca"));
@@ -2754,6 +2793,115 @@ mod tests {
                 assert!(topo_lista < 80.0, "{tag}: lista de Recentes longe do topo");
             }
         }
+    }
+
+    /// #80: a 1180 px (3 colunas, cards de ~233 px úteis) nada passa da borda do card: o valor
+    /// de cada linha da Reserva ("R$ 2.030,35/mês"), a porcentagem de cada pessoa ("78,9%") e os
+    /// itens da legenda da rosca, que não podem invadir o vizinho ("Alimentação · 63,3%").
+    #[test]
+    fn valores_porcentagens_e_legenda_ficam_dentro_do_card_em_1180() {
+        let window = 1180.0_f32;
+        let mut app = with_data();
+        app.window_size = Size::new(window, 900.0);
+        let mut desk = desk_r3_with(3, true, true);
+        let slice = |name: &str, percent: &str| crate::dashboard::desk::DeskSlice {
+            key: name.into(),
+            name: name.into(),
+            color: "accent".into(),
+            percent: percent.into(),
+            amount: "R$ 12.345,67".into(),
+            share: 0.5,
+            ..crate::dashboard::desk::DeskSlice::default()
+        };
+        desk.where_it_went.slices = vec![
+            slice("Alimentação", "63,3%"),
+            slice("Transporte", "36,7%"),
+            slice("Moradia e condomínio", "12,0%"),
+        ];
+        if let Some(p) = desk.people.as_mut() {
+            for (i, r) in p.rows.iter_mut().enumerate() {
+                r.name = "Luiz Fernando de Souza".into();
+                r.amount = "R$ 12.345,67".into();
+                r.percent = if i == 0 { "78,9%" } else { "21,1%" }.into();
+                r.count = "112 despesas".into();
+            }
+        }
+        let lv = |label: &str, value: &str| LabeledValue {
+            label: label.into(),
+            value: value.into(),
+        };
+        desk.reserve = DeskReserve {
+            title: "Reserva".into(),
+            emergency: Some(DeskEmergency {
+                headline: "Ainda não coberta".into(),
+                coverage: "6,2".into(),
+                unit: "meses".into(),
+                caption: "de custo essencial guardados · meta: 6 meses".into(),
+                fill: 0.5,
+                balance: lv("Reserva de emergência", "R$ 12.345,67"),
+                essential: Some(lv("Custo essencial médio", "R$ 2.030,35/mês")),
+                ..DeskEmergency::default()
+            }),
+            total: lv("Total separado", "R$ 123.456,78"),
+            month_flow: Some(lv("Guardado em dezembro", "R$ 1.234,56")),
+            link: "Ver reservas".into(),
+            ..DeskReserve::default()
+        };
+        app.desk.where_it_went = desk.where_it_went;
+        app.desk.people = desk.people;
+        app.desk.upcoming = desk.upcoming;
+        app.desk.recent = desk.recent;
+        app.desk.reserve = desk.reserve;
+        let mut cx = TestAppContext::single();
+        let state = cx.new(|_| HubState::new(app));
+        let (_view, win) = cx.add_window_view(|_, cx| Probe {
+            state,
+            focus: DashboardFocus::new(cx),
+            width: content_width(window),
+            dark: true,
+            renders: Rc::new(Counter::new(0)),
+        });
+        win.update(|w, cx| w.draw(cx).clear(cx));
+        let mut get = |n: &'static str| win.debug_bounds(n).unwrap_or_else(|| panic!("{n}"));
+        let right = |b: gpui::Bounds<gpui::Pixels>| f32::from(b.origin.x + b.size.width);
+        let mut inner = [
+            ("reserva-card", 0.0),
+            ("pessoas-card", 0.0),
+            ("onde-card", 0.0),
+        ];
+        for (n, v) in &mut inner {
+            *v = right(get(n)) - card::PADDING + 0.5;
+        }
+        let inner_right = |card: &str| inner.iter().find(|(n, _)| *n == card).map(|(_, v)| *v);
+        for n in ["res-saldo", "res-essencial", "res-total"] {
+            assert!(
+                right(get(n)) <= inner_right("reserva-card").unwrap_or(0.0),
+                "{n} passa da borda da Reserva ({:?} em {:?})",
+                get(n),
+                get("reserva-card")
+            );
+        }
+        for n in ["pes-pct-0", "pes-pct-1"] {
+            assert!(
+                right(get(n)) <= inner_right("pessoas-card").unwrap_or(0.0),
+                "{n} passa da borda de Pessoas ({:?} em {:?})",
+                get(n),
+                get("pessoas-card")
+            );
+        }
+        for i in ["onde-leg-0", "onde-leg-1", "onde-leg-2"] {
+            assert!(
+                right(get(i)) <= inner_right("onde-card").unwrap_or(0.0),
+                "{i} passa da borda de Para onde foi"
+            );
+        }
+        // Itens da mesma linha da legenda (0 e 1): o primeiro termina antes do segundo começar.
+        assert!(
+            right(get("onde-leg-0")) <= f32::from(get("onde-leg-1").origin.x) + 0.5,
+            "a legenda 0 invade a 1: {:?} x {:?}",
+            get("onde-leg-0"),
+            get("onde-leg-1")
+        );
     }
 
     /// #75: o total da rosca fica dentro do quadrado de 200 px dela (e, portanto, não cobre a

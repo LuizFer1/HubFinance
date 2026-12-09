@@ -967,7 +967,8 @@ mod tests {
             "{s}"
         );
         assert!(!s.contains(",-"), "{s}");
-        assert!(s.contains(&format!("Saldo {MINUS}R$ 200,00")), "{s}");
+        // O detalhe do achado leva o espaco inseparavel depois do "R$" (quebra de linha da tela).
+        assert!(s.contains(&format!("Saldo {MINUS}R$\u{a0}200,00")), "{s}");
         assert!(
             s.contains(&format!("Saldo da reserva: {MINUS}R$ 200,00")),
             "{s}"

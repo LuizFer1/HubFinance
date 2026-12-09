@@ -338,8 +338,10 @@ pub(super) fn emergency(ds: &Dataset, today: &str) -> Option<Finding> {
         title,
         detail: format!(
             "Saldo {} para um custo essencial de {} por mês.",
-            signed_brl(view.balance_minor),
-            format_brl(cost.total_minor)
+            // "R$" e numero sem quebra entre eles: o achado quebrava em "custo essencial de R$" /
+            // "3.530,35 por mês." (#84).
+            glue_currency(&signed_brl(view.balance_minor)),
+            glue_currency(&format_brl(cost.total_minor))
         ),
         // `remaining_label` vira "Meta alcancada" quando o saldo ja passa da meta; isso nao e acao
         // e contradiria o "so" do titulo.
@@ -984,6 +986,21 @@ mod tests {
             "{f:?}"
         );
         assert_eq!(f.impact_minor, 600_000 - 50_000);
+    }
+
+    /// #84: o detalhe quebrava entre o "R$" e o numero ("custo essencial de R$" / "3.530,35 por
+    /// mes."): saldo e custo saem com o espaco inseparavel.
+    #[test]
+    fn detalhe_da_emergencia_nao_quebra_entre_o_real_e_o_numero() {
+        let ds = Build::default().emergency(353_035, 20_000).build();
+        let f = emergency(&ds, TODAY).expect("0,0 mes e atencao");
+        assert!(
+            f.detail
+                .contains("custo essencial de R$\u{a0}3.530,35 por mês."),
+            "{}",
+            f.detail
+        );
+        assert!(!f.detail.contains("R$ "), "{}", f.detail);
     }
 
     #[test]

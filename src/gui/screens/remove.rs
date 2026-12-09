@@ -682,6 +682,65 @@ pub fn orphan_banner(
 mod tests {
     use super::*;
 
+    struct CardProbe {
+        checked: bool,
+        state: Entity<HubState>,
+        handle: FocusHandle,
+    }
+
+    impl Render for CardProbe {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            div().w(px(400.0)).child(
+                super::super::mark(
+                    option_card(
+                        Tokens::of(true),
+                        "cartao-teste",
+                        self.checked,
+                        &self.handle,
+                        &self.state,
+                        RemoveChoice::Keep,
+                    ),
+                    "cartao",
+                )
+                .child(super::super::mark(div().h(px(40.0)).w_full(), "conteudo")),
+            )
+        }
+    }
+
+    fn card_bounds(checked: bool) -> (gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>) {
+        let dir = tempfile::tempdir().expect("diretorio temporario");
+        let (app, _rx, _tx) = app_with(Snapshot::default(), dir.path().to_path_buf());
+        let mut cx = TestAppContext::single();
+        let state = cx.new(|_| HubState::new(app));
+        let (_view, window) = cx.add_window_view(|_, cx| CardProbe {
+            checked,
+            state,
+            handle: cx.focus_handle(),
+        });
+        window.update(|w, cx| w.draw(cx).clear(cx));
+        (
+            window.debug_bounds("cartao").expect("cartao"),
+            window.debug_bounds("conteudo").expect("conteudo"),
+        )
+    }
+
+    /// #84 item 1: marcar o cartão (borda de 2 px) não empurra o conteúdo nem muda o tamanho.
+    #[test]
+    fn cartao_de_opcao_nao_anda_ao_ser_marcado() {
+        let (card_off, content_off) = card_bounds(false);
+        let (card_on, content_on) = card_bounds(true);
+        assert_eq!(card_off.size, card_on.size, "o cartao cresceu ao marcar");
+        assert_eq!(
+            content_off.origin - card_off.origin,
+            content_on.origin - card_on.origin,
+            "o conteudo andou ao marcar"
+        );
+    }
+
     #[test]
     fn foco_ao_entrar_no_passo_nunca_cai_no_botao_principal() {
         use RemoveChoice::{EraseAll, Keep};

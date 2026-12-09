@@ -13,11 +13,13 @@ use gpui::{
 };
 
 use super::dashboard::{card_header, columns};
+use super::{mark, mark_card};
 use crate::gui::components::avatar::Avatar;
 use crate::gui::components::button::{Button, Variant};
 use crate::gui::components::card::Card;
 use crate::gui::components::empty::EmptyState;
 use crate::gui::components::select_pill::{SelectPill, scrim};
+use crate::gui::components::text_fill;
 use crate::gui::fonts;
 use crate::gui::icons::{Icon, icon};
 use crate::gui::qr::qr_view;
@@ -137,13 +139,11 @@ pub fn render(
             Area::Pairing,
         ))
         .child(place(
-            div()
-                .flex()
-                .when(cols == 2, |d| d.flex_row().items_stretch())
-                .when(cols != 2, |d| d.flex_col())
-                .gap(px(20.0))
-                .child(address_card(t, app, state, focus))
-                .child(certificate_card(t, app, state, focus)),
+            stack_cards(
+                cols,
+                address_card(t, app, state, focus),
+                certificate_card(t, app, state, focus),
+            ),
             cols,
             Area::Stack,
         ))
@@ -156,6 +156,48 @@ pub fn render(
             }))
         })
         .into_any_element()
+}
+
+/// Largura minima de cada card quando Endereco e Certificado dividem a linha (grade de 2
+/// colunas). Abaixo disso nao cabem, no certificado, o "Copiar" ao lado da impressao digital e o
+/// "Como instalar" com o seletor Android/iPhone (estimativa: 24 + 14 de preenchimento de cada
+/// lado, ~95 do titulo, 10 de vao e ~150 do seletor, com folga). Dois cards mais o vao de 20
+/// somam 740 px de conteudo, ou seja, janela de 880 px com o trilho de 76 (o conteudo e a janela
+/// menos 76 do trilho e 64 de preenchimento): de 880 para cima ficam lado a lado (em 960 cada um tem 400); abaixo, a linha quebra e o
+/// certificado vai para baixo do endereco, em largura cheia. Com a grade em 1 ou 3 colunas a
+/// pilha ja e uma coluna so.
+const STACK_CARD_MIN: f32 = 360.0;
+
+/// Endereco e certificado: coluna unica fora das 2 colunas; com 2, uma linha que quebra quando
+/// os dois cards nao cabem lado a lado (`STACK_CARD_MIN`). Cada card leva `min_w_0` para nunca
+/// passar da celula: sem ele o texto sem quebra definia a largura minima e empurrava o card para
+/// fora da janela.
+fn stack_cards(cols: u8, address: AnyElement, certificate: AnyElement) -> Div {
+    if cols == 2 {
+        let half = |card: AnyElement| {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(STACK_CARD_MIN))
+                .child(card)
+        };
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_stretch()
+            .gap(px(20.0))
+            .child(half(address))
+            .child(half(certificate))
+    } else {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(20.0))
+            .child(address)
+            .child(certificate)
+    }
 }
 
 fn muted(t: &Tokens, size: f32, text: impl Into<SharedString>) -> Div {
@@ -280,9 +322,11 @@ fn steps_column(t: &'static Tokens) -> Div {
         ))
         .child(list)
         .child(
-            div()
+            mark(div(), "conexao-aviso-pilula")
                 .mt_auto()
                 .flex()
+                // Ícone na primeira linha do texto (não centrado): o aviso pode quebrar em duas.
+                .items_start()
                 .gap(px(10.0))
                 .px(px(14.0))
                 .py(px(12.0))
@@ -291,11 +335,18 @@ fn steps_column(t: &'static Tokens) -> Div {
                 .text_size(px(12.0))
                 .line_height(px(18.0))
                 .text_color(t.muted)
-                .child(icon(Icon::Info, px(16.0), t.text))
                 .child(
-                    "Não conectou? Confira se o certificado está instalado e se o celular não \
-                     está na rede de convidados.",
-                ),
+                    div()
+                        .flex_none()
+                        .mt(px(1.0))
+                        .child(icon(Icon::Info, px(16.0), t.text)),
+                )
+                // Sem `text_fill` a frase em uma linha so definia a largura minima da coluna e
+                // passava por baixo do QR, fora da pílula.
+                .child(mark(text_fill(), "conexao-aviso-texto").child(
+                    "Não conectou? Confira se o certificado está instalado e se o celular \
+                     não está na rede de convidados.",
+                )),
         )
 }
 
@@ -554,8 +605,9 @@ fn address_card(
         .map(ToString::to_string)
         .collect();
     let has_url = url.is_some();
-    Card::new(t)
+    mark_card(Card::new(t), "conexao-endereco")
         .flex_1()
+        .min_w_0()
         .flex()
         .flex_col()
         .gap(px(14.0))
@@ -565,8 +617,9 @@ fn address_card(
                 .flex()
                 .items_center()
                 .gap(px(10.0))
+                .min_w_0()
                 .child(field(t, url))
-                .child(copy_button(
+                .child(div().flex_none().child(copy_button(
                     t,
                     app,
                     state,
@@ -574,7 +627,7 @@ fn address_card(
                     "conexao-copiar-endereco",
                     CopyTarget::Address,
                     has_url,
-                )),
+                ))),
         )
         .child(muted(
             t,
@@ -638,11 +691,12 @@ fn certificate_card(
                 .line_height(px(20.0))
                 .text_color(t.muted)
                 .child(format!("{}.", i + 1))
-                .child(div().flex_1().min_w_0().child(SharedString::from(*step))),
+                .child(text_fill().child(SharedString::from(*step))),
         );
     }
-    Card::new(t)
+    mark_card(Card::new(t), "conexao-certificado")
         .flex_1()
+        .min_w_0()
         .flex()
         .flex_col()
         .gap(px(14.0))
@@ -657,21 +711,25 @@ fn certificate_card(
                 .flex()
                 .items_center()
                 .gap(px(10.0))
+                .min_w_0()
                 .child(field(t, label))
-                .child(copy_button(
-                    t,
-                    app,
-                    state,
-                    &focus.copy_fingerprint,
-                    "conexao-copiar-impressao",
-                    CopyTarget::Fingerprint,
-                    has,
-                )),
+                .child(
+                    mark(div().flex_none(), "conexao-copiar-impressao").child(copy_button(
+                        t,
+                        app,
+                        state,
+                        &focus.copy_fingerprint,
+                        "conexao-copiar-impressao",
+                        CopyTarget::Fingerprint,
+                        has,
+                    )),
+                ),
         )
         .child(
             div()
                 .flex()
                 .flex_col()
+                .min_w_0()
                 .gap(px(10.0))
                 .p(px(14.0))
                 .rounded(px(16.0))
@@ -679,6 +737,9 @@ fn certificate_card(
                 .child(
                     div()
                         .flex()
+                        // Se faltar largura o seletor desce para a linha de baixo em vez de sair
+                        // do card.
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(px(10.0))
@@ -688,7 +749,7 @@ fn certificate_card(
                                 .font_weight(fonts::weight(600))
                                 .child("Como instalar"),
                         )
-                        .child(picker),
+                        .child(mark(div().flex_none(), "conexao-seletor-os").child(picker)),
                 )
                 .child(list),
         )
@@ -1007,5 +1068,124 @@ mod tests {
         let (mut app, _rx, _tx) = app_with_two_people(dir.path());
         app.screen = Screen::Connection;
         mount(app, true, 1440.0);
+    }
+
+    // ---- medidas ----
+
+    /// Mesma tela numa area de conteudo de `width` px (a janela menos a lateral e o preenchimento).
+    struct SizedProbe {
+        state: Entity<HubState>,
+        focus: ConnectionFocus,
+        width: f32,
+    }
+
+    impl Render for SizedProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let app = &self.state.read(cx).app;
+            div()
+                .w(px(self.width))
+                .h(px(1400.0))
+                .flex()
+                .flex_col()
+                .child(render(Tokens::of(true), app, &self.state, &self.focus))
+        }
+    }
+
+    /// Monta a Conexao numa janela de `window` px e devolve os limites pedidos pelo nome.
+    fn measure(
+        mut app: Model,
+        window: f32,
+        names: &[&'static str],
+    ) -> (f32, Vec<gpui::Bounds<gpui::Pixels>>) {
+        use crate::gui::root::CONTENT_PAD_X;
+        use crate::gui::shell::sidebar::{RAIL_WIDTH, WIDTH};
+        app.window_size = Size::new(window, 640.0);
+        let side = if crate::ui_model::shell::is_rail(window) {
+            RAIL_WIDTH
+        } else {
+            WIDTH
+        };
+        let width = window - side - 2.0 * CONTENT_PAD_X;
+        let mut cx = TestAppContext::single();
+        let state = cx.new(|_| HubState::new(app));
+        let (_view, win) = cx.add_window_view(|_, cx| SizedProbe {
+            state,
+            focus: ConnectionFocus::new(cx),
+            width,
+        });
+        win.update(|w, cx| w.draw(cx).clear(cx));
+        let found = names
+            .iter()
+            .map(|n| {
+                win.debug_bounds(n)
+                    .unwrap_or_else(|| panic!("{n} a {window}"))
+            })
+            .collect();
+        (width, found)
+    }
+
+    fn right(b: &gpui::Bounds<gpui::Pixels>) -> f32 {
+        f32::from(b.origin.x + b.size.width)
+    }
+
+    fn bottom(b: &gpui::Bounds<gpui::Pixels>) -> f32 {
+        f32::from(b.origin.y + b.size.height)
+    }
+
+    #[test]
+    fn certificado_cabe_na_janela_e_empilha_quando_estreita() {
+        // 960 e o minimo do hub: duas colunas na grade e os dois cards lado a lado, sem passar
+        // da area de conteudo e com o "Copiar" e o seletor dentro do card do certificado.
+        for window in [960.0_f32, 880.0, 800.0, 760.0] {
+            let dir = tempfile::tempdir().unwrap();
+            let (width, b) = measure(
+                running_app(dir.path()),
+                window,
+                &[
+                    "conexao-endereco",
+                    "conexao-certificado",
+                    "conexao-copiar-impressao",
+                    "conexao-seletor-os",
+                ],
+            );
+            let (address, cert, copy, picker) = (&b[0], &b[1], &b[2], &b[3]);
+            assert!(
+                right(cert) <= width + 0.5,
+                "{window}: certificado fora: {}",
+                right(cert)
+            );
+            assert!(right(copy) <= right(cert), "{window}: Copiar fora do card");
+            assert!(
+                right(picker) <= right(cert),
+                "{window}: seletor fora do card"
+            );
+            let side_by_side = bottom(address) > f32::from(cert.origin.y) + 0.5
+                && f32::from(address.origin.y) < bottom(cert) - 0.5;
+            // Duas colunas de 360 mais o vao de 20: de 880 para cima cabem lado a lado.
+            assert_eq!(side_by_side, window >= 880.0, "{window}: lado a lado?");
+        }
+    }
+
+    #[test]
+    fn aviso_de_pareamento_fica_dentro_da_pilula_com_e_sem_codigo() {
+        for window in [1440.0_f32, 960.0, 760.0] {
+            for with_code in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let app = if with_code {
+                    seen_app(dir.path())
+                } else {
+                    running_app(dir.path())
+                };
+                let (_, b) = measure(
+                    app,
+                    window,
+                    &["conexao-aviso-pilula", "conexao-aviso-texto"],
+                );
+                assert!(
+                    right(&b[1]) <= right(&b[0]),
+                    "{window} (codigo: {with_code}): aviso passou da pilula"
+                );
+            }
+        }
     }
 }

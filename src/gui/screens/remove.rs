@@ -18,6 +18,7 @@ use crate::gui::components::button::{Button, Variant};
 use crate::gui::components::modal::Modal;
 use crate::gui::components::radio::Radio;
 use crate::gui::components::stepper::Stepper;
+use crate::gui::components::text_fill;
 use crate::gui::components::toast::{Toast, ToastFocus};
 use crate::gui::fonts;
 use crate::gui::icons::{Icon, icon};
@@ -502,7 +503,7 @@ fn review_row(t: &'static Tokens, label: &'static str, value: impl IntoElement) 
                 .text_color(t.muted)
                 .child(label),
         )
-        .child(div().flex_1().min_w_0().line_height(px(21.0)).child(value))
+        .child(text_fill().line_height(px(21.0)).child(value))
 }
 
 /// Passo 3: o resumo do que vai acontecer e o aviso dos totais.
@@ -556,7 +557,7 @@ fn review_body(
         .gap(px(22.0))
         .child(rows)
         .child(
-            div()
+            super::mark(div(), "remover-aviso-caixa")
                 .flex()
                 .gap(px(10.0))
                 .px(px(14.0))
@@ -571,8 +572,7 @@ fn review_body(
                     t.warning,
                 )))
                 .child(
-                    div()
-                        .flex_1()
+                    super::mark(text_fill(), "remover-aviso-texto")
                         .child(SharedString::from(review_warning(person))),
                 ),
         )
@@ -855,5 +855,63 @@ mod tests {
             });
             scene(o(), &[ask(), erase()], dark, |_| {});
         }
+    }
+
+    /// A janela minima do hub (960x640): so o dialogo, sobre uma area de 960x640.
+    struct SmallProbe {
+        state: Entity<HubState>,
+        focus: RemoveFocus,
+    }
+
+    impl Render for SmallProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let app = &self.state.read(cx).app;
+            div().relative().w(px(960.0)).h(px(640.0)).children(dialog(
+                Tokens::of(true),
+                app,
+                &self.state,
+                &self.focus,
+            ))
+        }
+    }
+
+    #[test]
+    fn revisar_em_960x640_quebra_o_aviso_na_caixa_e_cabe_na_janela() {
+        use Msg::{AskRemove, ChooseRemove, RemoveContinue};
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = model(dir.path(), vec![device("D1", false)]);
+        for m in [
+            AskRemove("D1".into()),
+            RemoveContinue,
+            ChooseRemove(RemoveChoice::EraseAll),
+            RemoveContinue,
+        ] {
+            let _ = update(&mut app, m);
+        }
+        let mut cx = TestAppContext::single();
+        let state = cx.new(|_| HubState::new(app));
+        let (_view, window) = cx.add_window_view(|_, cx| SmallProbe {
+            state,
+            focus: RemoveFocus::new(cx),
+        });
+        window.update(|w, cx| w.draw(cx).clear(cx));
+        let mut b = |n: &'static str| window.debug_bounds(n).unwrap_or_else(|| panic!("{n}"));
+        let (caixa, texto, dialogo) = (
+            b("remover-aviso-caixa"),
+            b("remover-aviso-texto"),
+            b("modal-dialog"),
+        );
+        let right = |r: &gpui::Bounds<gpui::Pixels>| f32::from(r.origin.x + r.size.width);
+        let bottom = |r: &gpui::Bounds<gpui::Pixels>| f32::from(r.origin.y + r.size.height);
+        assert!(
+            right(&texto) <= right(&caixa),
+            "o aviso passou da caixa amarela"
+        );
+        assert!(
+            right(&caixa) <= right(&dialogo),
+            "a caixa passou do dialogo"
+        );
+        assert!(bottom(&dialogo) <= 640.0, "o dialogo passou da janela");
+        assert!(f32::from(dialogo.origin.y) >= 0.0, "o dialogo subiu demais");
     }
 }

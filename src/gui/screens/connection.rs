@@ -163,9 +163,10 @@ pub fn render(
 /// "Como instalar" com o seletor Android/iPhone (estimativa: 24 + 14 de preenchimento de cada
 /// lado, ~95 do titulo, 10 de vao e ~150 do seletor, com folga). Dois cards mais o vao de 20
 /// somam 740 px de conteudo, ou seja, janela de 880 px com o trilho de 76 (o conteudo e a janela
-/// menos 76 do trilho e 64 de preenchimento): de 880 para cima ficam lado a lado (em 960 cada um tem 400); abaixo, a linha quebra e o
-/// certificado vai para baixo do endereco, em largura cheia. Com a grade em 1 ou 3 colunas a
-/// pilha ja e uma coluna so.
+/// menos 76 do trilho e 64 de preenchimento): de 880 para cima ficam lado a lado e, abaixo, a
+/// linha quebra e o certificado vai para baixo do endereco, em largura cheia. Os 880 ficam
+/// abaixo do minimo de 960 da janela: no app ficam sempre lado a lado (400 px cada em 960),
+/// entao a quebra so aparece em teste. Com a grade em 1 ou 3 colunas a pilha ja e uma coluna so.
 const STACK_CARD_MIN: f32 = 360.0;
 
 /// Endereco e certificado: coluna unica fora das 2 colunas; com 2, uma linha que quebra quando

@@ -1263,9 +1263,28 @@ fn link(
         .into_any_element()
 }
 
-/// Pílula de 26 px com o texto na cor do tom e fundo da mesma cor a 16 %.
+/// Cores da pílula (texto, fundo). Despesa usa `expense_fg` e um fundo mais claro no tema claro,
+/// para o texto de 12 px passar de 4,5:1 (#83); os outros tons seguem a regra de sempre, texto
+/// na cor do tom sobre ela mesma a 16 %.
+fn pill_colors(t: &Tokens, tone: Tone) -> (Hsla, Hsla) {
+    match tone {
+        Tone::Expense => (t.expense_fg, t.expense_pill_bg()),
+        _ => {
+            let color = tone_color(t, tone);
+            (color, color.opacity(0.16))
+        }
+    }
+}
+
+/// Cor do valor abaixo de cada mês do Histórico: texto pequeno, então o de despesa usa
+/// `expense_fg` (#83).
+fn surplus_color(t: &Tokens, negative: bool) -> Hsla {
+    if negative { t.expense_fg } else { t.muted }
+}
+
+/// Pílula de 26 px: texto na cor do tom (`pill_colors`) sobre fundo translúcido.
 fn tone_pill(t: &Tokens, tone: Tone, text: String, lead: Option<Icon>) -> Div {
-    let color = tone_color(t, tone);
+    let (color, bg) = pill_colors(t, tone);
     div()
         .flex()
         .flex_none()
@@ -1274,7 +1293,7 @@ fn tone_pill(t: &Tokens, tone: Tone, text: String, lead: Option<Icon>) -> Div {
         .h(px(26.0))
         .px(px(10.0))
         .rounded_full()
-        .bg(color.opacity(0.16))
+        .bg(bg)
         .text_color(color)
         .text_size(px(12.0))
         .font_weight(fonts::weight(600))
@@ -2012,11 +2031,7 @@ fn history_card(t: &'static Tokens, h: &DeskHistory) -> Card {
             .child(
                 div()
                     .mt(px(3.0))
-                    .text_color(if m.surplus_negative {
-                        t.expense
-                    } else {
-                        t.muted
-                    })
+                    .text_color(surplus_color(t, m.surplus_negative))
                     .child(SharedString::from(m.surplus.clone())),
             )
     });
@@ -2171,6 +2186,32 @@ mod tests {
             col_span,
             row_span,
         }
+    }
+
+    /// #83: o texto pequeno de despesa usa `expense_fg`, e so a despesa mexe na pilula.
+    #[test]
+    fn texto_pequeno_de_despesa_usa_expense_fg() {
+        for t in [Tokens::of(true), Tokens::of(false)] {
+            let (texto, fundo) = pill_colors(t, Tone::Expense);
+            assert_eq!(texto, t.expense_fg);
+            assert_eq!(fundo, t.expense_pill_bg());
+            assert_eq!(surplus_color(t, true), t.expense_fg);
+            // O inverso: mes positivo segue no `muted`, e os outros tons nao mudam.
+            assert_eq!(surplus_color(t, false), t.muted);
+            for tone in [Tone::Income, Tone::Warning, Tone::Neutral] {
+                let cor = tone_color(t, tone);
+                assert_eq!(pill_colors(t, tone), (cor, cor.opacity(0.16)));
+            }
+        }
+        // No claro o fundo da despesa e mais leve que os 16 % dos outros tons.
+        let claro = Tokens::of(false);
+        assert!(claro.expense_pill_bg().a < 0.16);
+        // No escuro nada muda: texto e 16 % de antes.
+        let escuro = Tokens::of(true);
+        assert_eq!(
+            pill_colors(escuro, Tone::Expense),
+            (escuro.expense, escuro.expense.opacity(0.16))
+        );
     }
 
     #[test]

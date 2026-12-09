@@ -61,6 +61,10 @@ pub struct Tokens {
     pub on_highlight_negative: Hsla,
     pub income: Hsla,
     pub expense: Hsla,
+    /// `expense` para TEXTO pequeno (valor do Historico, pilula de delta). No escuro e o proprio
+    /// `expense`; no claro e o `--color-expense-fg` do app (#B5473C, 5,34:1 sobre branco), porque
+    /// o `expense` claro (#D0564A) da so 4,11:1 e o texto pequeno exige 4,5:1 (#83).
+    pub expense_fg: Hsla,
     pub ok: Hsla,
     pub danger: Hsla,
     pub on_danger: Hsla,
@@ -109,6 +113,7 @@ fn dark() -> Tokens {
         on_highlight_negative: rgb(0x8A1F14),
         income: rgb(0x8FD3A8),
         expense: rgb(0xE8806F),
+        expense_fg: rgb(0xE8806F),
         ok: rgb(0x8FD3A8),
         danger: rgb(0xF28B82),
         on_danger: rgb(0x131313),
@@ -153,6 +158,7 @@ fn light() -> Tokens {
         on_highlight_negative: rgb(0x8A1F14),
         income: rgb(0x17663A),
         expense: rgb(0xD0564A),
+        expense_fg: rgb(0xB5473C),
         ok: rgb(0x17663A),
         danger: rgb(0xB3261E),
         on_danger: rgb(0xFFFFFF),
@@ -199,6 +205,14 @@ impl Tokens {
     /// O conjunto do tema efetivo (`ThemeMode::is_dark(system_dark)` ja resolvido).
     pub fn of(is_dark: bool) -> &'static Tokens {
         if is_dark { &DARK } else { &LIGHT }
+    }
+
+    /// Fundo da pilula de despesa (`tone_pill`): o `expense` translucido sobre o card. No escuro,
+    /// os 16 % de sempre. No claro, 8 %: com 16 % o fundo (#F7E4E2 sobre branco) deixava o
+    /// `expense_fg` em 4,37:1; a 8 % o fundo composto fica #FBF1F0 e o texto em 4,84:1
+    /// (cálculo WCAG, conferido em `pilula_de_despesa_passa_de_4_5_nos_dois_temas`).
+    pub fn expense_pill_bg(&self) -> Hsla {
+        self.expense.opacity(if self.dark { 0.16 } else { 0.08 })
     }
 }
 
@@ -290,6 +304,7 @@ mod tests {
             ),
             ("income", |t| t.income, 0x8FD3A8, 0x17663A),
             ("expense", |t| t.expense, 0xE8806F, 0xD0564A),
+            ("expense_fg", |t| t.expense_fg, 0xE8806F, 0xB5473C),
             ("ok", |t| t.ok, 0x8FD3A8, 0x17663A),
             ("danger", |t| t.danger, 0xF28B82, 0xB3261E),
             ("on_danger", |t| t.on_danger, 0x131313, 0xFFFFFF),
@@ -360,6 +375,42 @@ mod tests {
     fn contrast(a: Hsla, b: Hsla) -> f64 {
         let (la, lb) = (luminance(a), luminance(b));
         (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    /// `over` por cima de `under` (alfa de `over`), canal a canal em sRGB como o compositor pinta.
+    fn composite(over: Hsla, under: Hsla) -> Hsla {
+        let (o, u) = (Rgba::from(over), Rgba::from(under));
+        let mix = |a: f32, b: f32| a * o.a + b * (1.0 - o.a);
+        Rgba {
+            r: mix(o.r, u.r),
+            g: mix(o.g, u.g),
+            b: mix(o.b, u.b),
+            a: 1.0,
+        }
+        .into()
+    }
+
+    #[test]
+    fn texto_pequeno_de_despesa_passa_de_4_5_nos_dois_temas() {
+        for t in [&*DARK, &*LIGHT] {
+            let n = if t.dark { "escuro" } else { "claro" };
+            // Valor abaixo de cada mes do Historico: texto 12 px sobre o card.
+            assert!(
+                contrast(t.expense_fg, t.surface) >= 4.5,
+                "expense_fg x surface {n}"
+            );
+            // Pilula de delta: o texto sobre o proprio fundo translucido composto no card.
+            let fundo = composite(t.expense_pill_bg(), t.surface);
+            assert!(
+                contrast(t.expense_fg, fundo) >= 4.5,
+                "expense_fg x pilula {n}"
+            );
+        }
+        // O escuro nao muda: mesmo texto e os 16 % de antes.
+        assert_eq!(DARK.expense_fg, DARK.expense);
+        assert!((DARK.expense_pill_bg().a - 0.16).abs() < 1e-6);
+        // O `expense` puro no claro e o que reprovava: o token novo existe por isso.
+        assert!(contrast(LIGHT.expense, LIGHT.surface) < 4.5);
     }
 
     #[test]

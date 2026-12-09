@@ -1357,7 +1357,7 @@ pub fn consent_dialog(
                     .child(icon(Icon::Info, px(14.0), t.muted))
                     .child(note)
             }))
-            .child(
+            .footer(
                 div()
                     .flex()
                     .items_center()

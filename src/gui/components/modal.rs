@@ -4,6 +4,11 @@
 //! pelo X, pelo clique no scrim e por Esc, sempre chamando o mesmo `on_close`: quem desenha
 //! decide o `Msg` (fechar, voltar um passo, cancelar). O overlay inteiro captura o mouse, para o
 //! clique no scrim nunca "vazar" para um botao da tela por baixo.
+//!
+//! Tres faixas: cabecalho (stepper, X e titulo), corpo (os `child`) e rodape (`footer`). O cartao
+//! nunca passa da altura da janela menos `MARGIN` de cada lado; quando o conteudo nao cabe, so o
+//! corpo rola e o rodape com os botoes continua a vista. Sem isso, num 960x640 o X ia para cima
+//! da barra de titulo e o "Continuar" saia pela borda de baixo, inalcancavel.
 
 use std::rc::Rc;
 
@@ -22,6 +27,9 @@ use crate::gui::theme::Tokens;
 pub const WIDTH: f32 = 520.0;
 pub const RADIUS: f32 = 24.0;
 pub const PADDING: f32 = 28.0;
+/// Folga entre o cartao e a borda da janela, nos quatro lados. Define a altura maxima do cartao
+/// (altura da janela menos duas margens) e impede que ele encoste na barra de titulo.
+pub const MARGIN: f32 = 24.0;
 
 type Close = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
 
@@ -36,6 +44,7 @@ pub struct Modal {
     width: f32,
     focus: Option<FocusHandle>,
     close_focus: Option<FocusHandle>,
+    footer: Option<AnyElement>,
     children: Vec<AnyElement>,
 }
 
@@ -51,6 +60,7 @@ impl Modal {
             width: WIDTH,
             focus: None,
             close_focus: None,
+            footer: None,
             children: Vec::new(),
         }
     }
@@ -94,6 +104,15 @@ impl Modal {
     /// Foco do X ("Fechar e cancelar"): crie com `tab_stop(true)` para o Tab chegar nele.
     pub fn close_focus(mut self, handle: &FocusHandle) -> Modal {
         self.close_focus = Some(handle.clone());
+        self
+    }
+}
+
+impl Modal {
+    /// Faixa fixa embaixo (botoes): fica fora da rolagem, sempre visivel. Os `child` formam o
+    /// corpo, que e o unico que rola quando o cartao nao cabe na janela.
+    pub fn footer(mut self, footer: impl IntoElement) -> Modal {
+        self.footer = Some(footer.into_any_element());
         self
     }
 }
@@ -148,6 +167,21 @@ impl RenderOnce for Modal {
             )
             .child(div().flex_none().child(close));
 
+        let has_body = !self.children.is_empty();
+        let body = div()
+            .id("modal-body")
+            .flex()
+            .flex_col()
+            .gap(px(22.0))
+            // Encolhe antes do cabecalho e do rodape (`flex_none`): sem `min_h_0` o minimo de um
+            // item flex e o conteudo inteiro e a rolagem nunca aparece.
+            .min_h_0()
+            .overflow_y_scroll()
+            // Folga para o anel de foco dos campos nao ser cortado pela rolagem.
+            .p(px(3.0))
+            .m(px(-3.0))
+            .children(self.children);
+
         let dialog = div()
             .id("modal-dialog")
             .role(Role::Dialog)
@@ -156,6 +190,7 @@ impl RenderOnce for Modal {
             .gap(px(22.0))
             .w(px(self.width))
             .max_w_full()
+            .max_h_full()
             .p(px(PADDING))
             .rounded(px(RADIUS))
             .bg(t.surface)
@@ -166,22 +201,33 @@ impl RenderOnce for Modal {
             // O cartao e irmao do scrim: sem `occlude` o clique dentro dele tambem chegaria ao
             // scrim e fecharia o dialogo.
             .occlude()
-            .child(top)
+            .child(top.flex_none())
             .when_some(self.title, |d, title| {
                 d.child(
                     div()
+                        .flex_none()
                         .text_size(px(22.0))
                         .line_height(px(27.5))
                         .font_weight(fonts::weight(600))
                         .child(title),
                 )
             })
-            .children(self.children);
+            .when(has_body, |d| d.child(body))
+            .when_some(self.footer, |d, footer| {
+                d.child(div().flex_none().child(footer))
+            });
+        #[cfg(test)]
+        let dialog = {
+            use gpui::InteractiveElement;
+            dialog.debug_selector(|| "modal-dialog".to_string())
+        };
 
         div()
             .id(self.id)
             .absolute()
             .inset_0()
+            // A margem fica no contêiner: o `max_h_full` do cartao e relativo a area dentro dela.
+            .p(px(MARGIN))
             .flex()
             .items_center()
             .justify_center()
@@ -218,5 +264,77 @@ mod tests {
     #[test]
     fn medidas_do_artboard_remover() {
         assert_eq!((WIDTH, RADIUS, PADDING), (520.0, 24.0, 28.0));
+    }
+
+    // ---- medida ----
+
+    use gpui::{Render, TestAppContext, Window};
+
+    use crate::gui::theme::Tokens;
+
+    /// Janela de 960x640 (o minimo do hub) com um dialogo de corpo `body_h` px de altura.
+    struct Probe {
+        body_h: f32,
+    }
+
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().relative().w(px(960.0)).h(px(640.0)).child(
+                Modal::new("teste-modal", Tokens::of(true))
+                    .title("Remover Lucas do hub?")
+                    .reduce_motion(true)
+                    .child(
+                        div()
+                            .id("corpo-teste")
+                            .h(px(self.body_h))
+                            .debug_selector(|| "corpo-teste".to_string()),
+                    )
+                    .footer(
+                        div()
+                            .h(px(40.0))
+                            .debug_selector(|| "rodape-teste".to_string()),
+                    ),
+            )
+        }
+    }
+
+    fn bounds(body_h: f32) -> (gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>) {
+        let mut cx = TestAppContext::single();
+        let (_view, window) = cx.add_window_view(|_, _| Probe { body_h });
+        window.update(|w, cx| w.draw(cx).clear(cx));
+        (
+            window.debug_bounds("modal-dialog").expect("dialogo"),
+            window.debug_bounds("rodape-teste").expect("rodape"),
+        )
+    }
+
+    #[test]
+    fn dialogo_alto_nao_passa_da_janela_e_o_rodape_fica_a_vista() {
+        let (dialog, footer) = bounds(2000.0);
+        let (top, bottom) = (
+            f32::from(dialog.origin.y),
+            f32::from(dialog.origin.y + dialog.size.height),
+        );
+        assert!(top >= MARGIN - 0.5, "o dialogo sobe demais: {top}");
+        assert!(
+            bottom <= 640.0 - MARGIN + 0.5,
+            "o dialogo desce demais: {bottom}"
+        );
+        let footer_bottom = f32::from(footer.origin.y + footer.size.height);
+        assert!(footer_bottom <= bottom, "o rodape saiu do dialogo");
+        assert_eq!(f32::from(footer.size.height), 40.0, "o rodape encolheu");
+    }
+
+    #[test]
+    fn dialogo_curto_mantem_a_altura_natural() {
+        let (dialog, _) = bounds(100.0);
+        let h = f32::from(dialog.size.height);
+        assert!(h < 640.0 - 2.0 * MARGIN - 100.0, "o dialogo esticou: {h}");
+        // O corpo cabe inteiro: nada de rolagem nem de encolher abaixo dos 100 px.
+        let mut cx = TestAppContext::single();
+        let (_view, window) = cx.add_window_view(|_, _| Probe { body_h: 100.0 });
+        window.update(|w, cx| w.draw(cx).clear(cx));
+        let body = window.debug_bounds("corpo-teste").expect("corpo");
+        assert_eq!(f32::from(body.size.height), 100.0);
     }
 }

@@ -237,7 +237,7 @@ pub fn dialog(
             .close_focus(&focus.close)
             .on_close(move |_, cx| dispatch_later(&close, Msg::CancelRemove, cx))
             .child(body)
-            .child(buttons)
+            .footer(buttons)
             .into_any_element(),
     )
 }

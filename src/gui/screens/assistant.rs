@@ -330,8 +330,16 @@ pub fn setup_dialog(
                     .m(px(-3.0))
                     .child(body),
             )
-            .children(error)
-            .child(footer)
+            // Erro e botoes ficam fora da rolagem do dialogo: o aviso de falha nao pode sumir
+            // para baixo da dobra justo quando a pessoa precisa dele.
+            .footer(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(22.0))
+                    .children(error)
+                    .child(footer),
+            )
             .into_any_element(),
     )
 }
@@ -854,7 +862,7 @@ pub fn envelope_dialog(
                             ),
                     ),
             )
-            .child(
+            .footer(
                 div()
                     .flex()
                     .items_center()

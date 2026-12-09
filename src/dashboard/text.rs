@@ -14,6 +14,20 @@ pub fn join_pt(items: &[String]) -> String {
     }
 }
 
+/// Espaco entre "R$" e o numero sem quebra de linha. Sem ele o "R$" fica no fim de uma linha e o
+/// numero na seguinte ("despesa prevista R$" / "6.936,14"). Troca so o espaco logo depois de
+/// "R$": o formatador de dinheiro (`money.rs`) segue com o espaco comum, que centenas de
+/// textos e testes comparam, e so as frases que a janela quebra em varias linhas passam por aqui.
+pub fn glue_currency(text: &str) -> String {
+    text.replace("R$ ", "R$\u{a0}")
+}
+
+/// "/mês" que nao quebra depois da barra ("(R$ 500,00/" / "mês)"). A barra permite quebra
+/// depois dela e o NBSP nao ajuda (nao ha espaco ali): o U+FEFF (ZWNBSP, classe WJ da quebra de
+/// linha) a proibe, e a Inter do hub tem o glifo, de largura zero. U+2060 nao serve: a fonte nao
+/// o tem.
+pub const PER_MONTH: &str = "/\u{feff}mês";
+
 /// "1 lançamento" / "1.234 lançamentos": milhar com ponto, como o pt-BR do app.
 pub fn plural_pt(n: usize, one: &str, many: &str) -> String {
     format!(
@@ -38,6 +52,23 @@ mod tests {
         assert_eq!(join_pt(&v(&["a", "b"])), "a e b");
         assert_eq!(join_pt(&v(&["a", "b", "c"])), "a, b e c");
         assert_eq!(join_pt(&v(&["a", "b", "c", "d"])), "a, b, c e d");
+    }
+
+    #[test]
+    fn glue_currency_so_troca_o_espaco_depois_do_real() {
+        assert_eq!(
+            glue_currency("Faltam R$ 1.556,90 e R$ •••••, sem R$"),
+            "Faltam R$\u{a0}1.556,90 e R$\u{a0}•••••, sem R$"
+        );
+        assert_eq!(glue_currency("a b"), "a b");
+    }
+
+    #[test]
+    fn por_mes_nao_tem_espaco_para_quebrar() {
+        assert!(!PER_MONTH.contains(char::is_whitespace));
+        assert!(PER_MONTH.starts_with('/'));
+        assert!(PER_MONTH.ends_with("mês"));
+        assert!(PER_MONTH.contains('\u{feff}'));
     }
 
     #[test]

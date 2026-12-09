@@ -16,6 +16,7 @@ use crate::dashboard::money::{Money, format_brl, signed_brl};
 use crate::dashboard::periods::{last_months, month_of, shift_month};
 use crate::dashboard::recurrence::next_month_free;
 use crate::dashboard::reserves::{div_round, emergency_view, ordered};
+use crate::dashboard::text::glue_currency;
 
 pub(super) fn pace(ds: &Dataset, today: &str) -> Option<Finding> {
     let month = month_of(today);
@@ -74,8 +75,8 @@ pub(super) fn forecast(ds: &Dataset, today: &str) -> Option<Finding> {
         title,
         detail: format!(
             "Receita prevista {}, despesa prevista {}, no ritmo atual.",
-            format_brl(f.expected_income_minor),
-            format_brl(f.expected_expense_minor)
+            glue_currency(&format_brl(f.expected_income_minor)),
+            glue_currency(&format_brl(f.expected_expense_minor))
         ),
         action,
         figures: vec![
@@ -629,6 +630,26 @@ mod tests {
             f.action.as_deref().is_some_and(|a| a.contains("por dia")),
             "{f:?}"
         );
+    }
+
+    #[test]
+    fn detalhe_da_previsao_nao_quebra_entre_o_real_e_o_numero() {
+        let ds = Build::default()
+            .tx("R", "income", 300_000, "2026-11-05", None)
+            .tx("D", "expense", 50_000, "2026-11-06", None)
+            .build();
+        let f = forecast(&ds, TODAY).expect("sobra positiva vira achado");
+        assert!(
+            f.detail.contains("despesa prevista R$\u{a0}"),
+            "{}",
+            f.detail
+        );
+        assert!(
+            f.detail.contains("Receita prevista R$\u{a0}"),
+            "{}",
+            f.detail
+        );
+        assert!(!f.detail.contains("R$ "), "{}", f.detail);
     }
 
     #[test]

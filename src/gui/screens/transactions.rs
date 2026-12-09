@@ -732,8 +732,19 @@ fn table(t: &'static Tokens, app: &Model, v: &TransactionsView, focus: &Transact
         )
 }
 
+/// Fundo do chip de categoria.
+fn category_chip_bg(t: &Tokens) -> gpui::Hsla {
+    t.surface_2
+}
+
+/// Fundo da linha em hover. Tem de diferir do chip de categoria: com o mesmo `surface_2` o chip
+/// sumia na linha sob o mouse (#84).
+fn row_hover_bg(t: &Tokens) -> gpui::Hsla {
+    t.divider
+}
+
 fn table_row(t: &'static Tokens, app: &Model, i: usize, row: &ListRow) -> gpui::Stateful<Div> {
-    let hover = t.surface_2;
+    let hover = row_hover_bg(t);
     let dot = row
         .category_color
         .as_deref()
@@ -801,7 +812,7 @@ fn table_row(t: &'static Tokens, app: &Model, i: usize, row: &ListRow) -> gpui::
                     .h(px(26.0))
                     .px(px(10.0))
                     .rounded_full()
-                    .bg(t.surface_2)
+                    .bg(category_chip_bg(t))
                     .text_size(px(12.0))
                     .child(div().size(px(8.0)).flex_none().rounded_full().bg(dot))
                     .child(SharedString::from(row.category_name.clone())),
@@ -923,6 +934,18 @@ mod tests {
 
     use crate::ui_model::app::tests::app_with_fixtures;
     use crate::ui_model::window::Size;
+
+    #[test]
+    fn chip_de_categoria_nao_some_na_linha_em_hover() {
+        for dark in [true, false] {
+            let t = Tokens::of(dark);
+            assert_ne!(
+                category_chip_bg(t),
+                row_hover_bg(t),
+                "dark={dark}: chip e hover com o mesmo fundo"
+            );
+        }
+    }
 
     #[test]
     fn valor_sem_sinal() {

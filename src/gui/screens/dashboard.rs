@@ -276,10 +276,12 @@ fn data(
 
 /// Linha r3 do Dashboard ("Para onde foi", "O que vem", "Recentes", "Pessoas").
 ///
-/// "Para onde foi" e "Recentes" ficam no topo da área (`self_start`) em vez de esticar até a
-/// altura da linha: a grade estica por padrão, e com "O que vem" cheio (18 contas) eles
-/// herdavam a altura dele, com a rosca empurrada para o fim (#59) e a lista seguida de um bloco
-/// vazio (#60). "O que vem" segue esticando: é ele que dá a altura.
+/// Todos os cards da linha esticam até a altura da área (a grade estica por padrão), então as
+/// bordas de baixo dos cards lado a lado coincidem (#87). O conteúdo de cada card fica no topo
+/// (o `Card` é uma coluna `justify_start`): a sobra vai para o fim do card, nunca entre os
+/// blocos. É o que impede de voltar a rosca empurrada para o fim (#59) e a lista seguida de um
+/// bloco vazio no meio (#60), que nasceram de `justify_between`/`flex_1` entre os blocos. Na
+/// coluna da direita só o card de baixo cresce (`flex_1`).
 fn r3(
     t: &'static Tokens,
     desk: &DeskView,
@@ -297,7 +299,7 @@ fn r3(
         .gap(px(20.0))
         .w_full()
         .child(place(
-            where_card(t, &desk.where_it_went).self_start(),
+            where_card(t, &desk.where_it_went),
             cols,
             Area::Where,
             up,
@@ -317,23 +319,23 @@ fn r3(
         // Em 3 colunas "Recentes" e "Pessoas" dividem a coluna da direita. Em células separadas
         // a linha 1 crescia junto com "O que vem" (que ocupa as duas) e o buraco só mudava de
         // lugar: de dentro de Recentes para entre os dois cards. Empilhados numa coluna só, um
-        // segue o outro e a sobra fica embaixo.
+        // segue o outro e a sobra fica no fim de "Pessoas" (`flex_1`), que fecha a coluna junto
+        // com os vizinhos (#87).
         Some(people) if cols == 3 => r3.child(place(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(20.0))
                 .min_w_0()
-                .self_start()
                 .child(recent)
-                .child(people_card(t, people, narrow, state, &focus.people)),
+                .child(people_card(t, people, narrow, state, &focus.people).flex_1()),
             cols,
             Area::Recent,
             up,
             false,
         )),
         Some(people) => r3
-            .child(place(recent.self_start(), cols, Area::Recent, up, pe))
+            .child(place(recent, cols, Area::Recent, up, pe))
             .child(place(
                 people_card(t, people, narrow, state, &focus.people),
                 cols,
@@ -341,7 +343,7 @@ fn r3(
                 up,
                 pe,
             )),
-        None => r3.child(place(recent.self_start(), cols, Area::Recent, up, pe)),
+        None => r3.child(place(recent, cols, Area::Recent, up, pe)),
     }
 }
 
@@ -816,18 +818,21 @@ fn due_row(t: &'static Tokens, i: usize, d: &DeskDue) -> Div {
 }
 
 fn upcoming_card(t: &'static Tokens, u: &DeskUpcoming) -> Card {
-    let mut card = Card::new(t).gap(px(16.0)).min_w_0().child(card_header(
-        t,
-        Icon::Calendar,
-        &u.title,
-        Some(
-            div()
-                .text_size(px(13.0))
-                .text_color(t.muted)
-                .child(SharedString::from(u.window.clone()))
-                .into_any_element(),
-        ),
-    ));
+    let mut card = mark_card(Card::new(t), "vem-card")
+        .gap(px(16.0))
+        .min_w_0()
+        .child(card_header(
+            t,
+            Icon::Calendar,
+            &u.title,
+            Some(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(t.muted)
+                    .child(SharedString::from(u.window.clone()))
+                    .into_any_element(),
+            ),
+        ));
     if let Some(empty) = &u.empty {
         return card.child(empty_line(t, empty));
     }
@@ -2556,15 +2561,17 @@ mod tests {
         focus: DashboardFocus,
         desk: DeskView,
         cols: u8,
+        /// Largura da área de conteúdo (a tela real tira a barra lateral e o respiro da janela).
+        width: f32,
     }
 
     impl Render for R3Probe {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-            div().w(px(1100.0)).child(r3(
+            div().w(px(self.width)).child(r3(
                 Tokens::of(true),
                 &self.desk,
                 self.cols,
-                false,
+                show_narrow_blocks(self.cols),
                 &self.state,
                 &self.focus,
             ))
@@ -2573,6 +2580,12 @@ mod tests {
 
     /// "O que vem" alto ao lado de "Para onde foi" e de "Recentes" com 3 itens (#59, #60).
     fn desk_r3() -> DeskView {
+        desk_r3_with(12, true, true)
+    }
+
+    /// A linha r3 com `contas` itens em "O que vem", com ou sem "O que vem" (mês fechado) e com
+    /// ou sem "Pessoas".
+    fn desk_r3_with(contas: usize, upcoming: bool, people: bool) -> DeskView {
         let slice = |n: &str| crate::dashboard::desk::DeskSlice {
             key: n.into(),
             name: n.into(),
@@ -2607,11 +2620,11 @@ mod tests {
                 slices: vec![slice("Mercado"), slice("Casa")],
                 ..DeskWhere::default()
             },
-            upcoming: Some(DeskUpcoming {
+            upcoming: upcoming.then(|| DeskUpcoming {
                 title: "O que vem".into(),
                 window: "Próximos 15 dias".into(),
-                caption: "previstos em 12 contas".into(),
-                items: (0..12).map(due).collect(),
+                caption: format!("previstos em {contas} contas"),
+                items: (0..contas).map(due).collect(),
                 ..DeskUpcoming::default()
             }),
             recent: DeskRecent {
@@ -2620,7 +2633,7 @@ mod tests {
                 lines: (0..3).map(line).collect(),
                 ..DeskRecent::default()
             },
-            people: Some(DeskPeople {
+            people: people.then(|| DeskPeople {
                 title: "Pessoas".into(),
                 subtitle: "Gasto por pessoa".into(),
                 rows: ["Ana", "Rafael"]
@@ -2642,40 +2655,104 @@ mod tests {
         }
     }
 
+    /// Largura da área de conteúdo para uma janela (barra lateral e respiro do `root`).
+    fn content_width(window: f32) -> f32 {
+        use crate::gui::shell::sidebar::{RAIL_WIDTH, WIDTH};
+        let side = if crate::ui_model::shell::is_rail(window) {
+            RAIL_WIDTH
+        } else {
+            WIDTH
+        };
+        window - side - 2.0 * crate::gui::root::CONTENT_PAD_X
+    }
+
+    fn bottom(b: gpui::Bounds<gpui::Pixels>) -> f32 {
+        f32::from(b.origin.y + b.size.height)
+    }
+
+    /// #87 (e #59/#60): os cards lado a lado da linha r3 terminam na mesma altura (diferença
+    /// 0 px), em 3 e 2 colunas, com 3, 10 e 18 contas, com e sem "Pessoas" e com o mês fechado
+    /// (sem "O que vem"); e o esticar não volta os defeitos de antes: a rosca fica colada no
+    /// título, a lista de "Recentes" não ganha vazio entre itens e os dois cards da coluna da
+    /// direita ficam um logo abaixo do outro (só o gap de 20 px entre eles).
     #[test]
-    fn rosca_e_recentes_nao_esticam_ate_o_que_vem() {
-        for cols in [3u8, 2] {
-            let mut cx = TestAppContext::single();
-            let state = cx.new(|_| HubState::new(with_data()));
-            let desk = desk_r3();
-            let (_view, window) = cx.add_window_view(|_, cx| R3Probe {
-                state,
-                focus: DashboardFocus::new(cx),
-                desk,
-                cols,
-            });
-            window.update(|w, cx| w.draw(cx).clear(cx));
-            let mut b = |n: &'static str| window.debug_bounds(n).unwrap_or_else(|| panic!("{n}"));
-            let (cab, rosca) = (b("onde-cabecalho"), b("onde-rosca"));
-            let folga = f32::from(rosca.origin.y - (cab.origin.y + cab.size.height));
-            assert!(
-                folga <= 18.5,
-                "{cols} colunas: rosca descolada do titulo ({folga})"
-            );
-            let (card, lista) = (b("recentes-card"), b("recentes-lista"));
-            let sobra = f32::from(
-                (card.origin.y + card.size.height) - (lista.origin.y + lista.size.height),
-            );
-            assert!(
-                sobra <= 24.5,
-                "{cols} colunas: Recentes com vazio ({sobra})"
-            );
-            let pessoas = b("pessoas-card");
-            let entre = f32::from(pessoas.origin.y - (card.origin.y + card.size.height));
-            assert!(
-                entre <= 20.5,
-                "{cols} colunas: buraco entre Recentes e Pessoas ({entre})"
-            );
+    fn cards_da_linha_r3_terminam_na_mesma_altura() {
+        for window in [1440.0_f32, 1180.0, 960.0] {
+            let cols = columns(window);
+            for (contas, upcoming, people) in [
+                (3, true, true),
+                (10, true, true),
+                (18, true, true),
+                (3, true, false),
+                (18, true, false),
+                (12, false, true),
+                (12, false, false),
+            ] {
+                let tag = format!(
+                    "{window} px ({cols} col), {contas} contas, vem={upcoming}, pessoas={people}"
+                );
+                let mut cx = TestAppContext::single();
+                let state = cx.new(|_| HubState::new(with_data()));
+                let desk = desk_r3_with(contas, upcoming, people);
+                let (_view, win) = cx.add_window_view(|_, cx| R3Probe {
+                    state,
+                    focus: DashboardFocus::new(cx),
+                    desk,
+                    cols,
+                    width: content_width(window),
+                });
+                win.update(|w, cx| w.draw(cx).clear(cx));
+                let mut get =
+                    |n: &'static str| win.debug_bounds(n).unwrap_or_else(|| panic!("{tag}: {n}"));
+                let onde = get("onde-card");
+                let recentes = get("recentes-card");
+                let pessoas = people.then(|| get("pessoas-card"));
+                let vem = upcoming.then(|| get("vem-card"));
+                let eq = |a: f32, b: f32, what: &str| {
+                    assert!((a - b).abs() < 0.01, "{tag}: {what} ({a} != {b})");
+                };
+                if cols == 3 {
+                    // Coluna da direita: o último card dela fecha junto com os vizinhos.
+                    let fim_direita = bottom(pessoas.unwrap_or(recentes));
+                    eq(
+                        bottom(onde),
+                        fim_direita,
+                        "Para onde foi x coluna da direita",
+                    );
+                    if let Some(vem) = vem {
+                        eq(bottom(onde), bottom(vem), "Para onde foi x O que vem");
+                    }
+                    if let Some(p) = pessoas {
+                        // Sem buraco: Pessoas começa 20 px (o gap) abaixo de Recentes.
+                        eq(
+                            f32::from(p.origin.y),
+                            bottom(recentes) + GRID_GAP,
+                            "buraco entre Recentes e Pessoas",
+                        );
+                    }
+                } else {
+                    // 2 colunas: linha 1 = Para onde foi + O que vem; linha 2 = Recentes + Pessoas.
+                    if let Some(vem) = vem {
+                        eq(bottom(onde), bottom(vem), "Para onde foi x O que vem");
+                    }
+                    if let Some(p) = pessoas {
+                        eq(bottom(recentes), bottom(p), "Recentes x Pessoas");
+                    }
+                }
+                // O conteúdo não se move: a rosca fica logo abaixo do título e a lista de
+                // Recentes termina no fim da lista (a sobra é do card, não do meio).
+                let (cab, rosca) = (get("onde-cabecalho"), get("onde-rosca"));
+                let folga = f32::from(rosca.origin.y - (cab.origin.y + cab.size.height));
+                assert!(folga <= 18.5, "{tag}: rosca descolada do titulo ({folga})");
+                let lista = get("recentes-lista");
+                let por_linha = (bottom(lista) - f32::from(lista.origin.y)) / 3.0;
+                assert!(
+                    por_linha > 0.0 && por_linha < 120.0,
+                    "{tag}: lista de Recentes"
+                );
+                let topo_lista = f32::from(lista.origin.y) - f32::from(recentes.origin.y);
+                assert!(topo_lista < 80.0, "{tag}: lista de Recentes longe do topo");
+            }
         }
     }
 
@@ -2692,6 +2769,7 @@ mod tests {
                 focus: DashboardFocus::new(cx),
                 desk,
                 cols,
+                width: 1100.0,
             });
             window.update(|w, cx| w.draw(cx).clear(cx));
             let mut b = |n: &'static str| window.debug_bounds(n).unwrap_or_else(|| panic!("{n}"));

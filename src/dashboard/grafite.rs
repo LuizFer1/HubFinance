@@ -784,23 +784,35 @@ fn how_am_i(ds: &Dataset, today: &str, month: &str, m: Money) -> HowAmI {
     let outlook = match &fc {
         Some(f) => {
             let rounded = round_to_tens(f.expected_surplus_minor);
+            // Os gastos únicos ficaram fora da média: a frase diz de onde vem a conta, com o
+            // mesmo texto do app (homefinance#153), senão o painel parece esquecer o aluguel.
+            let left_out = if f.one_off_minor > 0 {
+                format!(
+                    " (sem contar {} de gastos únicos)",
+                    m.whole(f.one_off_minor)
+                )
+            } else {
+                String::new()
+            };
             Some(match rounded.cmp(&0) {
                 std::cmp::Ordering::Less => Line {
                     text: format!(
-                        "Vão faltar ~{} no fim do mês, se continuar no ritmo atual",
+                        "Vão faltar ~{} no fim do mês, se continuar no ritmo atual{left_out}",
                         m.whole(rounded)
                     ),
                     tone: Tone::Warning,
                 },
                 std::cmp::Ordering::Greater => Line {
                     text: format!(
-                        "Vão sobrar ~{} no fim do mês, se continuar no ritmo atual",
+                        "Vão sobrar ~{} no fim do mês, se continuar no ritmo atual{left_out}",
                         m.whole(rounded)
                     ),
                     tone: Tone::Income,
                 },
                 std::cmp::Ordering::Equal => Line {
-                    text: "Deve fechar perto do zero, se continuar no ritmo atual".to_string(),
+                    text: format!(
+                        "Deve fechar perto do zero, se continuar no ritmo atual{left_out}"
+                    ),
                     tone: Tone::Neutral,
                 },
             })
@@ -847,8 +859,13 @@ fn how_am_i(ds: &Dataset, today: &str, month: &str, m: Money) -> HowAmI {
     });
     let casual_average = fc.as_ref().map(|f| {
         format!(
-            "Sua média até aqui: ~{} por dia no gasto do dia a dia (avulso)",
-            m.whole(f.casual_daily_minor)
+            "Sua média até aqui: ~{} por dia no gasto do dia a dia (avulso{})",
+            m.whole(f.casual_daily_minor),
+            if f.one_off_minor > 0 {
+                ", sem os gastos únicos"
+            } else {
+                ""
+            }
         )
     });
     let savings = savings_rate(t.income_minor, t.expense_minor).map(|rate| Savings {
@@ -1788,7 +1805,8 @@ mod tests {
     use crate::dashboard::dataset::{BOOKS, PAYMENT_METHODS, RESERVES, TRANSACTIONS};
     use crate::dashboard::money::leaks;
     use crate::dashboard::{
-        GRAFITE_TODAY, GrafiteRow, dataset_from, dataset_of, fixtures_grafite, grafite_rows,
+        GRAFITE_TODAY, GrafiteRow, ONE_OFF_TODAY, dataset_from, dataset_of, fixtures_grafite,
+        fixtures_one_off, grafite_rows,
     };
 
     fn nov() -> GrafiteView {
@@ -2192,6 +2210,71 @@ mod tests {
             c.reserves_line.as_deref(),
             Some("R$ 200 saíram das reservas neste mês")
         );
+    }
+
+    /// homefinance#153: aluguel e mensalidade lancados como despesa comum nao viram "vao faltar".
+    /// O texto e o do app (`ForecastLine` e `ZeroBox`).
+    #[test]
+    fn frase_da_previsao_diz_o_que_ficou_fora_da_media() {
+        let v = build_grafite(
+            &fixtures_one_off(),
+            ONE_OFF_TODAY,
+            "2026-12",
+            Book::Personal,
+            false,
+        );
+        let c = &v.how_am_i;
+        // Sobra 162311 ~ R$ 1.620; unicos 309900 -> R$ 3.099.
+        assert_eq!(
+            c.outlook,
+            Some(Line {
+                text: "Vão sobrar ~R$ 1.620 no fim do mês, se continuar no ritmo atual \
+                       (sem contar R$ 3.099 de gastos únicos)"
+                    .into(),
+                tone: Tone::Income,
+            })
+        );
+        // A media segue sem os unicos: round(37100 / 9) = 4122 ~ R$ 41.
+        assert_eq!(
+            c.casual_average.as_deref(),
+            Some(
+                "Sua média até aqui: ~R$ 41 por dia no gasto do dia a dia \
+                 (avulso, sem os gastos únicos)"
+            )
+        );
+        // A despesa lancada continua com tudo.
+        assert_eq!(c.expense.value, "R$ 3.470,00");
+        // Sobra de 162311 em 600000: round(27,05) = 27%.
+        assert_eq!(
+            c.savings
+                .as_ref()
+                .and_then(|s| s.pace.as_ref())
+                .map(|p| p.text.as_str()),
+            Some("no ritmo atual, ~27%")
+        );
+
+        // Oculto mascara o valor do que ficou de fora, sem digito.
+        let hidden = build_grafite(
+            &fixtures_one_off(),
+            ONE_OFF_TODAY,
+            "2026-12",
+            Book::Personal,
+            true,
+        );
+        let text = hidden.how_am_i.outlook.expect("frase").text;
+        assert!(
+            text.ends_with("(sem contar R$ ••••• de gastos únicos)"),
+            "{text}"
+        );
+        assert_eq!(leaks(&text), None);
+    }
+
+    /// Inverso: sem gasto unico a frase fica como era, sem complemento.
+    #[test]
+    fn frase_da_previsao_sem_gasto_unico_nao_ganha_complemento() {
+        let c = nov().how_am_i;
+        assert!(!c.outlook.expect("frase").text.contains("gastos únicos"));
+        assert!(!c.casual_average.expect("media").contains("gastos únicos"));
     }
 
     #[test]

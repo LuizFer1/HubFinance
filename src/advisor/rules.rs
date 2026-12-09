@@ -12,7 +12,7 @@ use crate::dashboard::budgets::{BudgetLevel, budget_report};
 use crate::dashboard::cards::upcoming_invoices;
 use crate::dashboard::dataset::Dataset;
 use crate::dashboard::insights::{self, SURPLUS_MONTHS};
-use crate::dashboard::money::{Money, format_brl, signed_brl};
+use crate::dashboard::money::{Money, format_brl, signed_brl, whole_brl};
 use crate::dashboard::periods::{last_months, month_of, shift_month};
 use crate::dashboard::recurrence::next_month_free;
 use crate::dashboard::reserves::{div_round, emergency_view, ordered};
@@ -69,12 +69,22 @@ pub(super) fn forecast(ds: &Dataset, today: &str) -> Option<Finding> {
         ),
         std::cmp::Ordering::Equal => return None,
     };
+    // Gasto único (aluguel lançado como despesa comum) fica fora da média, mas a frase diz o que
+    // ficou de fora, como no app (homefinance#153): sem isso o achado parece esquecer a conta.
+    let left_out = if f.one_off_minor > 0 {
+        format!(
+            " (sem contar {} de gastos únicos)",
+            glue_currency(&whole_brl(f.one_off_minor))
+        )
+    } else {
+        String::new()
+    };
     Some(Finding {
         kind: FindingKind::Forecast,
         severity,
         title,
         detail: format!(
-            "Receita prevista {}, despesa prevista {}, no ritmo atual.",
+            "Receita prevista {}, despesa prevista {}, no ritmo atual{left_out}.",
             glue_currency(&format_brl(f.expected_income_minor)),
             glue_currency(&format_brl(f.expected_expense_minor))
         ),
@@ -650,6 +660,35 @@ mod tests {
             f.detail
         );
         assert!(!f.detail.contains("R$ "), "{}", f.detail);
+    }
+
+    /// homefinance#153: o aluguel avulso nao gera "faltar"; o achado vira bom sinal e diz o que
+    /// ficou fora da media, com o mesmo texto do app.
+    #[test]
+    fn previsao_com_gasto_unico_nao_falta_e_diz_o_que_ficou_fora() {
+        let ds = crate::dashboard::fixtures_one_off();
+        let f = forecast(&ds, crate::dashboard::ONE_OFF_TODAY).expect("sobra positiva");
+        assert_eq!(
+            (f.kind, f.severity),
+            (FindingKind::Forecast, Severity::GoodSign)
+        );
+        assert_eq!(f.title, "Previsão: sobrar ~R$ 1.620,00 no fim do mês");
+        assert_eq!(f.impact_minor, 162_000);
+        assert!(
+            f.detail
+                .ends_with("no ritmo atual (sem contar R$\u{a0}3.099 de gastos únicos)."),
+            "{}",
+            f.detail
+        );
+        // Sem a regra seria "faltar": esta frase nao pode aparecer.
+        assert!(!f.title.contains("faltar"), "{}", f.title);
+    }
+
+    #[test]
+    fn previsao_sem_gasto_unico_mantem_o_detalhe_de_antes() {
+        let f = forecast(&fixtures_grafite(), GRAFITE_TODAY).expect("achado");
+        assert!(f.detail.ends_with("no ritmo atual."), "{}", f.detail);
+        assert!(!f.detail.contains("gastos únicos"), "{}", f.detail);
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub mod periods;
 pub mod recurrence;
 pub mod reserves;
 pub mod schedule;
+pub mod text;
 pub mod view;
 
 /// Dataset montado de linhas JSON pelo `apply` de verdade: os vetores portados do app passam

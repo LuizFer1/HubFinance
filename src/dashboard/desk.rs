@@ -182,8 +182,13 @@ pub struct DeskEmergency {
     pub fill: f32,
     /// "Reserva de emergência" com o saldo.
     pub balance: LabeledValue,
-    /// "Custo essencial médio" com "R$ 5.420,00/mês"; `None` sem custo.
+    /// "Custo essencial médio" com "R$ 5.420,00" (o "/mês" vai em `essential_suffix`); `None`
+    /// sem custo.
     pub essential: Option<LabeledValue>,
+    /// "/mês": separado do valor para a linha passar pelo mesmo `Money` das outras duas. Colado
+    /// no valor ("R$ •••••/mês"), o texto deixava de ser só pontos e o "R$" ficava em tamanho
+    /// cheio com os valores ocultos.
+    pub essential_suffix: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -731,12 +736,11 @@ fn reserve_card(ds: &Dataset, today: &str, month: &str, m: Money) -> DeskReserve
             reached,
             fill: frac(v.balance_minor, v.goal_minor),
             balance: lv("Reserva de emergência", m.brl(v.balance_minor)),
-            essential: v.cost.as_ref().map(|c| {
-                lv(
-                    "Custo essencial médio",
-                    format!("{}/mês", m.brl(c.total_minor)),
-                )
-            }),
+            essential: v
+                .cost
+                .as_ref()
+                .map(|c| lv("Custo essencial médio", m.brl(c.total_minor))),
+            essential_suffix: "/mês".to_string(),
         }
     });
     let total = reserves::totals(ds, std::slice::from_ref(&current)).total_minor;
@@ -1523,7 +1527,9 @@ mod tests {
         // 350 / (6 x 2.500 = 15.000) = 0,0233.
         assert!((e.fill - 0.023_333).abs() < 1e-4);
         assert_eq!(e.balance.value, "R$ 350,00");
-        assert_eq!(e.essential.expect("custo").value, "R$ 2.500,00/mês");
+        let essential = e.essential.expect("custo");
+        assert_eq!(essential.value, "R$ 2.500,00");
+        assert_eq!(e.essential_suffix, "/mês");
         // Todas as reservas vivas: emergência 550 + 100 - 300 = 350 e a caixinha Casamento
         // com 150 -> 500.
         assert_eq!(r.total.value, "R$ 500,00");
@@ -1540,6 +1546,25 @@ mod tests {
     /// da receita no mesmo mês.
     /// #84 item 9: a unidade da cobertura segue a regra da Analise ("mês" abaixo de 2,0), nao so
     /// o "1,0" exato: "1,1 meses" no Dashboard contra "1,1 mês" na Analise era o defeito.
+    /// #84 item 13: com os valores ocultos as tres linhas do card Reserva sao so a mascara (o
+    /// `Money` encolhe o "R$" dela); o "/mês" mora fora do valor.
+    #[test]
+    fn custo_essencial_oculto_e_so_a_mascara_com_o_sufixo_a_parte() {
+        use crate::dashboard::money::MASK;
+        let rows = vec![(
+            dataset::RESERVES,
+            "RE".to_string(),
+            json!({ "kind": "emergency", "name": "Reserva", "icon": "lifebuoy",
+                    "color": "violet", "multiple": 1, "essentialOverrideMinor": 100_000 }),
+        )];
+        let v = build_desk(&dataset_from(rows), None, GRAFITE_TODAY, "2026-11", true);
+        let e = v.reserve.emergency.expect("emergencia");
+        assert_eq!(e.balance.value, MASK);
+        assert_eq!(v.reserve.total.value, MASK);
+        assert_eq!(e.essential.expect("custo").value, MASK);
+        assert_eq!(e.essential_suffix, "/mês");
+    }
+
     #[test]
     fn unidade_da_cobertura_e_singular_abaixo_de_dois_meses() {
         for (deposit, coverage, unit) in [

@@ -1831,16 +1831,16 @@ fn reserve_card(
         };
         tone_pill(t, tone, e.headline.clone(), lead).into_any_element()
     });
-    let mut rows: Vec<(&'static str, &LabeledValue)> = Vec::new();
+    let mut rows: Vec<(&'static str, &LabeledValue, &str)> = Vec::new();
     let mut card = mark_card(Card::new(t), "reserva-card")
         .gap(px(18.0))
         .min_w_0()
         .child(card_header(t, Icon::Shield, &r.title, pill));
     if let Some(e) = &r.emergency {
         card = card.child(emergency_block(t, e));
-        rows.push(("res-saldo", &e.balance));
+        rows.push(("res-saldo", &e.balance, ""));
         if let Some(essential) = &e.essential {
-            rows.push(("res-essencial", essential));
+            rows.push(("res-essencial", essential, e.essential_suffix.as_str()));
         }
     } else if let Some(text) = &r.empty {
         card = card.child(
@@ -1850,15 +1850,15 @@ fn reserve_card(
                 .child(SharedString::from(text.clone())),
         );
     }
-    rows.push(("res-total", &r.total));
+    rows.push(("res-total", &r.total, ""));
     if let Some(flow) = r.month_flow.as_ref().filter(|_| narrow) {
-        rows.push(("res-fluxo", flow));
+        rows.push(("res-fluxo", flow, ""));
     }
     card.child(
-        div()
-            .flex()
-            .flex_col()
-            .children(rows.into_iter().map(|(id, item)| value_row(t, id, item))),
+        div().flex().flex_col().children(
+            rows.into_iter()
+                .map(|(id, item, suffix)| value_row(t, id, item, suffix)),
+        ),
     )
     .child(div().mt_auto().child(link(
         t,
@@ -1909,7 +1909,10 @@ fn emergency_block(t: &'static Tokens, e: &DeskEmergency) -> Div {
 }
 
 /// Linha "rótulo ........ valor" com filete em cima (lista da Reserva).
-fn value_row(t: &'static Tokens, id: &'static str, item: &LabeledValue) -> Div {
+///
+/// `suffix` ("/mês") vem separado do valor: o `Money` reconhece a máscara só quando o corpo são
+/// pontos, e com o sufixo colado o "R$" da linha ficava em tamanho cheio com os valores ocultos.
+fn value_row(t: &'static Tokens, id: &'static str, item: &LabeledValue, suffix: &str) -> Div {
     div()
         .flex()
         .items_center()
@@ -1928,8 +1931,18 @@ fn value_row(t: &'static Tokens, id: &'static str, item: &LabeledValue) -> Div {
         )
         .child(mark(
             div()
+                .flex()
                 .flex_none()
-                .child(Money::new(id, item.value.clone(), 13.0, t).weight(600)),
+                .items_baseline()
+                .child(Money::new(id, item.value.clone(), 13.0, t).weight(600))
+                .when(!suffix.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(fonts::weight(600))
+                            .child(SharedString::from(suffix.to_string())),
+                    )
+                }),
             id,
         ))
 }
@@ -2904,7 +2917,8 @@ mod tests {
                 caption: "de custo essencial guardados · meta: 6 meses".into(),
                 fill: 0.5,
                 balance: lv("Reserva de emergência", "R$ 12.345,67"),
-                essential: Some(lv("Custo essencial médio", "R$ 2.030,35/mês")),
+                essential: Some(lv("Custo essencial médio", "R$ 2.030,35")),
+                essential_suffix: "/mês".into(),
                 ..DeskEmergency::default()
             }),
             total: lv("Total separado", "R$ 123.456,78"),

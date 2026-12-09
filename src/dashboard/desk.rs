@@ -171,7 +171,7 @@ pub struct DeskEmergency {
     pub headline: String,
     /// "6,2" ou "—".
     pub coverage: String,
-    /// "meses" ("mês" só em "1,0").
+    /// "mês" abaixo de 2,0 ("1,1 mês"), "meses" de 2,0 em diante.
     pub unit: String,
     /// "de custo essencial guardados · meta: 6 meses".
     pub caption: String,
@@ -717,12 +717,7 @@ fn reserve_card(ds: &Dataset, today: &str, month: &str, m: Money) -> DeskReserve
                 "Ainda não coberta"
             }
             .to_string(),
-            unit: if v.coverage_label == "1,0" {
-                "mês"
-            } else {
-                "meses"
-            }
-            .to_string(),
+            unit: v.coverage_unit().to_string(),
             caption: if v.cost.is_some() {
                 format!(
                     "de custo essencial guardados · meta: {} {}",
@@ -1543,6 +1538,37 @@ mod tests {
 
     /// Estado principal do design: reserva coberta, mês com guardado positivo e despesa acima
     /// da receita no mesmo mês.
+    /// #84 item 9: a unidade da cobertura segue a regra da Analise ("mês" abaixo de 2,0), nao so
+    /// o "1,0" exato: "1,1 meses" no Dashboard contra "1,1 mês" na Analise era o defeito.
+    #[test]
+    fn unidade_da_cobertura_e_singular_abaixo_de_dois_meses() {
+        for (deposit, coverage, unit) in [
+            (100_000, "1,0", "mês"),
+            (110_000, "1,1", "mês"),
+            (190_000, "1,9", "mês"),
+            (200_000, "2,0", "meses"),
+            (350_000, "3,5", "meses"),
+        ] {
+            let rows = vec![
+                (
+                    dataset::RESERVES,
+                    "RE".to_string(),
+                    json!({ "kind": "emergency", "name": "Reserva", "icon": "lifebuoy",
+                            "color": "violet", "multiple": 1, "essentialOverrideMinor": 100_000 }),
+                ),
+                (
+                    dataset::RESERVE_MOVEMENTS,
+                    "MV".to_string(),
+                    json!({ "reserveId": "RE", "amountMinor": deposit, "occurredOn": "2026-11-06",
+                            "userId": "UL", "recurring": false }),
+                ),
+            ];
+            let v = build_desk(&dataset_from(rows), None, GRAFITE_TODAY, "2026-11", false);
+            let e = v.reserve.emergency.expect("emergencia");
+            assert_eq!((e.coverage.as_str(), e.unit.as_str()), (coverage, unit));
+        }
+    }
+
     #[test]
     fn reserva_coberta_guardado_positivo_e_despesa_acima_da_receita() {
         let mut rows = vec![(

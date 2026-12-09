@@ -28,6 +28,13 @@ pub fn glue_currency(text: &str) -> String {
 /// o tem.
 pub const PER_MONTH: &str = "/\u{feff}mês";
 
+/// "mês" abaixo de 2 e "meses" de 2 em diante, em décimos de mês (como o pt-BR fala: "1,1 mês",
+/// "2,0 meses"). Regra única do Dashboard, da Análise e das Reservas: o Dashboard dizia "1,1
+/// meses" e a Análise "1,1 mês" para o mesmo número.
+pub fn months_unit(tenths: u64) -> &'static str {
+    if tenths < 20 { "mês" } else { "meses" }
+}
+
 /// "1 lançamento" / "1.234 lançamentos": milhar com ponto, como o pt-BR do app.
 pub fn plural_pt(n: usize, one: &str, many: &str) -> String {
     format!(
@@ -69,6 +76,16 @@ mod tests {
         assert!(PER_MONTH.starts_with('/'));
         assert!(PER_MONTH.ends_with("mês"));
         assert!(PER_MONTH.contains('\u{feff}'));
+    }
+
+    #[test]
+    fn months_unit_e_singular_abaixo_de_dois() {
+        assert_eq!(months_unit(0), "mês");
+        assert_eq!(months_unit(10), "mês");
+        assert_eq!(months_unit(11), "mês");
+        assert_eq!(months_unit(19), "mês");
+        assert_eq!(months_unit(20), "meses");
+        assert_eq!(months_unit(35), "meses");
     }
 
     #[test]

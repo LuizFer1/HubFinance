@@ -552,7 +552,12 @@ fn covered_block(t: &'static Tokens, e: &EmergencyView, v: &ReservesView) -> Div
                                 .font_weight(fonts::weight(600))
                                 .child(SharedString::from(e.coverage_label.clone())),
                         )
-                        .child(div().text_size(px(12.0)).text_color(t.muted).child("meses")),
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(t.muted)
+                                .child(e.coverage_unit()),
+                        ),
                 ),
         )
         .child(

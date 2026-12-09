@@ -593,19 +593,20 @@ fn where_card(t: &'static Tokens, w: &DeskWhere) -> Card {
         .map(|s| (f64::from(s.share) * 10_000.0).round() as i64)
         .collect();
     let colors: Vec<Hsla> = w.slices.iter().map(|s| token(t, &s.color)).collect();
-    let center = div()
-        .absolute()
-        .size_full()
+    // Âncora explícita: um absoluto sem inset fica na posição estática (depois da `Donut`, que
+    // está no fluxo) e o total aparecia ~190 px abaixo, sobre a legenda (#75).
+    let center = mark(div().absolute().top_0().left_0().size_full(), "onde-centro")
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
         .gap(px(4.0))
-        .children(
-            w.total
-                .as_ref()
-                .map(|total| Money::new("onde-total", big_text(total), 20.0, t)),
-        )
+        .children(w.total.as_ref().map(|total| {
+            mark(
+                div().child(Money::new("onde-total", big_text(total), 20.0, t)),
+                "onde-total",
+            )
+        }))
         .child(
             div()
                 .text_size(px(12.0))
@@ -2592,6 +2593,46 @@ mod tests {
             assert!(
                 entre <= 20.5,
                 "{cols} colunas: buraco entre Recentes e Pessoas ({entre})"
+            );
+        }
+    }
+
+    /// #75: o total da rosca fica dentro do quadrado de 200 px dela (e, portanto, não cobre a
+    /// legenda, que vem depois). Sem âncora o absoluto caía depois da `Donut`, ~190 px abaixo.
+    #[test]
+    fn total_da_rosca_fica_dentro_do_anel() {
+        for cols in [3u8, 2, 1] {
+            let mut cx = TestAppContext::single();
+            let state = cx.new(|_| HubState::new(with_data()));
+            let desk = desk_r3();
+            let (_view, window) = cx.add_window_view(|_, cx| R3Probe {
+                state,
+                focus: DashboardFocus::new(cx),
+                desk,
+                cols,
+            });
+            window.update(|w, cx| w.draw(cx).clear(cx));
+            let mut b = |n: &'static str| window.debug_bounds(n).unwrap_or_else(|| panic!("{n}"));
+            let (rosca, centro, total) = (b("onde-rosca"), b("onde-centro"), b("onde-total"));
+            assert_eq!(rosca.size.width, px(200.0), "{cols} colunas");
+            assert_eq!(rosca.size.height, px(200.0), "{cols} colunas");
+            assert_eq!(
+                centro.origin, rosca.origin,
+                "{cols} colunas: centro fora do anel"
+            );
+            assert_eq!(centro.size, rosca.size, "{cols} colunas");
+            assert!(
+                total.origin.x >= rosca.origin.x
+                    && total.origin.y >= rosca.origin.y
+                    && total.origin.x + total.size.width <= rosca.origin.x + rosca.size.width
+                    && total.origin.y + total.size.height <= rosca.origin.y + rosca.size.height,
+                "{cols} colunas: total {total:?} fora da rosca {rosca:?}"
+            );
+            // O total fica no meio do anel (centro do quadrado, com a legenda do total abaixo).
+            let meio = rosca.origin.y + rosca.size.height / 2.0;
+            assert!(
+                (total.origin.y - meio).abs() < px(40.0),
+                "{cols} colunas: total longe do meio do anel"
             );
         }
     }

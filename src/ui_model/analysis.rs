@@ -909,6 +909,16 @@ impl FindingFilter {
         }
     }
 
+    /// Rotulo curto, para o filtro caber numa linha so quando o painel de achados e estreito
+    /// (960 px de janela: 352 px uteis): so "Bons sinais" encurta, o resto ja e curto. O nome
+    /// acessivel segue o `label`.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            FindingFilter::Only(Severity::GoodSign) => "Bons",
+            other => other.label(),
+        }
+    }
+
     pub fn admits(self, s: Severity) -> bool {
         match self {
             FindingFilter::All => true,

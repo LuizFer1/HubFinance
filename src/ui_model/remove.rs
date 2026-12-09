@@ -225,10 +225,10 @@ pub fn keep_text(person: &Person, d: &DeviceData) -> String {
         ("do", "dele")
     };
     if n == 1 {
-        format!("O 1 item {de} {name} continua no hub e nos totais, com o nome {ele}.")
+        format!("O 1 item {de} {name} continua no hub, com o nome {ele}.")
     } else {
         format!(
-            "Os {} {de} {name} continuam no hub e nos totais, com o nome {ele}.",
+            "Os {} {de} {name} continuam no hub, com o nome {ele}.",
             plural(n, "item", "itens")
         )
     }
@@ -893,19 +893,19 @@ mod tests {
         let pixel = person("Pixel da Ana", false);
         assert_eq!(
             keep_text(&lucas, &d),
-            "Os 44 itens do Lucas continuam no hub e nos totais, com o nome dele."
+            "Os 44 itens do Lucas continuam no hub, com o nome dele."
         );
         assert_eq!(
             keep_text(&ana, &d),
-            "Os 44 itens da Ana continuam no hub e nos totais, com o nome dela."
+            "Os 44 itens da Ana continuam no hub, com o nome dela."
         );
         assert_eq!(
             keep_text(&ana, &one),
-            "O 1 item da Ana continua no hub e nos totais, com o nome dela."
+            "O 1 item da Ana continua no hub, com o nome dela."
         );
         assert_eq!(
             keep_text(&pixel, &one),
-            "O 1 item do Pixel da Ana continua no hub e nos totais, com o nome dele."
+            "O 1 item do Pixel da Ana continua no hub, com o nome dele."
         );
         assert_eq!(
             erase_heading(&lucas),

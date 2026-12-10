@@ -238,14 +238,13 @@ fn pairing_card(
         .flex()
         .flex_col()
         .gap(px(20.0))
-        .h_full()
+        // Sem `h_full`: o card tem a altura do proprio conteudo e nao estica ate a coluna vizinha
+        // (Endereco + Certificado, bem mais alta). Esticado, a sobra ou virava um vazio no fim do
+        // card ou, distribuida, abria ~170 px entre os passos e empurrava o "Gerar codigo" (centrado
+        // na coluna do QR) para fora da primeira dobra.
         .child(card_header(t, Icon::Phone, "Parear um aparelho", None))
         .child(
-            // `flex_1`: o card estica ate a altura da coluna vizinha (Endereco + Certificado) e
-            // o miolo tem de acompanhar, senao os passos ficavam no topo e a sobra virava um
-            // vazio no fim do card (~300 px em 1440, ~500 em 1180).
             div()
-                .flex_1()
                 .flex()
                 .flex_wrap()
                 .gap(px(28.0))
@@ -255,6 +254,14 @@ fn pairing_card(
         )
         .into_any_element()
 }
+
+/// Marcas dos quatro passos do pareamento (so os testes de layout leem).
+const PAIR_STEP_MARKS: [&str; 4] = [
+    "conexao-pareamento-passo-1",
+    "conexao-pareamento-passo-2",
+    "conexao-pareamento-passo-3",
+    "conexao-pareamento-passo-4",
+];
 
 /// Os quatro passos do artboard Conexao.
 const STEPS: [(&str, &str); 4] = [
@@ -275,63 +282,61 @@ const STEPS: [(&str, &str); 4] = [
 
 fn steps_column(t: &'static Tokens) -> Div {
     // A linha vertical que liga os números: 2 px na cor do divisor, de 14 a 30 px das pontas.
-    // `flex_1` + `justify_between`: a sobra de altura (card esticado pela coluna do lado) abre o
-    // espaco entre os passos em vez de se juntar no fim; o vao de 26 px e o minimo.
-    let mut list = div()
-        .relative()
-        .flex_1()
-        .flex()
-        .flex_col()
-        .justify_between()
-        .gap(px(26.0))
-        .child(
-            div()
-                .absolute()
-                .left(px(13.0))
-                .top(px(14.0))
-                .bottom(px(30.0))
-                .w(px(2.0))
-                .bg(t.divider),
-        );
+    // Altura natural, vao fixo de 26 px: o card nao estica, entao nao ha sobra a distribuir.
+    let mut list = div().relative().flex().flex_col().gap(px(26.0)).child(
+        div()
+            .absolute()
+            .left(px(13.0))
+            .top(px(14.0))
+            .bottom(px(30.0))
+            .w(px(2.0))
+            .bg(t.divider),
+    );
     for (i, (title, detail)) in STEPS.iter().enumerate() {
         list = list.child(
-            div()
-                .flex()
-                .gap(px(14.0))
-                .items_start()
-                .child(
-                    div()
-                        .size(px(28.0))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(t.accent_900)
-                        .text_color(t.accent_200)
-                        // Anel de 4 px na cor do cartão: recorta a linha vertical ao redor do disco.
-                        .shadow(vec![gpui::BoxShadow {
-                            color: t.surface,
-                            offset: gpui::point(px(0.0), px(0.0)),
-                            blur_radius: px(0.0),
-                            spread_radius: px(4.0),
-                            inset: false,
-                        }])
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(13.0))
-                        .font_weight(fonts::weight(700))
-                        .child(format!("{}", i + 1)),
-                )
-                .child(
-                    div()
-                        .pt(px(3.0))
-                        .min_w_0()
-                        .child(
-                            div()
-                                .font_weight(fonts::weight(600))
-                                .child(SharedString::from(*title)),
-                        )
-                        .child(muted(t, 12.0, *detail).mt(px(3.0)).line_height(px(18.0))),
-                ),
+            mark(
+                div(),
+                PAIR_STEP_MARKS
+                    .get(i)
+                    .copied()
+                    .unwrap_or("conexao-pareamento-passo-n"),
+            )
+            .flex()
+            .gap(px(14.0))
+            .items_start()
+            .child(
+                div()
+                    .size(px(28.0))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(t.accent_900)
+                    .text_color(t.accent_200)
+                    // Anel de 4 px na cor do cartão: recorta a linha vertical ao redor do disco.
+                    .shadow(vec![gpui::BoxShadow {
+                        color: t.surface,
+                        offset: gpui::point(px(0.0), px(0.0)),
+                        blur_radius: px(0.0),
+                        spread_radius: px(4.0),
+                        inset: false,
+                    }])
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(13.0))
+                    .font_weight(fonts::weight(700))
+                    .child(format!("{}", i + 1)),
+            )
+            .child(
+                div()
+                    .pt(px(3.0))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .font_weight(fonts::weight(600))
+                            .child(SharedString::from(*title)),
+                    )
+                    .child(muted(t, 12.0, *detail).mt(px(3.0)).line_height(px(18.0))),
+            ),
         );
     }
     div()
@@ -433,15 +438,17 @@ fn idle_side(
                 .child(icon(Icon::QrCode, px(40.0), t.muted)),
         )
         .child(muted(t, 13.0, hint).max_w(px(240.0)).text_center())
-        .child(generate_button(
-            t,
-            state,
-            focus,
-            "Gerar código",
-            Variant::Primary,
-            up,
-            t.surface,
-        ))
+        .child(
+            mark(div().flex_none(), "conexao-gerar-marca").child(generate_button(
+                t,
+                state,
+                focus,
+                "Gerar código",
+                Variant::Primary,
+                up,
+                t.surface,
+            )),
+        )
 }
 
 /// "Código expirado" (artboard Estados): o QR desbotado sob uma camada escura, o último código
@@ -1327,9 +1334,9 @@ mod tests {
         app
     }
 
-    /// O card do pareamento estica ate a altura da coluna do lado (Endereco + Certificado): o
-    /// aviso "Nao conectou?" fica no fim do card, sem um vazio embaixo dele. E, com os cards lado
-    /// a lado em 2 colunas, o do endereco nao ganha a altura do certificado.
+    /// O card do pareamento tem a altura do conteudo (nao estica ate a coluna do lado, Endereco +
+    /// Certificado): o aviso "Nao conectou?" fica no fim do card, sem um vazio embaixo dele. E, com
+    /// os cards lado a lado em 2 colunas, o do endereco nao ganha a altura do certificado.
     #[test]
     fn sobra_de_altura_nao_vira_vazio_no_fim_dos_cards() {
         use crate::gui::components::card;
@@ -1353,6 +1360,54 @@ mod tests {
             b[0].size,
             b[1].size
         );
+    }
+
+    /// Sem codigo, os passos mantem a altura natural (vao de 26 px entre eles, nao a sobra do card
+    /// esticado) e o "Gerar codigo" fica logo abaixo da moldura, perto do topo do card: a sobra de
+    /// altura nao pode empurrar o botao para fora da primeira dobra.
+    #[test]
+    fn passos_do_pareamento_com_altura_natural_e_botao_perto_do_topo() {
+        for window in [1440.0_f32, 1180.0, 960.0] {
+            let dir = tempfile::tempdir().unwrap();
+            let app = with_ca_qr(running_app(dir.path()));
+            let (_, b) = measure(
+                app,
+                window,
+                &[
+                    "conexao-pareamento",
+                    "conexao-pareamento-passo-1",
+                    "conexao-pareamento-passo-2",
+                    "conexao-pareamento-passo-3",
+                    "conexao-pareamento-passo-4",
+                    "conexao-gerar-marca",
+                ],
+            );
+            for pair in b[1..5].windows(2) {
+                let gap = f32::from(pair[1].origin.y) - bottom(&pair[0]);
+                assert!(
+                    (gap - 26.0).abs() <= 1.0,
+                    "{window}: vao de {gap} px entre passos (natural: 26)"
+                );
+            }
+            // Primeira dobra: a janela de teste nao tem barra nem cabecalho, entao soma-se o que
+            // fica acima do card na janela de verdade (barra de titulo, preenchimento de 28 px,
+            // cabecalho da tela de ~64 px e o vao de 20 px).
+            let acima = crate::gui::shell::titlebar::HEIGHT + 28.0 + 64.0 + 20.0;
+            let (card_b, button) = (&b[0], &b[5]);
+            let altura_janela = if window >= 1440.0 { 900.0 } else { 800.0 };
+            assert!(
+                bottom(button) + acima <= altura_janela,
+                "{window}: Gerar codigo em y={} de {altura_janela}",
+                bottom(button) + acima
+            );
+            // O aviso "Nao conectou?" fecha o card: inteiro em 1440x900 (em 1180 a coluna e mais
+            // estreita, o aviso quebra mais e o fim do card encosta na dobra).
+            assert!(
+                window < 1440.0 || bottom(card_b) + acima <= altura_janela,
+                "{window}: card termina em y={} de {altura_janela}",
+                bottom(card_b) + acima
+            );
+        }
     }
 
     #[test]

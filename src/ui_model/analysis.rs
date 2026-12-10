@@ -909,6 +909,16 @@ impl FindingFilter {
         }
     }
 
+    /// Rotulo curto, para o filtro caber numa linha so quando o painel de achados e estreito
+    /// (960 px de janela: 352 px uteis): so "Bons sinais" encurta, o resto ja e curto. O nome
+    /// acessivel segue o `label`.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            FindingFilter::Only(Severity::GoodSign) => "Bons",
+            other => other.label(),
+        }
+    }
+
     pub fn admits(self, s: Severity) -> bool {
         match self {
             FindingFilter::All => true,
@@ -1987,6 +1997,19 @@ pub(crate) mod tests {
         );
         assert_eq!(calculated_line(None, off), "Calculado neste computador");
         assert_eq!(STARTERS.len(), 3);
+    }
+
+    /// #84 item 6: o detalhe da previsao passou a ter NBSP depois do "R$". Com "Ocultar valores"
+    /// a mascara e o destaque tem de pegar o valor inteiro, sem deixar o numero passar.
+    #[test]
+    fn valor_com_nbsp_depois_do_real_e_mascarado_e_destacado() {
+        let text =
+            "Receita prevista R$\u{a0}9.000,00, despesa prevista R$\u{a0}6.936,14, no ritmo atual.";
+        let masked = mask_str(text);
+        assert!(!masked.chars().any(|c| c.is_ascii_digit()), "{masked}");
+        let got: Vec<&str> = value_ranges(text).into_iter().map(|r| &text[r]).collect();
+        assert_eq!(got, ["R$\u{a0}9.000,00", "R$\u{a0}6.936,14"]);
+        assert_eq!(value_ranges(&masked).len(), 2, "{masked}");
     }
 
     #[test]

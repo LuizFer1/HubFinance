@@ -13,6 +13,7 @@ use gpui::{
 };
 use gpui_component::input::TextareaState;
 
+use super::mark;
 use crate::advisor::{Finding, Severity};
 use crate::assistant::view::{ConversationSummary, MessageRole, MessageView, OpenConversation};
 use crate::dashboard::money::{MASK, format_brl};
@@ -44,11 +45,36 @@ const RAIL: f32 = 76.0;
 const SIDE_PADDING: f32 = 64.0;
 /// Largura do painel do assistente quando os dois cabem.
 const ASSISTANT_WIDTH: f32 = 400.0;
+/// Espaço entre os dois painéis e respiro interno do card (`Card`, 24 de cada lado).
+const PANEL_GAP: f32 = 20.0;
+const CARD_INSET: f32 = 48.0;
+/// Largura útil mínima do card de achados para o filtro caber inteiro (marcas, "Bons sinais" e
+/// contagens de dois dígitos, com a Inter de 13 px: ~497 px). Abaixo disso o filtro usa a forma
+/// compacta; com os rótulos inteiros o último item descia para uma segunda linha da pílula (#84).
+const FILTER_FULL_WIDTH: f32 = 500.0;
 
 /// Os dois painéis cabem lado a lado nesta janela?
 pub fn side_by_side(window_width: f32) -> bool {
     let sidebar = if is_rail(window_width) { RAIL } else { SIDEBAR };
     two_panels(window_width - sidebar - SIDE_PADDING)
+}
+
+/// Largura útil do card de achados nesta janela: lado a lado ele divide a área com o assistente;
+/// nas abas ocupa a área toda.
+fn findings_inner_width(window_width: f32) -> f32 {
+    let sidebar = if is_rail(window_width) { RAIL } else { SIDEBAR };
+    let content = window_width - sidebar - SIDE_PADDING;
+    let panel = if two_panels(content) {
+        content - PANEL_GAP - ASSISTANT_WIDTH
+    } else {
+        content
+    };
+    panel - CARD_INSET
+}
+
+/// O filtro de achados usa a forma compacta (rótulo curto, sem marcas) nesta janela?
+fn compact_filter(window_width: f32) -> bool {
+    findings_inner_width(window_width) < FILTER_FULL_WIDTH
 }
 
 fn severity_color(t: &Tokens, s: Severity) -> Hsla {
@@ -1357,7 +1383,7 @@ pub fn consent_dialog(
                     .child(icon(Icon::Info, px(14.0), t.muted))
                     .child(note)
             }))
-            .child(
+            .footer(
                 div()
                     .flex()
                     .items_center()
@@ -1483,7 +1509,14 @@ fn filter_bar(
     state: &Entity<HubState>,
     focus: &AnalysisFocus,
 ) -> Div {
+    // Janela estreita (960 px: 352 px úteis): rótulo curto e sem a marca de gravidade, para os
+    // quatro itens caberem numa linha só, sem rolagem. O nome acessivel segue inteiro.
+    let compact = compact_filter(app.window_size.w);
     let labels: Vec<SharedString> = FILTERS
+        .iter()
+        .map(|f| SharedString::from(if compact { f.short_label() } else { f.label() }))
+        .collect();
+    let names: Vec<SharedString> = FILTERS
         .iter()
         .map(|f| SharedString::from(f.label()))
         .collect();
@@ -1495,8 +1528,8 @@ fn filter_bar(
     let marks: Vec<Option<AnyElement>> = FILTERS
         .iter()
         .map(|f| match f {
-            FindingFilter::All => None,
-            FindingFilter::Only(s) => Some(severity_mark(t, *s, 14.0)),
+            FindingFilter::Only(s) if !compact => Some(severity_mark(t, *s, 14.0)),
+            _ => None,
         })
         .collect();
     let selected = FILTERS
@@ -1504,11 +1537,17 @@ fn filter_bar(
         .position(|f| *f == app.finding_filter)
         .unwrap_or(0);
     let state = state.clone();
-    div().mt(px(10.0)).flex().w_full().min_w_0().child(
+    mark(
+        div().mt(px(10.0)).flex().w_full().min_w_0(),
+        "achados-filtro-barra",
+    )
+    .child(
         Segmented::new("achados-filtro", labels, selected, t)
             .label("Filtrar achados")
+            .names(names)
             .leading(marks)
             .suffixes(counts)
+            .item_padding(if compact { 10.0 } else { 14.0 })
             .fit()
             .focus_handles(focus.filter.clone())
             .on_select(move |i, _, cx| {
@@ -1885,6 +1924,78 @@ mod tests {
             cited,
         });
         window.update(|w, cx| w.draw(cx).clear(cx));
+    }
+
+    struct FilterProbe {
+        state: Entity<HubState>,
+        focus: AnalysisFocus,
+        width: f32,
+    }
+
+    impl Render for FilterProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let app = &self.state.read(cx).app;
+            div().w(px(self.width)).child(filter_bar(
+                Tokens::of(true),
+                app,
+                &self.state,
+                &self.focus,
+            ))
+        }
+    }
+
+    fn filter_bounds(window_width: f32, findings: Vec<Finding>) -> gpui::Bounds<gpui::Pixels> {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx, _tx) = app_with(Snapshot::default(), dir.path().to_path_buf());
+        app.screen = Screen::Analysis;
+        app.window_size = WinSize::new(window_width, 640.0);
+        app.analysis.findings = findings;
+        let inner = findings_inner_width(window_width);
+        let mut cx = TestAppContext::single();
+        let state = cx.new(|_| HubState::new(app));
+        let (_view, window) = cx.add_window_view(|window, cx| FilterProbe {
+            focus: AnalysisFocus::new(&state, window, cx),
+            state,
+            width: inner,
+        });
+        window.update(|w, cx| w.draw(cx).clear(cx));
+        window.debug_bounds("achados-filtro-barra").expect("barra")
+    }
+
+    /// #84 item 12: a 960 px o filtro cabe numa linha so (36 de item + 8 de respiro), sem "Bons sinais 1" descer para uma segunda linha dentro da pilula.
+    #[test]
+    fn filtro_de_achados_cabe_numa_linha_em_960() {
+        assert_eq!(findings_inner_width(960.0), 352.0);
+        assert!(compact_filter(960.0));
+        let mut findings = all_kinds();
+        // Contagens de dois digitos nao mudam o resultado.
+        findings.extend(all_kinds().into_iter().cycle().take(12));
+        for list in [all_kinds(), findings] {
+            let bar = filter_bounds(960.0, list);
+            assert!(
+                f32::from(bar.size.height) <= 36.0 + 8.0 + 0.5,
+                "o filtro quebrou em duas linhas: {bar:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn filtro_usa_rotulos_inteiros_so_quando_cabem() {
+        // 1024 sem lateral em trilho: abas, painel inteiro; 1440: lado a lado e largo.
+        assert!(!compact_filter(1024.0));
+        assert!(!compact_filter(1440.0));
+        // 1180 e 1280 dividem a area com o assistente e ficam estreitos.
+        assert!(compact_filter(1180.0));
+        assert!(compact_filter(1280.0));
+        assert_eq!(
+            FindingFilter::Only(Severity::GoodSign).short_label(),
+            "Bons"
+        );
+        assert_eq!(
+            FindingFilter::Only(Severity::GoodSign).label(),
+            "Bons sinais"
+        );
+        assert_eq!(FindingFilter::All.short_label(), "Todos");
     }
 
     #[test]

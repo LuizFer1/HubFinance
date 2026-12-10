@@ -8,7 +8,8 @@
 //! Substituiu o `DashboardView` antigo na H4b; a tela e `ui/dashboard_view.rs`.
 
 use super::aggregate::{
-    NO_CATEGORY_COLOR, axis_top, expense_by_category, in_month, js_round, recent, totals,
+    NO_CATEGORY_COLOR, axis_top, expense_by_category, future_dated_minor, in_month, js_round,
+    recent, totals,
 };
 use super::budgets::{BudgetLevel, BudgetStatus, budget_report};
 use super::business::business_panel;
@@ -103,6 +104,11 @@ pub struct Header {
     pub subtitle: String,
     /// "Parcial · até 19 nov": mes corrente com dados.
     pub partial: Option<String>,
+    /// "Inclui R$ 65,60 com data futura": mes corrente cujos totais ja somam lancamento datado
+    /// para depois de hoje (par do app, homefinance#170). Os totais nao mudam; o chip e que
+    /// deixa de dizer "ate hoje" quando isso seria falso. Campo a parte, e nao o texto de
+    /// `partial`, porque a nota do grafico de Reservas le o "ate 19 nov" de `partial`.
+    pub future_note: Option<String>,
     /// "Nov 2026".
     pub month_label: String,
     /// Mostra Pessoal | Comercial.
@@ -721,6 +727,10 @@ fn header(ds: &Dataset, today: &str, month: &str, book: Book, hidden: bool) -> H
         subtitle,
         partial: (month == month_of(today) && !is_empty)
             .then(|| format!("Parcial · até {}", partial_label(today))),
+        future_note: (month == month_of(today) && !is_empty)
+            .then(|| future_dated_minor(ds, today))
+            .filter(|future| *future > 0)
+            .map(|future| format!("Inclui {} com data futura", Money::new(hidden).brl(future))),
         month_label: capitalized(&month_short_year(month)),
         book_switch: ds.has_business_book(),
         hide_toggle: if hidden {
@@ -774,23 +784,35 @@ fn how_am_i(ds: &Dataset, today: &str, month: &str, m: Money) -> HowAmI {
     let outlook = match &fc {
         Some(f) => {
             let rounded = round_to_tens(f.expected_surplus_minor);
+            // Os gastos únicos ficaram fora da média: a frase diz de onde vem a conta, com o
+            // mesmo texto do app (homefinance#153), senão o painel parece esquecer o aluguel.
+            let left_out = if f.one_off_minor > 0 {
+                format!(
+                    " (sem contar {} de gastos únicos)",
+                    m.whole(f.one_off_minor)
+                )
+            } else {
+                String::new()
+            };
             Some(match rounded.cmp(&0) {
                 std::cmp::Ordering::Less => Line {
                     text: format!(
-                        "Vão faltar ~{} no fim do mês, se continuar no ritmo atual",
+                        "Vão faltar ~{} no fim do mês, se continuar no ritmo atual{left_out}",
                         m.whole(rounded)
                     ),
                     tone: Tone::Warning,
                 },
                 std::cmp::Ordering::Greater => Line {
                     text: format!(
-                        "Vão sobrar ~{} no fim do mês, se continuar no ritmo atual",
+                        "Vão sobrar ~{} no fim do mês, se continuar no ritmo atual{left_out}",
                         m.whole(rounded)
                     ),
                     tone: Tone::Income,
                 },
                 std::cmp::Ordering::Equal => Line {
-                    text: "Deve fechar perto do zero, se continuar no ritmo atual".to_string(),
+                    text: format!(
+                        "Deve fechar perto do zero, se continuar no ritmo atual{left_out}"
+                    ),
                     tone: Tone::Neutral,
                 },
             })
@@ -837,8 +859,13 @@ fn how_am_i(ds: &Dataset, today: &str, month: &str, m: Money) -> HowAmI {
     });
     let casual_average = fc.as_ref().map(|f| {
         format!(
-            "Sua média até aqui: ~{} por dia no gasto do dia a dia (avulso)",
-            m.whole(f.casual_daily_minor)
+            "Sua média até aqui: ~{} por dia no gasto do dia a dia (avulso{})",
+            m.whole(f.casual_daily_minor),
+            if f.one_off_minor > 0 {
+                ", sem os gastos únicos"
+            } else {
+                ""
+            }
         )
     });
     let savings = savings_rate(t.income_minor, t.expense_minor).map(|rate| Savings {
@@ -876,11 +903,9 @@ fn how_am_i(ds: &Dataset, today: &str, month: &str, m: Money) -> HowAmI {
     HowAmI {
         title: "Como estou".to_string(),
         question: "O mês está sob controle?".to_string(),
-        balance_label: if is_current {
-            format!("Saldo até hoje · dia {}", day_of(today))
-        } else {
-            "Saldo do mês".to_string()
-        },
+        // Os totais somam o mês inteiro, inclusive o que tem data futura: "até hoje" prometeria
+        // um corte que não existe (homefinance#170). É o rótulo do celular.
+        balance_label: "Saldo do mês".to_string(),
         balance: m.big(t.balance_minor),
         balance_negative: t.balance_minor < 0,
         outlook,
@@ -1780,7 +1805,8 @@ mod tests {
     use crate::dashboard::dataset::{BOOKS, PAYMENT_METHODS, RESERVES, TRANSACTIONS};
     use crate::dashboard::money::leaks;
     use crate::dashboard::{
-        GRAFITE_TODAY, GrafiteRow, dataset_from, dataset_of, fixtures_grafite, grafite_rows,
+        GRAFITE_TODAY, GrafiteRow, ONE_OFF_TODAY, dataset_from, dataset_of, fixtures_grafite,
+        fixtures_one_off, grafite_rows,
     };
 
     fn nov() -> GrafiteView {
@@ -2033,12 +2059,107 @@ mod tests {
         );
     }
 
+    /// homefinance#170 opcao (a): os totais nao mudam; o chip so deixa de dizer "ate hoje" quando
+    /// o mes corrente tem lancamento que conta nos totais datado depois de hoje.
+    #[test]
+    fn chip_inclui_o_que_tem_data_futura_sem_mexer_nos_totais() {
+        let base = nov();
+        assert_eq!(base.header.future_note, None);
+        assert_eq!(base.header.partial.as_deref(), Some("Parcial · até 19 nov"));
+
+        // Despesa de 40,00 e receita de 25,60 depois de hoje (19/11): somam em modulo.
+        let ds = edited(
+            |_| false,
+            vec![
+                tx(
+                    "1125-1-DESP",
+                    "expense",
+                    4_000,
+                    "2026-11-25",
+                    json!({ "userId": "UL" }),
+                ),
+                tx(
+                    "1128-1-REC",
+                    "income",
+                    2_560,
+                    "2026-11-28",
+                    json!({ "userId": "UL" }),
+                ),
+                // Transferencia datada para frente nao conta nos totais, nem no aviso.
+                tx(
+                    "1129-1-TRANSF",
+                    "expense",
+                    99_999,
+                    "2026-11-29",
+                    json!({ "reportState": "transfer", "userId": "UL" }),
+                ),
+                // Hoje nao e futuro; mes seguinte nao entra no mes corrente.
+                tx(
+                    "1119-8-HOJE",
+                    "expense",
+                    7_000,
+                    "2026-11-19",
+                    json!({ "userId": "UL" }),
+                ),
+                tx(
+                    "1201-1-PROX",
+                    "expense",
+                    8_000,
+                    "2026-12-01",
+                    json!({ "userId": "UL" }),
+                ),
+            ],
+        );
+        let v = build_grafite(&ds, GRAFITE_TODAY, "2026-11", Book::Personal, false);
+        assert_eq!(
+            v.header.future_note.as_deref(),
+            Some("Inclui R$ 65,60 com data futura")
+        );
+        // O "Parcial" segue intacto: a nota do grafico de Reservas le o "ate 19 nov" dele.
+        assert_eq!(v.header.partial.as_deref(), Some("Parcial · até 19 nov"));
+        // Totais: o mes inteiro, futuros inclusive (7.000 de hoje e 4.000 de dia 25).
+        assert_eq!(v.how_am_i.income.value, "R$ 3.525,60");
+        assert_eq!(v.how_am_i.expense.value, "R$ 3.223,41");
+
+        // Oculto mascara o valor, sem dígito.
+        let hidden = build_grafite(&ds, GRAFITE_TODAY, "2026-11", Book::Personal, true);
+        let note = hidden.header.future_note.expect("nota");
+        assert_eq!(note, "Inclui R$ ••••• com data futura");
+        assert_eq!(leaks(&note), None);
+    }
+
+    #[test]
+    fn chip_de_data_futura_so_no_mes_corrente() {
+        let ds = edited(
+            |_| false,
+            vec![tx(
+                "1125-1-DESP",
+                "expense",
+                4_000,
+                "2026-11-25",
+                json!({ "userId": "UL" }),
+            )],
+        );
+        // Mes fechado: nao ha parcial, nem aviso.
+        let out = build_grafite(&ds, GRAFITE_TODAY, "2026-10", Book::Personal, false);
+        assert_eq!((out.header.partial, out.header.future_note), (None, None));
+        // Dataset vazio: nada a avisar.
+        let vazio = build_grafite(
+            &Dataset::default(),
+            GRAFITE_TODAY,
+            "2026-11",
+            Book::Personal,
+            false,
+        );
+        assert_eq!(vazio.header.future_note, None);
+    }
+
     #[test]
     fn como_estou_da_fixture() {
         let c = nov().how_am_i;
         assert_eq!(c.title, "Como estou");
         assert_eq!(c.question, "O mês está sob controle?");
-        assert_eq!(c.balance_label, "Saldo até hoje · dia 19");
+        assert_eq!(c.balance_label, "Saldo do mês");
         let b = &c.balance;
         assert_eq!(
             (b.sign, b.currency, b.whole.as_str(), b.cents.as_str()),
@@ -2089,6 +2210,71 @@ mod tests {
             c.reserves_line.as_deref(),
             Some("R$ 200 saíram das reservas neste mês")
         );
+    }
+
+    /// homefinance#153: aluguel e mensalidade lancados como despesa comum nao viram "vao faltar".
+    /// O texto e o do app (`ForecastLine` e `ZeroBox`).
+    #[test]
+    fn frase_da_previsao_diz_o_que_ficou_fora_da_media() {
+        let v = build_grafite(
+            &fixtures_one_off(),
+            ONE_OFF_TODAY,
+            "2026-12",
+            Book::Personal,
+            false,
+        );
+        let c = &v.how_am_i;
+        // Sobra 162311 ~ R$ 1.620; unicos 309900 -> R$ 3.099.
+        assert_eq!(
+            c.outlook,
+            Some(Line {
+                text: "Vão sobrar ~R$ 1.620 no fim do mês, se continuar no ritmo atual \
+                       (sem contar R$ 3.099 de gastos únicos)"
+                    .into(),
+                tone: Tone::Income,
+            })
+        );
+        // A media segue sem os unicos: round(37100 / 9) = 4122 ~ R$ 41.
+        assert_eq!(
+            c.casual_average.as_deref(),
+            Some(
+                "Sua média até aqui: ~R$ 41 por dia no gasto do dia a dia \
+                 (avulso, sem os gastos únicos)"
+            )
+        );
+        // A despesa lancada continua com tudo.
+        assert_eq!(c.expense.value, "R$ 3.470,00");
+        // Sobra de 162311 em 600000: round(27,05) = 27%.
+        assert_eq!(
+            c.savings
+                .as_ref()
+                .and_then(|s| s.pace.as_ref())
+                .map(|p| p.text.as_str()),
+            Some("no ritmo atual, ~27%")
+        );
+
+        // Oculto mascara o valor do que ficou de fora, sem digito.
+        let hidden = build_grafite(
+            &fixtures_one_off(),
+            ONE_OFF_TODAY,
+            "2026-12",
+            Book::Personal,
+            true,
+        );
+        let text = hidden.how_am_i.outlook.expect("frase").text;
+        assert!(
+            text.ends_with("(sem contar R$ ••••• de gastos únicos)"),
+            "{text}"
+        );
+        assert_eq!(leaks(&text), None);
+    }
+
+    /// Inverso: sem gasto unico a frase fica como era, sem complemento.
+    #[test]
+    fn frase_da_previsao_sem_gasto_unico_nao_ganha_complemento() {
+        let c = nov().how_am_i;
+        assert!(!c.outlook.expect("frase").text.contains("gastos únicos"));
+        assert!(!c.casual_average.expect("media").contains("gastos únicos"));
     }
 
     #[test]

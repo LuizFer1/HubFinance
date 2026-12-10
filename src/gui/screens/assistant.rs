@@ -319,7 +319,7 @@ pub fn setup_dialog(
             .reduce_motion(app.motion.reduce())
             .close_focus(&focus.setup_close)
             .on_close(move |_, cx| dispatch_later(&close, Msg::CloseAssistantSetup, cx))
-            .child(muted(t, 14.0, 21.7, setup_text::INTRO).mt(px(-8.0)))
+            .intro(muted(t, 14.0, 21.7, setup_text::INTRO))
             .child(
                 div()
                     .id("assistente-config-corpo")
@@ -330,8 +330,16 @@ pub fn setup_dialog(
                     .m(px(-3.0))
                     .child(body),
             )
-            .children(error)
-            .child(footer)
+            // Erro e botoes ficam fora da rolagem do dialogo: o aviso de falha nao pode sumir
+            // para baixo da dobra justo quando a pessoa precisa dele.
+            .footer(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(22.0))
+                    .children(error)
+                    .child(footer),
+            )
             .into_any_element(),
     )
 }
@@ -353,13 +361,19 @@ fn where_body(
                 .id(SharedString::from(format!("assistente-onde-{i}")))
                 .flex()
                 .gap(px(12.0))
-                .p(px(16.0))
                 .rounded(px(16.0))
                 .cursor_pointer()
+                // Borda + padding somam 18 px nos dois estados: com o mesmo padding, marcar o
+                // cartão (borda de 2 px) empurrava o conteúdo 1 px e crescia o cartão 2 px.
                 .when(checked, |d| {
-                    d.border_2().border_color(t.accent).bg(t.accent_900)
+                    d.border_2()
+                        .border_color(t.accent)
+                        .bg(t.accent_900)
+                        .p(px(16.0))
                 })
-                .when(!checked, |d| d.border_1().border_color(t.divider))
+                .when(!checked, |d| {
+                    d.border_1().border_color(t.divider).p(px(17.0))
+                })
                 .on_click(move |_: &ClickEvent, _, cx| {
                     dispatch_later(&click, Msg::SetupChoice(choice), cx)
                 })
@@ -814,7 +828,7 @@ pub fn envelope_dialog(
             .reduce_motion(app.motion.reduce())
             .close_focus(&focus.env_close)
             .on_close(move |_, cx| dispatch_later(&close, Msg::CloseEnvelope, cx))
-            .child(muted(t, 14.0, 21.7, env_text::intro(settings)).mt(px(-8.0)))
+            .intro(muted(t, 14.0, 21.7, env_text::intro(settings)))
             .child(
                 div()
                     .id("assistente-envelope-corpo")
@@ -854,7 +868,7 @@ pub fn envelope_dialog(
                             ),
                     ),
             )
-            .child(
+            .footer(
                 div()
                     .flex()
                     .items_center()

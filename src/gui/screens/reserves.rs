@@ -552,7 +552,12 @@ fn covered_block(t: &'static Tokens, e: &EmergencyView, v: &ReservesView) -> Div
                                 .font_weight(fonts::weight(600))
                                 .child(SharedString::from(e.coverage_label.clone())),
                         )
-                        .child(div().text_size(px(12.0)).text_color(t.muted).child("meses")),
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(t.muted)
+                                .child(e.coverage_unit()),
+                        ),
                 ),
         )
         .child(
@@ -1648,6 +1653,58 @@ mod tests {
             Some(crate::dashboard::money::MASK)
         );
         mount(app, true, 1440.0);
+    }
+
+    struct EmergencyProbe {
+        view: ReservesView,
+        focus: ReservesFocus,
+        width: f32,
+    }
+
+    impl Render for EmergencyProbe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(self.width))
+                .flex()
+                .flex_col()
+                .child(emergency_card(Tokens::of(true), &self.view, &self.focus))
+        }
+    }
+
+    /// #84 item 5: o chip "Ainda não coberta" desce para a linha de baixo e o título fica
+    /// inteiro ("Reserva de emergência", sem reticências), em vez de dividir a linha com ele.
+    #[test]
+    fn titulo_da_emergencia_fica_inteiro_e_o_chip_desce() {
+        // NoopTextSystem: 0,6em por caractere (15 px de fonte) = 9 px; 21 letras.
+        let titulo_inteiro = "Reserva de emergência".chars().count() as f32 * 9.0;
+        // Larguras de card realistas a 960 e a 1440 (1 a 3 colunas), todas estreitas demais
+        // para título e chip lado a lado.
+        for width in [300.0, 340.0, 420.0] {
+            let app = with_reserves();
+            let view = app.reserves.clone();
+            let e = view.emergency.as_ref().expect("emergencia nas fixtures");
+            assert_eq!(
+                coverage(e),
+                Coverage::Short,
+                "a fixture tem a meta por cobrir"
+            );
+            let mut cx = TestAppContext::single();
+            let (_view, window) = cx.add_window_view(|_, cx| EmergencyProbe {
+                view,
+                focus: ReservesFocus::new(cx),
+                width,
+            });
+            window.update(|w, cx| w.draw(cx).clear(cx));
+            let titulo = window.debug_bounds("cab-titulo").expect("titulo");
+            let selo = window.debug_bounds("cab-direita").expect("chip");
+            assert!(
+                f32::from(titulo.size.width) >= titulo_inteiro,
+                "{width}: titulo cortado ({titulo:?}, texto {titulo_inteiro})"
+            );
+            let ao_lado = titulo.origin.x + titulo.size.width <= selo.origin.x + px(0.5);
+            let abaixo = titulo.origin.y + titulo.size.height <= selo.origin.y + px(0.5);
+            assert!(ao_lado || abaixo, "{width}: {titulo:?} invade {selo:?}");
+        }
     }
 
     fn emergencia(balance: i64, goal: i64) -> EmergencyView {

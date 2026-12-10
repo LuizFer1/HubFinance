@@ -46,6 +46,24 @@ pub fn totals<'a>(items: impl Iterator<Item = &'a Transaction>) -> Totals {
     t
 }
 
+/// Quanto do mes corrente ja esta nos totais mas ainda nao aconteceu: a soma, em modulo, de
+/// receitas e despesas que contam nos totais com `occurred_on` depois de `today` (espelho de
+/// `futureDatedMinor` do app, homefinance#170).
+///
+/// Os totais do card somam o mes **inteiro** de proposito (um lancamento datado para frente
+/// dentro do mes ja e conhecido), entao o chip "Parcial · ate 19 nov" contradizia os numeros.
+/// Esta soma deixa o chip dizer quanto veio de data futura, sem mudar nenhum total. Receita e
+/// despesa somam juntas (ambas "estao" nos totais), por isso o modulo: um sinal aqui revelaria
+/// o que e cada uma e nao e o que o chip quer dizer.
+pub fn future_dated_minor(ds: &Dataset, today: &str) -> i64 {
+    let month = today.get(..7).unwrap_or("");
+    in_month(ds, month)
+        .filter(|t| t.counts_in_totals() && t.occurred_on.as_str() > today)
+        .fold(0i64, |acc, t| {
+            acc.saturating_add(t.amount_minor.saturating_abs())
+        })
+}
+
 /// Lancamentos vivos de `month` (`YYYY-MM`). `occurred_on` ja passou pelo contrato, entao os
 /// 7 primeiros caracteres sao o mes.
 pub(crate) fn in_month<'a, 'm>(

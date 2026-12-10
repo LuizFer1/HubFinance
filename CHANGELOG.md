@@ -6,6 +6,39 @@ Todas as mudanças relevantes do HubFinance ficam aqui. O formato segue o
 
 ## [Não lançado]
 
+## [1.6.3] - 2026-12-10
+
+Correções visuais das fases 10 e 11 e duas regras do painel alinhadas com o app. Nenhuma mudança
+no protocolo `/v1`, no banco de sync, no `ui.json` nem no `assistant.db`.
+
+### Alterado
+
+- **Previsão do mês:** um gasto único (acima de 10 vezes a mediana dos gastos do mês) fica fora
+  da média diária, como no app, e o Assistente diz quanto ficou de fora (#85).
+- **Selo do mês:** mostra quanto tem data futura ("Inclui R$ X com data futura") e o saldo se
+  chama "Saldo do mês", sem prometer corte em hoje (#86).
+- **Ocultar valores:** a máscara vira "R$ •••••" e passa a esconder a porcentagem de uso da
+  renda, o delta do card PJ e a porcentagem da maior alta. As fatias da rosca, a divisão entre
+  pessoas e as barras do Histórico continuam visíveis (#82).
+- **Conta comercial:** o card Negócio chama o saldo de "Sobra (tem − deve)" (antes "Livre de
+  dívidas"), igual ao app. Só o texto muda: o cálculo é o mesmo (#84).
+
+### Corrigido
+
+- **Dashboard:** total da rosca dentro do anel (#75); cards da última linha com a mesma altura
+  e sem cortes nem sobreposição em 1180 px (#80, #87); "R$" e "/mês" sem quebra de linha (#84).
+- **Conexão:** passos do pareamento na altura natural, com "Gerar código" na primeira dobra;
+  endereço da CA inteiro, com Copiar e QR em "Como instalar" (#77); aviso de linhas ignoradas
+  em frase simples (#81).
+- **Diálogos:** cabem na janela e só o corpo rola; texto longo quebra dentro da caixa (#73, #74).
+- **Remover aparelho:** resumo em lista plana e opções que não se mexem ao serem marcadas
+  (#76, #84).
+- **Avatar:** foto de perfil em Conexão, Dashboard, Lançamentos e Remover, sempre redonda
+  (#78, #79).
+- **Tema claro:** texto pequeno de despesa acima de 4,5:1 de contraste (#83).
+- **Acabamento:** filtro da Análise numa linha em 960, ícone do card de status no topo, chip de
+  categoria que não some no hover e "mês" no singular abaixo de 2 (#84).
+
 ## [1.6.2] - 2026-12-07
 
 Prepara o hub para o ajuste de saldo do app (tabela `balanceAdjustments`). Nenhuma mudança no

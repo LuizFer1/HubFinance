@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use time::macros::format_description;
@@ -150,6 +151,8 @@ pub const INITIAL_SIZE: Size = Size::new(1440.0, 900.0);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopyTarget {
     Address,
+    /// Endereco HTTP da pagina da CA (`connect::ca_url`), em "Como instalar".
+    CaAddress,
     /// Impressao digital da CA (tela Conexao): o dono confere com o que o celular mostra.
     Fingerprint,
     /// Pastas de Ajustes > Sobre: copiaveis mesmo sem rede, ao contrario dos enderecos.
@@ -173,11 +176,12 @@ pub enum AnalysisTab {
     Chat,
 }
 
-/// Data URI da foto que ja foi conferida (decodifica). Sobra da interface anterior: a GUI atual nao desenha
-/// fotos (so a inicial), entao nada le o conteudo; guardar o URI so evita conferir de novo o
-/// que nao mudou e deixa a base pronta para quando a GUI voltar a mostrar fotos.
+/// Foto de perfil ja conferida: o data URI (para saber se mudou) e os bytes decodificados uma
+/// vez, que a GUI transforma em imagem. `Arc`: a tela segura a mesma alocacao entre quadros, e e
+/// por ela que reconhece a foto sem decodificar nem comparar 60 KB a cada quadro.
 pub struct Avatar {
     pub uri: String,
+    pub bytes: Arc<[u8]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -375,6 +379,11 @@ pub struct App {
     /// quadro. Chave pelo token deixava o QR com o IP antigo quando a rede mudava (o hub troca a
     /// URL do mesmo token). `None` dentro do par = URL que nao cabe num QR.
     pub(crate) qr_cache: Option<(String, Option<crate::ui_model::qr::QrMatrix>)>,
+    /// Matriz do QR do endereco da CA (`connect::ca_url`), em "Como instalar": gerada uma vez por
+    /// URL e solta ao sair da tela, como o `qr_cache`. Separada dele porque os dois QRs vivem ao
+    /// mesmo tempo (o do pareamento so existe com um codigo valendo). `None` dentro do par = URL
+    /// que nao cabe num QR.
+    pub(crate) ca_qr_cache: Option<(String, Option<crate::ui_model::qr::QrMatrix>)>,
     /// Sistema escolhido no "Ver como" do cartao do certificado. Proprio da tela.
     pub(crate) cert_os: PhoneOs,
     /// Menu "Ver como" da tela Conexao aberto.
@@ -651,6 +660,7 @@ impl App {
             pairing_seen: false,
             pairing_last: None,
             qr_cache: None,
+            ca_qr_cache: None,
             cert_os: PhoneOs::default(),
             cert_menu_open: false,
             notice: None,
@@ -1041,6 +1051,17 @@ impl App {
         self.avatars = sync_avatars(std::mem::take(&mut self.avatars), wanted);
     }
 
+    /// Foto do perfil de um autor (`RowAuthor::id`, `DeskPerson::user_id`). `None` = sem foto, ou
+    /// foto que nao decodifica: a tela desenha a inicial.
+    pub(crate) fn user_photo(&self, user_id: &str) -> Option<&Avatar> {
+        self.user_avatars.get(user_id)
+    }
+
+    /// Foto da pessoa de um aparelho (linhas de Conexao e a tela de remocao).
+    pub(crate) fn device_photo(&self, device_id: &str) -> Option<&Avatar> {
+        self.avatars.get(device_id)
+    }
+
     /// Pessoas que a tela mostra: sem a da remocao pendente (ela some na hora, como no design).
     pub(crate) fn visible_people(&self) -> impl Iterator<Item = &Person> {
         let pending = self
@@ -1244,6 +1265,19 @@ pub(crate) fn step(app: &mut App, message: Msg) -> Vec<Effect> {
             app.qr_cache = Some((p.qr_url.clone(), crate::ui_model::qr::matrix(&p.qr_url)));
         }
         _ => {}
+    }
+    // QR do endereco da CA: so enquanto a Conexao esta na tela (com a janela escondida nao ha quem
+    // veja), e recalculado se o IP ou a porta mudarem.
+    let ca_wanted = (app.screen == Screen::Connection && !app.window_hiding)
+        .then(|| connect::ca_url(&app.snapshot))
+        .flatten();
+    match ca_wanted {
+        Some(url) if app.ca_qr_cache.as_ref().map(|(u, _)| u) != Some(&url) => {
+            let matrix = crate::ui_model::qr::matrix(&url);
+            app.ca_qr_cache = Some((url, matrix));
+        }
+        Some(_) => {}
+        None => app.ca_qr_cache = None,
     }
     // Uma vez por mensagem, depois de tudo: a deteccao de "abriu agora" nao depende de qual
     // dos cinco dialogos (ou qual caminho, snapshot incluso) mudou o estado.
@@ -1721,6 +1755,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
         Msg::Copy(target) => {
             let text = match target {
                 CopyTarget::Address => connect::hub_url(&app.snapshot),
+                CopyTarget::CaAddress => connect::ca_url(&app.snapshot),
                 CopyTarget::Fingerprint => app.snapshot.ca_fingerprint.clone(),
                 CopyTarget::DataDir => Some(app.snapshot.data_dir.display().to_string()),
                 CopyTarget::LogsDir => Some(
@@ -2375,8 +2410,8 @@ fn local_today(offset: UtcOffset) -> String {
 }
 
 /// Fotos de um conjunto (aparelhos ou perfis) a partir dos pares `(chave, data URI)`: reaproveita
-/// a foto quando o URI nao mudou, e so confere o que e novo ou trocou. Hoje ninguem na GUI
-/// consome o resultado (ver `Avatar`); a conferencia ainda descarta assinatura invalida.
+/// a foto quando o URI nao mudou, e so decodifica o que e novo ou trocou. A conferencia descarta
+/// assinatura invalida: sem foto, a tela mostra a inicial.
 fn sync_avatars(
     mut old: HashMap<String, Avatar>,
     wanted: Vec<(String, String)>,
@@ -2389,10 +2424,16 @@ fn sync_avatars(
             }
             _ => {
                 // So guarda as fotos que decodificam: uma assinatura invalida cai na inicial.
-                if avatar_bytes(&uri).is_none() {
+                let Some(bytes) = avatar_bytes(&uri) else {
                     continue;
-                }
-                avatars.insert(key, Avatar { uri });
+                };
+                avatars.insert(
+                    key,
+                    Avatar {
+                        uri,
+                        bytes: bytes.into(),
+                    },
+                );
             }
         }
     }
@@ -2539,6 +2580,68 @@ pub(crate) mod tests {
         app.copied = Some((CopyTarget::Address, Instant::now()));
         let _ = update(&mut app, Msg::CopyExpired);
         assert!(app.copied.is_none());
+    }
+
+    #[test]
+    fn copiar_o_endereco_da_ca_manda_o_http_e_so_com_rede() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut snap = Snapshot {
+            https_port: 7777,
+            http_port: 7778,
+            ..Snapshot::default()
+        };
+        let (mut app, _rx, _tx) = app_with(snap.clone(), dir.path().to_path_buf());
+        // Sem rede nao ha o que copiar: o rotulo nao vira "Copiado".
+        let effects = update(&mut app, Msg::Copy(CopyTarget::CaAddress));
+        assert!(effects.is_empty() && !app.is_copied(CopyTarget::CaAddress));
+
+        snap.addresses = vec![std::net::Ipv4Addr::new(192, 168, 0, 12)];
+        app.snapshot = snap;
+        let effects = update(&mut app, Msg::Copy(CopyTarget::CaAddress));
+        assert!(app.is_copied(CopyTarget::CaAddress));
+        assert!(!app.is_copied(CopyTarget::Address));
+        assert!(
+            effects.iter().any(|e| matches!(
+                e,
+                Effect::CopyToClipboard(t) if t == "http://192.168.0.12:7778/"
+            )),
+            "{effects:?}"
+        );
+    }
+
+    #[test]
+    fn qr_da_ca_so_existe_com_a_conexao_aberta_e_acompanha_o_endereco() {
+        let dir = tempfile::tempdir().unwrap();
+        let snap = Snapshot {
+            status: Status::Running,
+            addresses: vec![std::net::Ipv4Addr::new(192, 168, 0, 12)],
+            https_port: 7777,
+            http_port: 7778,
+            ..Snapshot::default()
+        };
+        let (mut app, _rx, _tx) = app_with(snap.clone(), dir.path().to_path_buf());
+        // Fora da Conexao, nada e calculado.
+        let _ = update(&mut app, Msg::Snapshot(Box::new(snap.clone())));
+        assert!(app.ca_qr_cache.is_none());
+
+        app.screen = Screen::Connection;
+        let _ = update(&mut app, Msg::Snapshot(Box::new(snap.clone())));
+        let (url, matrix) = app.ca_qr_cache.clone().unwrap();
+        assert_eq!(url, "http://192.168.0.12:7778/");
+        assert_eq!(matrix, crate::ui_model::qr::matrix(&url));
+        assert!(matrix.is_some());
+
+        // Troca de rede: o QR segue o novo endereco, nao fica com o IP antigo.
+        let mut moved = snap.clone();
+        moved.addresses = vec![std::net::Ipv4Addr::new(10, 0, 0, 7)];
+        let _ = update(&mut app, Msg::Snapshot(Box::new(moved)));
+        assert_eq!(app.ca_qr_cache.as_ref().unwrap().0, "http://10.0.0.7:7778/");
+
+        // Sem rede ou fora da tela, o cache e solto.
+        let mut offline = snap;
+        offline.addresses.clear();
+        let _ = update(&mut app, Msg::Snapshot(Box::new(offline)));
+        assert!(app.ca_qr_cache.is_none());
     }
 
     #[test]
@@ -3510,6 +3613,71 @@ pub(crate) mod tests {
         let _ = update(&mut app, Msg::Snapshot(Box::new(snap)));
         assert!(app.user_avatars.contains_key("U1"));
         assert!(!app.user_avatars.contains_key("U2"));
+    }
+
+    /// #78: as linhas de autor e de pessoa chegam a tela com a foto do perfil que tem foto (a
+    /// Ana) e sem foto (`None`, a inicial) para o que nao tem (o Luiz).
+    #[test]
+    fn linhas_de_autor_e_pessoa_recebem_a_foto_do_perfil() {
+        use crate::hub::snapshot::DeviceView;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx, _tx) = app_with_fixtures(dir.path());
+        let mut ds = (*app.snapshot.dashboard).clone();
+        ds.apply([crate::dashboard::dataset::RawRow {
+            table: "users".into(),
+            id: "U1".into(),
+            deleted_at: None,
+            seq: 1000,
+            data: serde_json::json!({
+                "name": "Ana",
+                "color": "fuchsia",
+                "avatar": "data:image/png;base64,iVBORw0KGgo="
+            })
+            .to_string(),
+        }]);
+        let device = |id: &str, user: &str| DeviceView {
+            device_id: id.into(),
+            name: format!("Aparelho {id}"),
+            paired_at: "2026-09-01T10:00:00Z".into(),
+            user_id: Some(user.into()),
+            ..DeviceView::default()
+        };
+        let snap = Snapshot {
+            devices: vec![device("D1", "U1"), device("D2", "U2")],
+            dashboard: std::sync::Arc::new(ds),
+            ..app.snapshot.clone()
+        };
+        let _ = update(&mut app, Msg::Snapshot(Box::new(snap)));
+
+        // Dashboard, "Pessoas".
+        let rows = &app
+            .desk
+            .people
+            .as_ref()
+            .expect("duas pessoas gastaram")
+            .rows;
+        let ana = rows.iter().find(|r| r.name == "Ana").expect("Ana");
+        let luiz = rows.iter().find(|r| r.name == "Luiz").expect("Luiz");
+        assert_eq!(ana.user_id.as_deref(), Some("U1"));
+        let foto = app.user_photo(ana.user_id.as_deref().unwrap());
+        assert!(foto.is_some_and(|a| a.bytes.starts_with(&[0x89, b'P', b'N', b'G'])));
+        assert_eq!(luiz.user_id.as_deref(), Some("U2"));
+        assert!(app.user_photo(luiz.user_id.as_deref().unwrap()).is_none());
+
+        // Lancamentos, coluna Autor.
+        let mut vistos = 0;
+        for (_, rows) in app.transactions.shown_groups() {
+            for row in rows {
+                let Some(autor) = &row.author else { continue };
+                vistos += 1;
+                assert_eq!(app.user_photo(&autor.id).is_some(), autor.name == "Ana");
+            }
+        }
+        assert!(vistos > 0, "o mes precisa ter lancamentos com autor");
+
+        // Conexao e remocao: foto por aparelho.
+        assert!(app.device_photo("D1").is_some());
+        assert!(app.device_photo("D2").is_none());
     }
 
     #[test]

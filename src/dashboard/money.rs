@@ -201,6 +201,17 @@ impl Money {
         }
     }
 
+    /// Porcentagem ou variacao calculada sobre valores ("15,3%", "+12%"): oculto vira "•••", sem
+    /// "R$" (spec 6.9). Nao serve para parte de um todo que ja e forma (fatias, divisao por
+    /// pessoa), que fica visivel como as barras.
+    pub fn share(self, shown: String) -> String {
+        if self.hidden {
+            AXIS_MASK.to_string()
+        } else {
+            shown
+        }
+    }
+
     /// Rotulo do eixo ("R$ 5 mil").
     pub fn axis(self, minor: i64) -> String {
         if self.hidden {
@@ -267,6 +278,13 @@ pub(crate) fn leaks(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn porcentagem_de_valor_oculta_vira_tres_pontos_sem_rs() {
+        assert_eq!(Money::new(false).share("15,3%".to_string()), "15,3%");
+        assert_eq!(Money::new(true).share("15,3%".to_string()), "•••");
+        assert_eq!(Money::new(true).share("+12%".to_string()), AXIS_MASK);
+    }
 
     #[test]
     fn mais_e_menos_levam_o_sinal_ate_no_zero_e_somem_ocultos() {

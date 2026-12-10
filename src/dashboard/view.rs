@@ -27,6 +27,7 @@ use super::reserves::{
     div_round, emergency_goal, emergency_view, month_movements_alive, movements, ordered, pot_row,
     reserve_axis_top, series, shares, total_until, totals, withdrawals_note,
 };
+use super::text::{PER_MONTH, glue_currency};
 
 /// Um chip de autor: perfil vivo.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -265,14 +266,14 @@ pub fn eta_sentence(e: &EmergencyView, recurring: i64, m: Money) -> Option<RichS
     let EmergencyEta::Projected { month } = &e.eta else {
         return None;
     };
-    let missing = m.brl(e.goal_minor.saturating_sub(e.balance_minor));
+    let missing = glue_currency(&m.brl(e.goal_minor.saturating_sub(e.balance_minor)));
     let when = month_short_year(month);
     let mut text = String::from("Faltam ");
     let first = text.len()..text.len() + missing.len();
     text.push_str(&missing);
     text.push_str(&format!(
-        ". No ritmo atual ({}/mês), a meta é atingida em ",
-        m.brl(recurring)
+        ". No ritmo atual ({}{PER_MONTH}), a meta é atingida em ",
+        glue_currency(&m.brl(recurring))
     ));
     let second = text.len()..text.len() + when.len();
     text.push_str(&when);
@@ -956,21 +957,21 @@ mod tests {
         let s = eta_sentence(&e, 130_000, Money::SHOWN).expect("projetada");
         assert_eq!(
             s.text,
-            "Faltam R$ 1.556,90. No ritmo atual (R$ 1.300,00/mês), a meta é atingida em dez 2027."
+            "Faltam R$\u{a0}1.556,90. No ritmo atual (R$\u{a0}1.300,00/\u{feff}mês), a meta é atingida em dez 2027."
         );
         let marked: Vec<&str> = s.bold.iter().map(|r| &s.text[r.clone()]).collect();
-        assert_eq!(marked, vec!["R$ 1.556,90", "dez 2027"]);
+        assert_eq!(marked, vec!["R$\u{a0}1.556,90", "dez 2027"]);
         let hidden = eta_sentence(&e, 130_000, Money::new(true)).expect("projetada");
         assert_eq!(
             hidden.text,
-            "Faltam R$ •••••. No ritmo atual (R$ •••••/mês), a meta é atingida em dez 2027."
+            "Faltam R$\u{a0}•••••. No ritmo atual (R$\u{a0}•••••/\u{feff}mês), a meta é atingida em dez 2027."
         );
         let marked: Vec<&str> = hidden
             .bold
             .iter()
             .map(|r| &hidden.text[r.clone()])
             .collect();
-        assert_eq!(marked, vec!["R$ •••••", "dez 2027"]);
+        assert_eq!(marked, vec!["R$\u{a0}•••••", "dez 2027"]);
         for eta in [
             EmergencyEta::NoGoal,
             EmergencyEta::Reached,

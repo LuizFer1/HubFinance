@@ -260,6 +260,13 @@ pub fn average_surplus_closed(
 /// Ate este dia a media diaria e instavel demais: nao ha previsao, fica o ritmo.
 pub const FORECAST_HIDDEN_THROUGH_DAY: usize = 5;
 
+/// Um avulso e "gasto unico" (aluguel, mensalidade lancados como despesa comum) quando passa de
+/// tantas vezes a mediana dos avulsos do mes (`ONE_OFF_FACTOR` do app, homefinance#153). Fica
+/// fora da media diaria: multiplicado pelos dias que faltam, um aluguel virava um rombo que nao
+/// existe. Estritamente maior: igual ao limite fica no dia a dia. Mudar o fator aqui sem mudar
+/// no app faz o celular e o PC prometerem fins de mes diferentes.
+pub const ONE_OFF_FACTOR: i64 = 10;
+
 /// Alvo da taxa de poupanca, em porcentagem da renda.
 pub const SAVINGS_TARGET_PERCENT: i64 = 20;
 
@@ -278,8 +285,11 @@ pub struct Forecast {
     /// Lancado no mes **inteiro**: um lancamento datado para frente ja e conhecido e conta.
     pub income_minor: i64,
     pub expense_minor: i64,
-    /// Despesa avulsa (sem serie) de hoje para tras: a base da media.
+    /// Despesa avulsa (sem serie) de hoje para tras, **sem os gastos unicos**: a base da media.
     pub casual_minor: i64,
+    /// Soma dos gastos unicos (avulsos acima de `ONE_OFF_FACTOR` x a mediana). Contam na despesa
+    /// lancada (`expense_minor`), mas nao entram na media nem na projecao.
+    pub one_off_minor: i64,
     /// "Sua media ate aqui": `casual / dia`.
     pub casual_daily_minor: i64,
     /// Ocorrencias recorrentes ainda sem linha no mes, vencidas ou por vir.
@@ -312,11 +322,36 @@ pub fn round_to_tens(minor: i64) -> i64 {
     if minor < 0 { -rounded } else { rounded }
 }
 
+/// Separa a despesa avulsa em "do dia a dia" e "gastos unicos" (`splitOneOff` do app). A mediana
+/// e a **inferior** e inteira (`a[(n - 1) / 2]` dos valores em ordem crescente, sem dividir dois
+/// centros): o app faz a mesma conta, e uma media de dois centros daria meio centavo de
+/// diferenca. Um item so nunca e unico de si mesmo (a mediana e ele). Devolve
+/// `(casual_minor, one_off_minor)`.
+pub fn split_one_off(amounts: &[i64]) -> (i64, i64) {
+    let mut sorted = amounts.to_vec();
+    sorted.sort_unstable();
+    let median = sorted
+        .get(sorted.len().saturating_sub(1) / 2)
+        .copied()
+        .unwrap_or(0);
+    let limit = median.saturating_mul(ONE_OFF_FACTOR);
+    sorted
+        .iter()
+        .fold((0i64, 0i64), |(casual, one_off), amount| {
+            if *amount > limit {
+                (casual, one_off.saturating_add(*amount))
+            } else {
+                (casual.saturating_add(*amount), one_off)
+            }
+        })
+}
+
 /// `forecast` do app: se o mes continuar no ritmo de hoje, como ele fecha.
 ///
 /// A media e so do **avulso** (`recurrenceId` nulo): a serie "valor varia" ja entra pela
 /// estimativa dela na projecao, e soma-la na media contaria duas vezes. E so do que ja
-/// aconteceu (`occurredOn <= hoje`). O "por vir" e `project_month`: pega a ocorrencia vencida que
+/// aconteceu (`occurredOn <= hoje`), e sem os gastos unicos (`split_one_off`): eles contam na
+/// despesa lancada e ficam fora da media e da projecao. O "por vir" e `project_month`: pega a ocorrencia vencida que
 /// o celular ainda nao sincronizou uma vez, pelo valor que a materializacao vai gravar.
 /// `variavel_projetado = div_round(A x restantes, dia)` multiplica antes de dividir, como o app
 /// (arredondar a media e multiplicar daria 129536 em vez de 129534 na fixture). `None` ate o
@@ -330,10 +365,12 @@ pub fn forecast(ds: &Dataset, today: &str) -> Option<Forecast> {
     }
     let remaining_days = days - day;
     let launched = super::aggregate::totals(in_month(ds, &month));
-    let casual_minor = in_month(ds, &month)
+    let casual_amounts: Vec<i64> = in_month(ds, &month)
         .filter(|t| t.kind == Kind::Expense && t.recurrence_id.is_none() && t.counts_in_totals())
         .filter(|t| t.occurred_on.as_str() <= today)
-        .fold(0i64, |acc, t| acc.saturating_add(t.amount_minor));
+        .map(|t| t.amount_minor)
+        .collect();
+    let (casual_minor, one_off_minor) = split_one_off(&casual_amounts);
     let (mut upcoming_income_minor, mut upcoming_expense_minor) = (0i64, 0i64);
     for item in super::recurrence::project_month(ds, &month) {
         match item.kind {
@@ -363,6 +400,7 @@ pub fn forecast(ds: &Dataset, today: &str) -> Option<Forecast> {
         income_minor: launched.income_minor,
         expense_minor: launched.expense_minor,
         casual_minor,
+        one_off_minor,
         casual_daily_minor: div_round(casual_minor, as_i64(day)),
         upcoming_income_minor,
         upcoming_expense_minor,
@@ -1192,7 +1230,9 @@ mod tests {
     // --- forecast.test.ts (M4) e tabela 3.2 ---
 
     use crate::dashboard::dataset::RECURRENCES;
-    use crate::dashboard::{GrafiteRow, dataset_from, grafite_rows};
+    use crate::dashboard::{
+        GrafiteRow, ONE_OFF_TODAY, dataset_from, fixtures_one_off, grafite_rows,
+    };
 
     /// A fixture sem as linhas `drop` (o `delete` dos testes do app) e com `add`.
     fn grafite_edit(drop: &[&str], add: Vec<GrafiteRow>) -> Dataset {
@@ -1246,6 +1286,55 @@ mod tests {
 
     fn grafite_forecast() -> Forecast {
         forecast_of(&fixtures_grafite(), GRAFITE_TODAY)
+    }
+
+    #[test]
+    fn fixture_grafite_nao_tem_gasto_unico_e_os_numeros_ficam() {
+        // O maior avulso de novembro nao passa de 10 x a mediana: nada sai da media, e os numeros
+        // da tabela 3.2 (223_741, 11_776 e 129_534) seguem iguais.
+        let f = grafite_forecast();
+        assert_eq!(ONE_OFF_FACTOR, 10);
+        assert_eq!(f.one_off_minor, 0);
+        assert_eq!(f.casual_minor, 223_741);
+        assert_eq!(f.casual_daily_minor, 11_776);
+        assert_eq!(f.projected_casual_minor, 129_534);
+    }
+
+    /// Vetor do app (`forecast.test.ts`, "gastos unicos fora da media"): o mesmo
+    /// `expected_surplus_minor` dos dois lados.
+    #[test]
+    fn vetor_de_gastos_unicos_bate_com_o_app() {
+        let f = forecast_of(&fixtures_one_off(), ONE_OFF_TODAY);
+        // Aluguel e mensalidade avulsos saem da media, mas ficam na despesa lancada.
+        assert_eq!(f.expense_minor, 347_000);
+        assert_eq!(f.one_off_minor, 309_900);
+        assert_eq!(f.casual_minor, 37_100);
+        assert_eq!(f.casual_daily_minor, 4_122);
+        // Projeta so o dia a dia: div_round(37100 x 22, 9) = 90689.
+        assert_eq!(f.remaining_days, 22);
+        assert_eq!(f.projected_casual_minor, 90_689);
+        assert_eq!(f.expected_expense_minor, 437_689);
+        assert_eq!(f.expected_surplus_minor, 162_311);
+        // A conta antiga multiplicava tudo pelos dias restantes: rombo de -595222.
+        let old = 347_000 + div_round(347_000 * 22, 9);
+        assert_eq!(600_000 - old, -595_222);
+        // O fechar no zero usa so o que se sabe e nao multiplica o unico.
+        assert_eq!(
+            zero_allowance(&f),
+            Some((600_000i64 - 347_000).div_euclid(22 * 100) * 100)
+        );
+    }
+
+    #[test]
+    fn gasto_unico_separa_estritamente_acima_de_10_vezes_a_mediana() {
+        assert_eq!(split_one_off(&[]), (0, 0));
+        // Igual ao limite fica no dia a dia; um centavo acima vira unico.
+        assert_eq!(split_one_off(&[100, 100, 1_000]), (1_200, 0));
+        assert_eq!(split_one_off(&[100, 100, 1_001]), (200, 1_001));
+        // Mediana inferior com quantidade par: a[(n - 1) / 2] = a[1] = 200, limite 2000.
+        assert_eq!(split_one_off(&[5_000, 100, 200, 300]), (600, 5_000));
+        // Um item so nunca e unico de si mesmo.
+        assert_eq!(split_one_off(&[180_000]), (180_000, 0));
     }
 
     #[test]

@@ -12,10 +12,11 @@ use crate::dashboard::budgets::{BudgetLevel, budget_report};
 use crate::dashboard::cards::upcoming_invoices;
 use crate::dashboard::dataset::Dataset;
 use crate::dashboard::insights::{self, SURPLUS_MONTHS};
-use crate::dashboard::money::{Money, format_brl, signed_brl};
+use crate::dashboard::money::{Money, format_brl, signed_brl, whole_brl};
 use crate::dashboard::periods::{last_months, month_of, shift_month};
 use crate::dashboard::recurrence::next_month_free;
 use crate::dashboard::reserves::{div_round, emergency_view, ordered};
+use crate::dashboard::text::glue_currency;
 
 pub(super) fn pace(ds: &Dataset, today: &str) -> Option<Finding> {
     let month = month_of(today);
@@ -68,14 +69,24 @@ pub(super) fn forecast(ds: &Dataset, today: &str) -> Option<Finding> {
         ),
         std::cmp::Ordering::Equal => return None,
     };
+    // Gasto único (aluguel lançado como despesa comum) fica fora da média, mas a frase diz o que
+    // ficou de fora, como no app (homefinance#153): sem isso o achado parece esquecer a conta.
+    let left_out = if f.one_off_minor > 0 {
+        format!(
+            " (sem contar {} de gastos únicos)",
+            glue_currency(&whole_brl(f.one_off_minor))
+        )
+    } else {
+        String::new()
+    };
     Some(Finding {
         kind: FindingKind::Forecast,
         severity,
         title,
         detail: format!(
-            "Receita prevista {}, despesa prevista {}, no ritmo atual.",
-            format_brl(f.expected_income_minor),
-            format_brl(f.expected_expense_minor)
+            "Receita prevista {}, despesa prevista {}, no ritmo atual{left_out}.",
+            glue_currency(&format_brl(f.expected_income_minor)),
+            glue_currency(&format_brl(f.expected_expense_minor))
         ),
         action,
         figures: vec![
@@ -327,8 +338,10 @@ pub(super) fn emergency(ds: &Dataset, today: &str) -> Option<Finding> {
         title,
         detail: format!(
             "Saldo {} para um custo essencial de {} por mês.",
-            signed_brl(view.balance_minor),
-            format_brl(cost.total_minor)
+            // "R$" e numero sem quebra entre eles: o achado quebrava em "custo essencial de R$" /
+            // "3.530,35 por mês." (#84).
+            glue_currency(&signed_brl(view.balance_minor)),
+            glue_currency(&format_brl(cost.total_minor))
         ),
         // `remaining_label` vira "Meta alcancada" quando o saldo ja passa da meta; isso nao e acao
         // e contradiria o "so" do titulo.
@@ -632,6 +645,55 @@ mod tests {
     }
 
     #[test]
+    fn detalhe_da_previsao_nao_quebra_entre_o_real_e_o_numero() {
+        let ds = Build::default()
+            .tx("R", "income", 300_000, "2026-11-05", None)
+            .tx("D", "expense", 50_000, "2026-11-06", None)
+            .build();
+        let f = forecast(&ds, TODAY).expect("sobra positiva vira achado");
+        assert!(
+            f.detail.contains("despesa prevista R$\u{a0}"),
+            "{}",
+            f.detail
+        );
+        assert!(
+            f.detail.contains("Receita prevista R$\u{a0}"),
+            "{}",
+            f.detail
+        );
+        assert!(!f.detail.contains("R$ "), "{}", f.detail);
+    }
+
+    /// homefinance#153: o aluguel avulso nao gera "faltar"; o achado vira bom sinal e diz o que
+    /// ficou fora da media, com o mesmo texto do app.
+    #[test]
+    fn previsao_com_gasto_unico_nao_falta_e_diz_o_que_ficou_fora() {
+        let ds = crate::dashboard::fixtures_one_off();
+        let f = forecast(&ds, crate::dashboard::ONE_OFF_TODAY).expect("sobra positiva");
+        assert_eq!(
+            (f.kind, f.severity),
+            (FindingKind::Forecast, Severity::GoodSign)
+        );
+        assert_eq!(f.title, "Previsão: sobrar ~R$ 1.620,00 no fim do mês");
+        assert_eq!(f.impact_minor, 162_000);
+        assert!(
+            f.detail
+                .ends_with("no ritmo atual (sem contar R$\u{a0}3.099 de gastos únicos)."),
+            "{}",
+            f.detail
+        );
+        // Sem a regra seria "faltar": esta frase nao pode aparecer.
+        assert!(!f.title.contains("faltar"), "{}", f.title);
+    }
+
+    #[test]
+    fn previsao_sem_gasto_unico_mantem_o_detalhe_de_antes() {
+        let f = forecast(&fixtures_grafite(), GRAFITE_TODAY).expect("achado");
+        assert!(f.detail.ends_with("no ritmo atual."), "{}", f.detail);
+        assert!(!f.detail.contains("gastos únicos"), "{}", f.detail);
+    }
+
+    #[test]
     fn previsao_negativa_sem_folga_nao_manda_gastar_zero_por_dia() {
         // Receita 1.000 e despesa 1.500 ja lancadas: as contas passam do saldo.
         let ds = Build::default()
@@ -924,6 +986,21 @@ mod tests {
             "{f:?}"
         );
         assert_eq!(f.impact_minor, 600_000 - 50_000);
+    }
+
+    /// #84: o detalhe quebrava entre o "R$" e o numero ("custo essencial de R$" / "3.530,35 por
+    /// mes."): saldo e custo saem com o espaco inseparavel.
+    #[test]
+    fn detalhe_da_emergencia_nao_quebra_entre_o_real_e_o_numero() {
+        let ds = Build::default().emergency(353_035, 20_000).build();
+        let f = emergency(&ds, TODAY).expect("0,0 mes e atencao");
+        assert!(
+            f.detail
+                .contains("custo essencial de R$\u{a0}3.530,35 por mês."),
+            "{}",
+            f.detail
+        );
+        assert!(!f.detail.contains("R$ "), "{}", f.detail);
     }
 
     #[test]

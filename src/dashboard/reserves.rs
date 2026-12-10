@@ -10,6 +10,7 @@ use super::dataset::{Dataset, Reserve, ReserveMovement};
 use super::list::RowAuthor;
 use super::money::{BigMoney, Money, group_thousands};
 use super::periods::{last_months, month_of, month_short_year, months_between, shift_month};
+use super::text::months_unit;
 
 /// Passo do teto do eixo do grafico: R$ 6.000 (`Math.ceil(max / 6000) * 6000` do prototipo).
 pub const RESERVE_AXIS_STEP: i64 = 600_000;
@@ -452,8 +453,23 @@ pub struct EmergencyView {
 /// Meses cobertos com uma casa, TRUNCADOS como `formatMonths` (goals.ts): arredondar
 /// 3,96 para "4,0" diria que a familia aguenta quatro meses quando nao aguenta.
 fn months_label(x: f64) -> String {
-    let tenths = (x.max(0.0) * 10.0 + 1e-9).floor() as u64;
+    let tenths = coverage_tenths(x);
     format!("{},{}", group_thousands(tenths / 10), tenths % 10)
+}
+
+/// Os decimos de mes do rotulo (3,96 -> 39): o rotulo e a unidade ("mes"/"meses") saem do mesmo
+/// numero, senao "1,9 meses" e "2,0 mes" seriam possiveis.
+fn coverage_tenths(x: f64) -> u64 {
+    (x.max(0.0) * 10.0 + 1e-9).floor() as u64
+}
+
+impl EmergencyView {
+    /// "mês" abaixo de 2,0 e "meses" de 2,0 em diante, como a Analise. Sem cobertura (rotulo
+    /// "—") fica "meses".
+    pub fn coverage_unit(&self) -> &'static str {
+        self.coverage
+            .map_or("meses", |c| months_unit(coverage_tenths(c)))
+    }
 }
 
 /// `m` decide so os textos: o advisor e o envelope do assistente chamam com `Money::SHOWN`

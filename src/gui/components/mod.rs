@@ -34,7 +34,7 @@ pub mod text_field;
 pub mod toast;
 pub mod tooltip;
 
-use gpui::{Hsla, Rgba};
+use gpui::{Div, Hsla, Rgba, Styled as _, div};
 
 /// Mistura em sRGB como o `color-mix(in srgb, base (1-t), over t)` do CSS. A cor do GPUI nao
 /// tem mistura propria; o hover do primario (14 % de `text`) e o pressionado (22 % de preto)
@@ -50,6 +50,14 @@ pub fn mix(base: Hsla, over: Hsla, t: f32) -> Hsla {
         a: lerp(a.a, b.a),
     }
     .into()
+}
+
+/// Coluna de texto que divide a linha com o que estiver ao lado: ocupa o que sobra (`flex_1`) e
+/// pode encolher abaixo da largura do texto (`min_w_0`). Sem o `min_w_0` o tamanho minimo de um
+/// item flex e o do texto sem quebra: a frase nao quebra, o item nao encolhe e o texto sai da
+/// caixa (Remover > Revisar, Conexao em 960 px). Todo `flex_1` cujo filho e texto usa este helper.
+pub fn text_fill() -> Div {
+    div().flex_1().min_w_0()
 }
 
 #[cfg(test)]

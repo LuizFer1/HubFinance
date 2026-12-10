@@ -127,7 +127,7 @@ pub struct DeskBusiness {
     /// Só com dado real (presunção 3 da spec): o hub não tem transferência marcada nem
     /// recorrência de DAS ligadas ao negócio hoje, então fica `None` e a frase some.
     pub pro_labore: Option<String>,
-    /// "Livre de dívidas" (`freeOfDebt` do app: capital aplicado menos dívidas). `Some` só com
+    /// "Sobra (tem − deve)" (`freeOfDebt` do app: o que o negócio tem menos o que deve). `Some` só com
     /// algum bem ou dívida viva da conta comercial; sem nenhum, a tile some. É o saldo de hoje,
     /// não o do mês do seletor (a tela marca com o chip "hoje"). Sem lançamento vivo na conta
     /// comercial o card Negócio inteiro some (filtro de `build_desk`), mesmo havendo bem ou
@@ -171,7 +171,7 @@ pub struct DeskEmergency {
     pub headline: String,
     /// "6,2" ou "—".
     pub coverage: String,
-    /// "meses" ("mês" só em "1,0").
+    /// "mês" abaixo de 2,0 ("1,1 mês"), "meses" de 2,0 em diante.
     pub unit: String,
     /// "de custo essencial guardados · meta: 6 meses".
     pub caption: String,
@@ -182,8 +182,13 @@ pub struct DeskEmergency {
     pub fill: f32,
     /// "Reserva de emergência" com o saldo.
     pub balance: LabeledValue,
-    /// "Custo essencial médio" com "R$ 5.420,00/mês"; `None` sem custo.
+    /// "Custo essencial médio" com "R$ 5.420,00" (o "/mês" vai em `essential_suffix`); `None`
+    /// sem custo.
     pub essential: Option<LabeledValue>,
+    /// "/mês": separado do valor para a linha passar pelo mesmo `Money` das outras duas. Colado
+    /// no valor ("R$ •••••/mês"), o texto deixava de ser só pontos e o "R$" ficava em tamanho
+    /// cheio com os valores ocultos.
+    pub essential_suffix: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -367,6 +372,9 @@ pub struct DeskPerson {
     pub initial: String,
     /// Token de cor do perfil; `None` em "Sem autor"/"Perfil removido".
     pub color: Option<String>,
+    /// Id do perfil vivo, para a tela achar a foto (`App::user_photo`); `None` em "Sem autor" e
+    /// "Perfil removido", que ficam com a inicial.
+    pub user_id: Option<String>,
     pub amount: String,
     /// "56,8%" do gasto total do mês.
     pub percent: String,
@@ -570,6 +578,9 @@ fn how_am_i(ds: &Dataset, today: &str, month: &str, m: Money) -> DeskHowAmI {
     });
     let usage = (t.income_minor > 0).then(|| {
         let percent = percent_tenths(t.expense_minor, t.income_minor);
+        // A razão despesa/receita é uma conta sobre valores: com eles ocultos, "15,3%" entregaria
+        // a proporção da renda gasta (spec 6.9: "•••" sem "R$"). `fill` fica: é só a forma.
+        let percent = m.share(percent);
         DeskUsage {
             text: format!("Despesas já usaram {percent} das receitas"),
             percent,
@@ -587,7 +598,14 @@ fn how_am_i(ds: &Dataset, today: &str, month: &str, m: Money) -> DeskHowAmI {
     let daily = t.expense_minor.saturating_add(last_day / 2) / last_day;
     DeskHowAmI {
         title: "Como estou".to_string(),
-        balance_label: format!("Saldo do mês · 1 a {last_day} {}", month_short(month)),
+        // No mês corrente os totais somam o mês inteiro (inclusive o que tem data futura), então
+        // "1 a {hoje}" prometia um corte que não existe (homefinance#170). Mês fechado é inteiro
+        // de fato e mantém o intervalo.
+        balance_label: if is_current {
+            "Saldo do mês".to_string()
+        } else {
+            format!("Saldo do mês · 1 a {last_day} {}", month_short(month))
+        },
         balance: m.big(t.balance_minor),
         balance_negative: t.balance_minor < 0,
         delta,
@@ -605,7 +623,8 @@ fn business_card(b: &Dataset, today: &str, month: &str, m: Money) -> DeskBusines
     let prev_month = shift_month(month, -1);
     let prev = business_panel(b, &prev_month);
     let delta = change_label(p.result_minor, prev.result_minor).map(|(value, tone)| DeskDelta {
-        value,
+        // "+15%" sobre o resultado revela o resultado do mês anterior a quem sabe o atual.
+        value: m.share(value),
         suffix: format!("vs. {}", month_short(&prev_month)),
         tone,
     });
@@ -694,7 +713,7 @@ fn business_card(b: &Dataset, today: &str, month: &str, m: Money) -> DeskBusines
         pro_labore: None,
         free_of_debt: p
             .has_assets_or_debts
-            .then(|| lv("Livre de dívidas", m.signed(p.free_of_debt_minor))),
+            .then(|| lv("Sobra (tem − deve)", m.signed(p.free_of_debt_minor))),
         free_of_debt_negative: free_negative,
         free_of_debt_note: free_negative.then(|| "As dívidas passam do capital".to_string()),
     }
@@ -714,12 +733,7 @@ fn reserve_card(ds: &Dataset, today: &str, month: &str, m: Money) -> DeskReserve
                 "Ainda não coberta"
             }
             .to_string(),
-            unit: if v.coverage_label == "1,0" {
-                "mês"
-            } else {
-                "meses"
-            }
-            .to_string(),
+            unit: v.coverage_unit().to_string(),
             caption: if v.cost.is_some() {
                 format!(
                     "de custo essencial guardados · meta: {} {}",
@@ -733,12 +747,11 @@ fn reserve_card(ds: &Dataset, today: &str, month: &str, m: Money) -> DeskReserve
             reached,
             fill: frac(v.balance_minor, v.goal_minor),
             balance: lv("Reserva de emergência", m.brl(v.balance_minor)),
-            essential: v.cost.as_ref().map(|c| {
-                lv(
-                    "Custo essencial médio",
-                    format!("{}/mês", m.brl(c.total_minor)),
-                )
-            }),
+            essential: v
+                .cost
+                .as_ref()
+                .map(|c| lv("Custo essencial médio", m.brl(c.total_minor))),
+            essential_suffix: "/mês".to_string(),
         }
     });
     let total = reserves::totals(ds, std::slice::from_ref(&current)).total_minor;
@@ -938,8 +951,14 @@ fn where_card(ds: &Dataset, month: &str, m: Money) -> DeskWhere {
                 .then_with(|| a.amount_minor.cmp(&b.amount_minor))
                 .then_with(|| b.name.cmp(&a.name))
         })
-        .map(|(s, before)| {
-            let percent = percent_tenths(s.amount_minor - before, before);
+        .map(|(s, before)| (s, percent_tenths(s.amount_minor - before, before)))
+        // Alta menor que 0,05% arredonda para "0,0%": não é notícia. Filtra antes de mascarar,
+        // senão o "•••" esconderia o zero e a pílula apareceria vazia de sentido.
+        .filter(|(_, percent)| percent != "0,0%")
+        .map(|(s, percent)| {
+            // A alta é uma razão entre dois meses de valores: oculta, "263,3%" entregaria o
+            // gasto do mês anterior a quem sabe o atual (spec 6.9: "•••" sem "R$").
+            let percent = m.share(percent);
             DeskRise {
                 sentence: format!(
                     "{} subiu {percent} em relação a {}",
@@ -949,9 +968,7 @@ fn where_card(ds: &Dataset, month: &str, m: Money) -> DeskWhere {
                 category: s.name.clone(),
                 percent,
             }
-        })
-        // Alta menor que 0,05% arredonda para "0,0%": não é notícia.
-        .filter(|r| r.percent != "0,0%");
+        });
     let chart_label = format!(
         "Despesas por categoria: {}",
         shown
@@ -1199,6 +1216,10 @@ fn people_card(ds: &Dataset, month: &str, m: Money) -> Option<DeskPeople> {
                     Author::Person { color, .. } => Some(color.clone()),
                     _ => None,
                 },
+                user_id: match &g.author {
+                    Author::Person { id, .. } => Some(id.clone()),
+                    _ => None,
+                },
                 amount: m.brl(g.expense_minor),
                 percent: if total > 0 {
                     percent_tenths(g.expense_minor, total)
@@ -1263,7 +1284,8 @@ mod tests {
     #[test]
     fn como_estou_da_fixture() {
         let c = nov().how_am_i;
-        assert_eq!(c.balance_label, "Saldo do mês · 1 a 19 nov");
+        // Sem o "1 a 19 nov": os totais somam o mês inteiro, o intervalo prometia um corte em hoje.
+        assert_eq!(c.balance_label, "Saldo do mês");
         // 3.500,00 - 3.113,41.
         assert_eq!(
             (c.balance.whole.as_str(), c.balance.cents.as_str()),
@@ -1372,7 +1394,7 @@ mod tests {
     }
 
     #[test]
-    fn negocio_mostra_livre_de_dividas_so_com_bem_ou_divida() {
+    fn negocio_mostra_sobra_so_com_bem_ou_divida() {
         let nada = negocio_com(&[], &[], false);
         assert_eq!(nada.free_of_debt, None);
         assert_eq!(nada.free_of_debt_note, None);
@@ -1380,7 +1402,7 @@ mod tests {
         let free = bem.free_of_debt.as_ref().expect("livre");
         assert_eq!(
             (free.label.as_str(), free.value.as_str()),
-            ("Livre de dívidas", "R$ 1.000,00")
+            ("Sobra (tem − deve)", "R$ 1.000,00")
         );
         assert!(!bem.free_of_debt_negative);
         assert_eq!(bem.free_of_debt_note, None);
@@ -1521,7 +1543,9 @@ mod tests {
         // 350 / (6 x 2.500 = 15.000) = 0,0233.
         assert!((e.fill - 0.023_333).abs() < 1e-4);
         assert_eq!(e.balance.value, "R$ 350,00");
-        assert_eq!(e.essential.expect("custo").value, "R$ 2.500,00/mês");
+        let essential = e.essential.expect("custo");
+        assert_eq!(essential.value, "R$ 2.500,00");
+        assert_eq!(e.essential_suffix, "/mês");
         // Todas as reservas vivas: emergência 550 + 100 - 300 = 350 e a caixinha Casamento
         // com 150 -> 500.
         assert_eq!(r.total.value, "R$ 500,00");
@@ -1536,6 +1560,56 @@ mod tests {
 
     /// Estado principal do design: reserva coberta, mês com guardado positivo e despesa acima
     /// da receita no mesmo mês.
+    /// #84 item 9: a unidade da cobertura segue a regra da Analise ("mês" abaixo de 2,0), nao so
+    /// o "1,0" exato: "1,1 meses" no Dashboard contra "1,1 mês" na Analise era o defeito.
+    /// #84 item 13: com os valores ocultos as tres linhas do card Reserva sao so a mascara (o
+    /// `Money` encolhe o "R$" dela); o "/mês" mora fora do valor.
+    #[test]
+    fn custo_essencial_oculto_e_so_a_mascara_com_o_sufixo_a_parte() {
+        use crate::dashboard::money::MASK;
+        let rows = vec![(
+            dataset::RESERVES,
+            "RE".to_string(),
+            json!({ "kind": "emergency", "name": "Reserva", "icon": "lifebuoy",
+                    "color": "violet", "multiple": 1, "essentialOverrideMinor": 100_000 }),
+        )];
+        let v = build_desk(&dataset_from(rows), None, GRAFITE_TODAY, "2026-11", true);
+        let e = v.reserve.emergency.expect("emergencia");
+        assert_eq!(e.balance.value, MASK);
+        assert_eq!(v.reserve.total.value, MASK);
+        assert_eq!(e.essential.expect("custo").value, MASK);
+        assert_eq!(e.essential_suffix, "/mês");
+    }
+
+    #[test]
+    fn unidade_da_cobertura_e_singular_abaixo_de_dois_meses() {
+        for (deposit, coverage, unit) in [
+            (100_000, "1,0", "mês"),
+            (110_000, "1,1", "mês"),
+            (190_000, "1,9", "mês"),
+            (200_000, "2,0", "meses"),
+            (350_000, "3,5", "meses"),
+        ] {
+            let rows = vec![
+                (
+                    dataset::RESERVES,
+                    "RE".to_string(),
+                    json!({ "kind": "emergency", "name": "Reserva", "icon": "lifebuoy",
+                            "color": "violet", "multiple": 1, "essentialOverrideMinor": 100_000 }),
+                ),
+                (
+                    dataset::RESERVE_MOVEMENTS,
+                    "MV".to_string(),
+                    json!({ "reserveId": "RE", "amountMinor": deposit, "occurredOn": "2026-11-06",
+                            "userId": "UL", "recurring": false }),
+                ),
+            ];
+            let v = build_desk(&dataset_from(rows), None, GRAFITE_TODAY, "2026-11", false);
+            let e = v.reserve.emergency.expect("emergencia");
+            assert_eq!((e.coverage.as_str(), e.unit.as_str()), (coverage, unit));
+        }
+    }
+
     #[test]
     fn reserva_coberta_guardado_positivo_e_despesa_acima_da_receita() {
         let mut rows = vec![(
@@ -1663,6 +1737,54 @@ mod tests {
         );
     }
 
+    /// #82: porcentagem e variação calculadas sobre valores somem com o olho fechado (spec 6.9:
+    /// "•••" sem "R$"); a forma (barra) continua, e sem ocultar tudo segue igual.
+    #[test]
+    fn oculto_nao_deixa_porcentagem_de_valor_nem_delta() {
+        let (all, biz) = negocio_fixture(Some(40_000));
+        let build = |hidden| {
+            build_desk(
+                &all.for_book(Book::Personal),
+                Some(&biz),
+                GRAFITE_TODAY,
+                "2026-11",
+                hidden,
+            )
+        };
+        let shown = build(false);
+        let hidden = build(true);
+        let tem_digito = |s: &str| s.chars().any(|c| c.is_ascii_digit());
+
+        let u = hidden.how_am_i.usage.as_ref().expect("uso");
+        assert_eq!(u.text, "Despesas já usaram ••• das receitas");
+        assert_eq!(u.percent, "•••");
+        assert!(!u.text.contains("R$"));
+        // A barra segue o mesmo preenchimento: é forma, a decisão do eixo/barras é do dono.
+        assert_eq!(Some(u.fill), shown.how_am_i.usage.as_ref().map(|s| s.fill));
+        let d = hidden.how_am_i.delta.as_ref().expect("delta");
+        assert!(!tem_digito(&d.value), "delta do Como estou: {}", d.value);
+
+        let b = hidden.business.as_ref().expect("negocio");
+        let delta = b.delta.as_ref().expect("delta PJ");
+        assert_eq!(delta.value, "•••");
+        assert!(!tem_digito(&delta.value));
+        // O sufixo "vs. out" é o mês, não valor: continua.
+        assert_eq!(delta.suffix, "vs. out");
+
+        // Inverso: visível, o texto e o delta voltam.
+        let su = shown.how_am_i.usage.as_ref().expect("uso");
+        assert_eq!(su.text, "Despesas já usaram 89,0% das receitas");
+        assert_eq!(su.percent, "89,0%");
+        assert_eq!(
+            shown
+                .business
+                .as_ref()
+                .and_then(|b| b.delta.as_ref())
+                .map(|d| d.value.as_str()),
+            Some("+25%")
+        );
+    }
+
     #[test]
     fn nome_acessivel_dos_graficos_visiveis() {
         let (all, biz) = negocio_fixture(Some(60_000));
@@ -1735,6 +1857,18 @@ mod tests {
         // Sem despesa em setembro, outubro não tem base de comparação: sem frase.
         let oct = build_desk(&fixtures_grafite(), None, GRAFITE_TODAY, "2026-10", false);
         assert_eq!(oct.where_it_went.rise, None);
+    }
+
+    /// #82: a alta mes a mes e uma razao entre valores: com o olho fechado a pilula segue
+    /// (a categoria e o mes nao sao valor), mas o percentual vira "•••".
+    #[test]
+    fn oculto_mascara_o_percentual_da_alta() {
+        let hidden = build_desk(&fixtures_grafite(), None, GRAFITE_TODAY, "2026-11", true);
+        let r = hidden.where_it_went.rise.expect("Compras subiu");
+        assert_eq!(r.category, "Compras");
+        assert_eq!(r.percent, "•••");
+        assert_eq!(r.sentence, "Compras subiu ••• em relação a outubro");
+        assert!(!r.sentence.chars().any(|c| c.is_ascii_digit()));
     }
 
     /// Uma categoria pequena que some em "Outros" e sobe muito não pode ser citada na frase.

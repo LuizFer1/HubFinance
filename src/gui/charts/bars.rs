@@ -200,6 +200,8 @@ impl RenderOnce for GroupedBars {
             },
         )
         .absolute()
+        .top_0()
+        .left_0()
         .size_full();
         // Uma area de hit por barra (metade esquerda = receita, direita = despesa da coluna): o
         // anel e o tooltip seguem a barra sob o mouse, e cada uma carrega o tooltip do mes.
@@ -242,7 +244,15 @@ impl RenderOnce for GroupedBars {
             .w_full()
             .h(px(self.height))
             .child(paint_layer)
-            .child(div().absolute().size_full().flex().children(hits))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .children(hits),
+            )
     }
 }
 

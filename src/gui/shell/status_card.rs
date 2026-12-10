@@ -62,6 +62,17 @@ fn arc_ring(t: &Tokens, arc: Hsla, reduce: bool) -> AnyElement {
         .into_any_element()
 }
 
+/// Marca um elemento para os testes de medida (`debug_bounds`); fora de teste nao faz nada.
+#[cfg(test)]
+fn probe<E: InteractiveElement>(e: E, name: &'static str) -> E {
+    e.debug_selector(|| name.to_string())
+}
+
+#[cfg(not(test))]
+fn probe<E>(e: E, _name: &'static str) -> E {
+    e
+}
+
 fn mark(kind: StatusIcon, t: &Tokens, reduce: bool) -> AnyElement {
     let disc = |color: Hsla| {
         div()
@@ -181,10 +192,17 @@ pub fn render(
         .child(
             div()
                 .flex()
-                .items_center()
+                // `items_start`: com o texto em varias linhas ("Sem dados · aguardando o primeiro
+                // sync" quebra em 3) o icone centralizado ia para o meio do bloco; no topo ele
+                // fica na linha do titulo, como com poucas linhas (#84). O `mt` de 2 px centra os
+                // 16 px do icone nos ~19 px da linha do titulo (13 px).
+                .items_start()
                 .gap(px(10.0))
-                .child(mark(card.icon, t, reduce))
-                .child(head),
+                .child(
+                    probe(div().mt(px(2.0)).flex_none(), "status-icone")
+                        .child(mark(card.icon, t, reduce)),
+                )
+                .child(probe(head, "status-cabecalho")),
         );
     if !rest.is_empty() {
         body = body.child(div().h(px(1.0)).bg(t.divider)).child(
@@ -244,4 +262,80 @@ pub fn render(
         });
     }
     body.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use gpui::{Render, TestAppContext};
+
+    use crate::hub::snapshot::Snapshot;
+    use crate::ui_model::app::tests::app_with;
+
+    struct Probe {
+        card: StatusCard,
+        state: Entity<HubState>,
+        focus: FocusHandle,
+        details: FocusHandle,
+    }
+
+    impl Render for Probe {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            div().w(px(220.0)).child(render(
+                Tokens::of(true),
+                &self.card,
+                false,
+                true,
+                &self.state,
+                &self.focus,
+                &self.details,
+            ))
+        }
+    }
+
+    fn bounds(card: StatusCard) -> (gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>) {
+        let dir = tempfile::tempdir().expect("diretorio temporario");
+        let (app, _rx, _tx) = app_with(Snapshot::default(), dir.path().to_path_buf());
+        let mut cx = TestAppContext::single();
+        let state = cx.new(|_| HubState::new(app));
+        let (_view, window) = cx.add_window_view(|_, cx| Probe {
+            card,
+            state,
+            focus: cx.focus_handle(),
+            details: cx.focus_handle(),
+        });
+        window.update(|w, cx| w.draw(cx).clear(cx));
+        (
+            window.debug_bounds("status-icone").expect("icone"),
+            window.debug_bounds("status-cabecalho").expect("cabecalho"),
+        )
+    }
+
+    /// #84 item 8: o texto do card quebra em varias linhas e o icone continua no topo, ao lado
+    /// do titulo, em vez de no meio do bloco.
+    #[test]
+    fn icone_fica_no_topo_com_o_texto_em_varias_linhas() {
+        let card = StatusCard {
+            icon: StatusIcon::OkEmpty,
+            title: "Sem dados".into(),
+            lines: vec!["aguardando o primeiro sync de um celular com nome bem longo".into()],
+            action: None,
+        };
+        let (icone, cabecalho) = bounds(card);
+        // O texto ocupa tres linhas ou mais: o cabecalho e bem mais alto que o icone.
+        assert!(
+            f32::from(cabecalho.size.height) > 40.0,
+            "o texto devia quebrar: {cabecalho:?}"
+        );
+        let folga = f32::from(icone.origin.y - cabecalho.origin.y);
+        assert!(
+            (0.0..=4.0).contains(&folga),
+            "icone fora do topo: {icone:?} contra {cabecalho:?}"
+        );
+    }
 }

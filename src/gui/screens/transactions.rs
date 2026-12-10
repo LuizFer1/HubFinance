@@ -354,7 +354,7 @@ fn list_card(
     match kind {
         Some(k) => card.child(empty(t, app, state, focus, k)),
         None => card
-            .child(table(t, v, focus))
+            .child(table(t, app, v, focus))
             .child(footer(t, v, state, focus)),
     }
 }
@@ -670,7 +670,7 @@ fn fr(weight: f32) -> Div {
     d
 }
 
-fn table(t: &'static Tokens, v: &TransactionsView, focus: &TransactionsFocus) -> Div {
+fn table(t: &'static Tokens, app: &Model, v: &TransactionsView, focus: &TransactionsFocus) -> Div {
     let head_cell = |d: Div, text: &'static str| {
         d.text_size(px(12.0))
             .text_color(t.muted)
@@ -712,7 +712,7 @@ fn table(t: &'static Tokens, v: &TransactionsView, focus: &TransactionsFocus) ->
                 ),
         );
         for row in rows {
-            body = body.child(table_row(t, n, row));
+            body = body.child(table_row(t, app, n, row));
             n += 1;
         }
     }
@@ -732,8 +732,19 @@ fn table(t: &'static Tokens, v: &TransactionsView, focus: &TransactionsFocus) ->
         )
 }
 
-fn table_row(t: &'static Tokens, i: usize, row: &ListRow) -> gpui::Stateful<Div> {
-    let hover = t.surface_2;
+/// Fundo do chip de categoria.
+fn category_chip_bg(t: &Tokens) -> gpui::Hsla {
+    t.surface_2
+}
+
+/// Fundo da linha em hover. Tem de diferir do chip de categoria: com o mesmo `surface_2` o chip
+/// sumia na linha sob o mouse (#84).
+fn row_hover_bg(t: &Tokens) -> gpui::Hsla {
+    t.divider
+}
+
+fn table_row(t: &'static Tokens, app: &Model, i: usize, row: &ListRow) -> gpui::Stateful<Div> {
+    let hover = row_hover_bg(t);
     let dot = row
         .category_color
         .as_deref()
@@ -749,7 +760,11 @@ fn table_row(t: &'static Tokens, i: usize, row: &ListRow) -> gpui::Stateful<Div>
             .items_center()
             .gap(px(8.0))
             .min_w_0()
-            .child(Avatar::new(a.name.clone(), a.color.clone(), t).size(24.0))
+            .child(
+                Avatar::new(a.name.clone(), a.color.clone(), t)
+                    .photo_bytes(app.user_photo(&a.id).map(|p| &p.bytes))
+                    .size(24.0),
+            )
             .child(SharedString::from(a.name.clone()))
             .into_any_element(),
         None => div()
@@ -797,7 +812,7 @@ fn table_row(t: &'static Tokens, i: usize, row: &ListRow) -> gpui::Stateful<Div>
                     .h(px(26.0))
                     .px(px(10.0))
                     .rounded_full()
-                    .bg(t.surface_2)
+                    .bg(category_chip_bg(t))
                     .text_size(px(12.0))
                     .child(div().size(px(8.0)).flex_none().rounded_full().bg(dot))
                     .child(SharedString::from(row.category_name.clone())),
@@ -919,6 +934,18 @@ mod tests {
 
     use crate::ui_model::app::tests::app_with_fixtures;
     use crate::ui_model::window::Size;
+
+    #[test]
+    fn chip_de_categoria_nao_some_na_linha_em_hover() {
+        for dark in [true, false] {
+            let t = Tokens::of(dark);
+            assert_ne!(
+                category_chip_bg(t),
+                row_hover_bg(t),
+                "dark={dark}: chip e hover com o mesmo fundo"
+            );
+        }
+    }
 
     #[test]
     fn valor_sem_sinal() {

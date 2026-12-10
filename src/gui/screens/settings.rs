@@ -147,6 +147,15 @@ fn section(t: &'static Tokens, glyph: Icon, title: &str, rows: Vec<AnyElement>) 
         .child(div().flex().flex_col().mt(px(6.0)).children(rows))
 }
 
+/// Texto de apoio de "Ocultar valores ao abrir". A máscara vem de `money::MASK`, a mesma que as
+/// telas desenham: escrita à mão, o texto prometia 4 pontos e a tela mostrava 5 (#84).
+fn hide_on_open_help() -> String {
+    format!(
+        "Começa com {} em todas as telas. O botão de olho no cabeçalho mostra na hora.",
+        crate::dashboard::money::MASK
+    )
+}
+
 fn muted_text(t: &Tokens, text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(13.0))
@@ -308,13 +317,7 @@ fn privacy(
             t,
             true,
             "Ocultar valores ao abrir",
-            Some(
-                muted_text(
-                    t,
-                    "Começa com R$ •••• em todas as telas. O botão de olho no cabeçalho mostra na hora.",
-                )
-                .into_any_element(),
-            ),
+            Some(muted_text(t, hide_on_open_help()).into_any_element()),
             switch(
                 t,
                 "ajustes-ocultar",
@@ -849,6 +852,18 @@ pub fn is_active(app: &Model) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texto_de_ocultar_ao_abrir_mostra_a_mascara_de_verdade() {
+        let text = hide_on_open_help();
+        assert!(
+            text.starts_with("Começa com R$ ••••• em todas as telas."),
+            "{text}"
+        );
+        // A mascara do texto e a que o formatador usa: cinco pontos, nao quatro.
+        assert!(text.contains(crate::dashboard::money::MASK));
+        assert!(!text.contains("R$ •••• "), "{text}");
+    }
 
     #[test]
     fn com_tres_colunas_a_pilha_fica_a_direita_senao_embaixo() {

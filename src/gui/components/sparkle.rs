@@ -1,6 +1,9 @@
 //! Brilho decorativo dos cards `highlight` (svg de 4 pontas, branco a 22 %). O gpui não tem svg
-//! inline, então o desenho é um path pintado num `canvas`. O card que o recebe precisa de
-//! `.relative().overflow_hidden()`: o brilho sai pela borda e o corte faz parte do visual.
+//! inline, então o desenho é um path pintado num `canvas`. O brilho sai pela borda do card e o
+//! corte faz parte do visual, de duas formas: o card recebe `.relative().overflow_hidden()`, ou,
+//! quando é item de grade (o card PJ do Dashboard), o brilho vai numa camada absoluta que recorta
+//! sozinha e o card fica sem `overflow_hidden`: ele zera o tamanho mínimo automático do item de
+//! grade, a linha encolhe para a altura do vizinho e o conteúdo é cortado (#80).
 
 use gpui::{AnyElement, IntoElement as _, ParentElement as _, Styled as _, div, px};
 

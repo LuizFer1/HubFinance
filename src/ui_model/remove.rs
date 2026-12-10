@@ -9,6 +9,7 @@ use time::UtcOffset;
 use super::app::{App, is_feminine};
 use super::shell::{plural, thousands};
 use crate::dashboard::people::Person;
+use crate::dashboard::text::join_pt;
 use crate::hub::snapshot::DeviceView;
 use crate::store::erase::{Area, AreaSet, DeviceData};
 
@@ -82,7 +83,7 @@ pub fn toast_text(base: &str, d: &DeviceData, selected: AreaSet) -> String {
 }
 
 /// Uma linha da lista do passo "Dados" ("Lançamentos 37"). `note` e o apoio que a contagem nao
-/// diz sozinha ("e 14 movimentos").
+/// diz sozinha ("inclui 14 movimentos").
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     pub label: &'static str,
@@ -106,107 +107,110 @@ fn transaction_extras(d: &DeviceData) -> Option<String> {
     .filter(|(n, _, _)| *n > 0)
     .map(|(n, one, many)| plural(n, one, many))
     .collect();
-    (!parts.is_empty()).then(|| parts.join(" e "))
+    (!parts.is_empty()).then(|| join_pt(&parts))
+}
+
+/// Rotulo no singular so com 1 ("Reserva 1", "Reservas 5"): o rotulo fixo no plural ou no
+/// singular contradizia a contagem ao lado.
+fn label(n: usize, one: &'static str, many: &'static str) -> &'static str {
+    if n == 1 { one } else { many }
+}
+
+/// Junta as notas de uma linha em uma frase so, ou nenhuma.
+fn join_notes(notes: Vec<String>) -> Option<String> {
+    (!notes.is_empty()).then(|| notes.join(". "))
 }
 
 /// As linhas do design e o total. O total e a soma de **tudo** o que a escrita apaga (metas,
 /// lancamentos e seus pagamentos de fatura, reservas e seus movimentos, series e seus
 /// reajustes): contar so as cinco linhas mostradas faria o numero do botao divergir do que
 /// some de fato.
+///
+/// Quando a linha "mae" tem contagem 0 mas o que cai junto nao (reserva mantida porque tem
+/// movimento de outro aparelho, serie que fica e reajustes que caem), o que cai vira linha
+/// propria: "Reserva 0 / inclui 24 movimentos" se contradiz.
 pub fn erase_lines(d: &DeviceData) -> (Vec<Line>, usize) {
+    let mut lines = Vec::new();
+
+    let transactions = d.transactions.saturating_sub(d.internal_transfers);
+    let extras = d.invoice_payments + d.balance_adjustments;
+    if transactions > 0 {
+        lines.push(Line {
+            label: label(transactions, "Lançamento", "Lançamentos"),
+            count: transactions,
+            note: transaction_extras(d).map(|e| format!("inclui {e}")),
+        });
+    } else if extras > 0 {
+        lines.push(Line {
+            label: label(extras, "Lançamento", "Lançamentos"),
+            count: extras,
+            note: transaction_extras(d),
+        });
+    }
+
+    if d.recurrences > 0 {
+        lines.push(Line {
+            label: label(d.recurrences, "Recorrência", "Recorrências"),
+            count: d.recurrences,
+            note: (d.adjustments > 0)
+                .then(|| format!("inclui {}", plural(d.adjustments, "reajuste", "reajustes"))),
+        });
+    } else if d.adjustments > 0 {
+        lines.push(Line {
+            label: label(d.adjustments, "Reajuste", "Reajustes"),
+            count: d.adjustments,
+            note: None,
+        });
+    }
+
     let mut reserves_note = Vec::new();
-    if d.reserve_movements > 0 {
+    if d.reserves > 0 && d.reserve_movements > 0 {
         reserves_note.push(format!(
-            "e {}",
+            "inclui {}",
             plural(d.reserve_movements, "movimento", "movimentos")
         ));
     }
     reserves_note.extend(area_notes(Area::Reserves, d));
-    let adjustments_note = (d.adjustments > 0)
-        .then(|| format!("e {}", plural(d.adjustments, "reajuste", "reajustes")));
-    let payments_note = transaction_extras(d).map(|extras| format!("e {extras}"));
-    let join = |notes: Vec<String>| (!notes.is_empty()).then(|| notes.join(". "));
-    let all = [
-        Line {
-            label: "Lançamentos",
-            count: d.transactions.saturating_sub(d.internal_transfers),
-            note: payments_note,
-        },
-        Line {
-            label: "Recorrências",
-            count: d.recurrences,
-            note: adjustments_note,
-        },
-        Line {
-            label: "Reserva",
+    if d.reserves > 0 {
+        lines.push(Line {
+            label: label(d.reserves, "Reserva", "Reservas"),
             count: d.reserves,
-            note: join(reserves_note),
-        },
-        Line {
-            label: "Meta",
+            note: join_notes(reserves_note),
+        });
+    } else if d.reserve_movements > 0 {
+        lines.push(Line {
+            label: label(
+                d.reserve_movements,
+                "Movimento de reserva",
+                "Movimentos de reserva",
+            ),
+            count: d.reserve_movements,
+            note: join_notes(reserves_note),
+        });
+    }
+
+    if d.budgets > 0 {
+        lines.push(Line {
+            label: label(d.budgets, "Meta", "Metas"),
             count: d.budgets,
             note: None,
-        },
-        Line {
-            label: "Transferências",
+        });
+    }
+    if d.internal_transfers > 0 {
+        lines.push(Line {
+            label: label(d.internal_transfers, "Transferência", "Transferências"),
             count: d.internal_transfers,
             note: None,
-        },
-    ];
-    let lines = all
-        .into_iter()
-        .filter(|l| l.count > 0 || l.note.is_some())
-        .collect();
+        });
+    }
     (lines, d.total_items(AreaSet::all()))
 }
 
-/// O resumo do passo "Revisar" a partir das mesmas linhas do passo "Dados": "37 lançamentos, 2
-/// recorrências, 1 reserva, 1 meta e 3 transferências". Montar de outra fonte (`selected_list`)
-/// fazia os dois passos se contradizerem (sem transferências, outra ordem, "reserva com 0
-/// movimentos").
+/// O resumo do passo "Revisar": lista plana com um "e" so ("37 lançamentos, 2 recorrências, 1
+/// reserva, 1 meta e 3 transferências"). Sai de `DeviceData::summary`, a mesma redacao do log de
+/// atividade; montar de outra fonte fazia o dialogo e o log se contradizerem.
 pub fn erase_summary(d: &DeviceData) -> String {
-    let (lines, _) = erase_lines(d);
-    // Movimentos, reajustes e pagamentos de fatura entram no total do titulo ("Apagar N itens");
-    // sem eles o detalhe somaria menos que o numero. Uma reserva mantida (count 0) ainda apaga
-    // os movimentos do aparelho, entao a linha so com nota segue contando.
-    let extra = |label: &str| -> Option<String> {
-        match label {
-            "Reserva" => (d.reserve_movements > 0)
-                .then(|| plural(d.reserve_movements, "movimento", "movimentos")),
-            "Recorrências" => {
-                (d.adjustments > 0).then(|| plural(d.adjustments, "reajuste", "reajustes"))
-            }
-            "Lançamentos" => transaction_extras(d),
-            _ => None,
-        }
-    };
-    let mut parts: Vec<String> = lines
-        .iter()
-        .filter_map(|l| {
-            let (one, many) = match l.label {
-                "Lançamentos" => ("lançamento", "lançamentos"),
-                "Recorrências" => ("recorrência", "recorrências"),
-                "Reserva" => ("reserva", "reservas"),
-                "Meta" => ("meta", "metas"),
-                "Transferências" => ("transferência", "transferências"),
-                _ => ("item", "itens"),
-            };
-            let base = (l.count > 0).then(|| plural(l.count, one, many));
-            match (base, extra(l.label)) {
-                (Some(b), Some(e)) => Some(format!("{b} e {e}")),
-                (Some(b), None) => Some(b),
-                (None, e) => e,
-            }
-        })
-        .collect();
-    match parts.len() {
-        0 => String::new(),
-        1 => parts.remove(0),
-        _ => {
-            let last = parts.pop().unwrap_or_default();
-            format!("{} e {last}", parts.join(", "))
-        }
-    }
+    d.summary()
 }
 
 /// Passo "Dados", "Manter tudo": sem periodo ("agosto a outubro"), que exigiria campo novo em
@@ -221,10 +225,10 @@ pub fn keep_text(person: &Person, d: &DeviceData) -> String {
         ("do", "dele")
     };
     if n == 1 {
-        format!("O 1 item {de} {name} continua no hub e nos totais, com o nome {ele}.")
+        format!("O 1 item {de} {name} continua no hub, com o nome {ele}.")
     } else {
         format!(
-            "Os {} {de} {name} continuam no hub e nos totais, com o nome {ele}.",
+            "Os {} {de} {name} continuam no hub, com o nome {ele}.",
             plural(n, "item", "itens")
         )
     }
@@ -388,12 +392,12 @@ mod tests {
         let (lines, total) = erase_lines(&d);
         assert_eq!(
             lines[0].note.as_deref(),
-            Some("e 3 pagamentos de fatura e 1 ajuste de saldo")
+            Some("inclui 3 pagamentos de fatura e 1 ajuste de saldo")
         );
         assert_eq!(total, 6);
         assert_eq!(
             erase_summary(&d),
-            "2 lançamentos e 3 pagamentos de fatura e 1 ajuste de saldo"
+            "2 lançamentos, 3 pagamentos de fatura e 1 ajuste de saldo"
         );
         let so = DeviceData {
             balance_adjustments: 2,
@@ -413,7 +417,10 @@ mod tests {
         let (lines, total) = erase_lines(&d);
         assert_eq!(lines[0].label, "Lançamentos");
         assert_eq!(lines[0].count, 2);
-        assert_eq!(lines[0].note.as_deref(), Some("e 1 pagamento de fatura"));
+        assert_eq!(
+            lines[0].note.as_deref(),
+            Some("inclui 1 pagamento de fatura")
+        );
         assert_eq!(total, 3);
         assert_eq!(erase_summary(&d), "2 lançamentos e 1 pagamento de fatura");
         let so = DeviceData {
@@ -447,6 +454,86 @@ mod tests {
     }
 
     #[test]
+    fn resumo_e_lista_plana_com_um_e_so_antes_do_ultimo() {
+        let d = DeviceData {
+            transactions: 51,
+            internal_transfers: 1,
+            invoice_payments: 3,
+            balance_adjustments: 1,
+            recurrences: 5,
+            adjustments: 1,
+            reserves: 5,
+            reserve_movements: 24,
+            budgets: 4,
+            ..DeviceData::default()
+        };
+        let s = erase_summary(&d);
+        assert_eq!(
+            s,
+            "50 lançamentos, 3 pagamentos de fatura, 1 ajuste de saldo, 5 recorrências, 1 reajuste, 5 reservas, 24 movimentos, 4 metas e 1 transferência"
+        );
+        assert_eq!(s.matches(" e ").count(), 1, "um \"e\" so: {s}");
+    }
+
+    #[test]
+    fn resumo_com_duas_linhas_junta_com_e_e_com_tres_usa_virgula() {
+        let duas = DeviceData {
+            recurrences: 1,
+            adjustments: 2,
+            ..DeviceData::default()
+        };
+        assert_eq!(erase_summary(&duas), "1 recorrência e 2 reajustes");
+        let tres = DeviceData {
+            budgets: 1,
+            reserves: 1,
+            recurrences: 1,
+            ..DeviceData::default()
+        };
+        assert_eq!(erase_summary(&tres), "1 recorrência, 1 reserva e 1 meta");
+    }
+
+    #[test]
+    fn reserva_mantida_com_movimentos_apagados_nao_vira_reserva_zero() {
+        let d = DeviceData {
+            reserves: 0,
+            reserves_kept: 1,
+            reserve_movements: 24,
+            ..DeviceData::default()
+        };
+        let (lines, total) = erase_lines(&d);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].label, "Movimentos de reserva");
+        assert_eq!(lines[0].count, 24);
+        assert!(
+            lines[0]
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("1 reserva mantida")
+        );
+        assert!(lines.iter().all(|l| l.count > 0), "{lines:?}");
+        assert_eq!(total, 24);
+        assert_eq!(erase_summary(&d), "24 movimentos");
+        // Mantida e sem movimento proprio: nada cai na reserva, entao nao ha linha.
+        let nada = DeviceData {
+            reserves_kept: 1,
+            ..DeviceData::default()
+        };
+        assert_eq!(erase_lines(&nada), (vec![], 0));
+        assert_eq!(erase_summary(&nada), "");
+    }
+
+    #[test]
+    fn notas_do_passo_dados_nao_comecam_com_e() {
+        let (lines, _) = erase_lines(&data());
+        for l in lines {
+            if let Some(note) = l.note {
+                assert!(!note.starts_with("e "), "{}: {note}", l.label);
+            }
+        }
+    }
+
+    #[test]
     fn resumo_fecha_com_o_total_com_movimentos_e_reajustes() {
         let d = DeviceData {
             transactions: 4_688,
@@ -461,7 +548,7 @@ mod tests {
         let s = erase_summary(&d);
         assert_eq!(
             s,
-            "4.685 lançamentos, 2 recorrências e 1 reajuste, 5 movimentos e 3 transferências"
+            "4.685 lançamentos, 2 recorrências, 1 reajuste, 5 movimentos e 3 transferências"
         );
         assert_eq!(4_685 + 2 + 1 + 5 + 3, d.total_items(AreaSet::all()));
         let com_reserva = DeviceData {
@@ -632,16 +719,16 @@ mod tests {
             shown,
             vec![
                 ("Lançamentos", 124),
-                ("Recorrências", 1),
-                ("Reserva", 2),
-                ("Meta", 3),
+                ("Recorrência", 1),
+                ("Reservas", 2),
+                ("Metas", 3),
                 ("Transferências", 4)
             ]
         );
-        assert_eq!(lines[1].note.as_deref(), Some("e 2 reajustes"));
+        assert_eq!(lines[1].note.as_deref(), Some("inclui 2 reajustes"));
         let reserve = lines[2].note.as_deref().unwrap();
         assert!(
-            reserve.starts_with("e 14 movimentos. 1 reserva mantida: tem"),
+            reserve.starts_with("inclui 14 movimentos. 1 reserva mantida: tem"),
             "{reserve}"
         );
         // 124 + 4 + 1 + 2 + 3 + 14 movimentos + 2 reajustes.
@@ -806,19 +893,19 @@ mod tests {
         let pixel = person("Pixel da Ana", false);
         assert_eq!(
             keep_text(&lucas, &d),
-            "Os 44 itens do Lucas continuam no hub e nos totais, com o nome dele."
+            "Os 44 itens do Lucas continuam no hub, com o nome dele."
         );
         assert_eq!(
             keep_text(&ana, &d),
-            "Os 44 itens da Ana continuam no hub e nos totais, com o nome dela."
+            "Os 44 itens da Ana continuam no hub, com o nome dela."
         );
         assert_eq!(
             keep_text(&ana, &one),
-            "O 1 item da Ana continua no hub e nos totais, com o nome dela."
+            "O 1 item da Ana continua no hub, com o nome dela."
         );
         assert_eq!(
             keep_text(&pixel, &one),
-            "O 1 item do Pixel da Ana continua no hub e nos totais, com o nome dele."
+            "O 1 item do Pixel da Ana continua no hub, com o nome dele."
         );
         assert_eq!(
             erase_heading(&lucas),

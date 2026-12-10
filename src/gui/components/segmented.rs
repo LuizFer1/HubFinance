@@ -73,6 +73,9 @@ pub struct Segmented {
     icons: Vec<Icon>,
     leading: Vec<Option<AnyElement>>,
     suffixes: Vec<SharedString>,
+    /// Nome acessivel de cada item quando o rotulo desenhado e uma forma curta dele.
+    names: Vec<SharedString>,
+    item_px: f32,
     fit: bool,
     focus: Vec<FocusHandle>,
     preview: Option<(usize, Preview)>,
@@ -98,6 +101,8 @@ impl Segmented {
             icons: Vec::new(),
             leading: Vec::new(),
             suffixes: Vec::new(),
+            names: Vec::new(),
+            item_px: 14.0,
             fit: false,
             focus: Vec::new(),
             preview: None,
@@ -145,6 +150,20 @@ impl Segmented {
     /// Um texto por item, depois do rotulo e em peso 600 (a contagem do filtro, `.n` do design).
     pub fn suffixes(mut self, suffixes: Vec<SharedString>) -> Segmented {
         self.suffixes = suffixes;
+        self
+    }
+
+    /// Nome acessivel de cada item, na ordem, quando o rotulo na tela e uma forma curta ("Bons"
+    /// para "Bons sinais"): quem usa leitor de tela continua ouvindo o nome inteiro.
+    pub fn names(mut self, names: Vec<SharedString>) -> Segmented {
+        self.names = names;
+        self
+    }
+
+    /// Respiro horizontal de cada item (padrao 14). Os filtros estreitos da Analise o reduzem
+    /// para os quatro itens caberem numa linha so.
+    pub fn item_padding(mut self, px: f32) -> Segmented {
+        self.item_px = px;
         self
     }
 
@@ -209,6 +228,8 @@ impl RenderOnce for Segmented {
             let glyph = self.icons.get(i).copied();
             let mark = leading.get_mut(i).and_then(Option::take);
             let suffix = self.suffixes.get(i).cloned();
+            let name = self.names.get(i).cloned().unwrap_or_else(|| label.clone());
+            let item_px = self.item_px;
             let fit = self.fit;
             let item_height = self.item_height;
             let ring = focus::style(t, gap_color);
@@ -216,15 +237,18 @@ impl RenderOnce for Segmented {
                 div()
                     .id(ElementId::NamedInteger("seg".into(), i as u64))
                     .role(Role::Button)
-                    .aria_label(label.clone())
+                    .aria_label(name)
                     .aria_toggled(active.into())
                     .flex()
                     .when(!fit, |d| d.flex_1())
+                    // Rotulo + contagem nunca quebram dentro do item ("Bons sinais" / "1"): quando
+                    // nao cabe, o item inteiro desce para a linha de baixo (`fit` e `flex_wrap`).
+                    .when(fit, |d| d.whitespace_nowrap().flex_none())
                     .items_center()
                     .justify_center()
                     .gap(px(6.0))
                     .h(px(item_height))
-                    .px(px(14.0))
+                    .px(px(item_px))
                     .rounded_full()
                     .text_size(px(13.0))
                     .text_color(rest.fg)

@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use super::{Store, StoreError};
+use crate::dashboard::text::{join_pt, plural_pt};
 use crate::protocol::hlc::{HLC_LEN, tombstone_after};
 
 /// As quatro areas do modal. Cada uma agrupa tabelas do app; as dependencias (reajustes de uma
@@ -151,6 +152,44 @@ impl DeviceData {
     /// na contagem bruta para sempre, e o aviso nunca sairia.
     pub fn is_empty(&self) -> bool {
         self.total_items(AreaSet::all()) == 0
+    }
+
+    /// O que cai, em texto: lista plana na ordem do modal ("50 lançamentos, 3 pagamentos de
+    /// fatura, 5 recorrências, 1 reajuste e 1 transferência"), com um "e" so antes do ultimo.
+    /// E a unica redacao: o resumo do passo "Revisar" e o log de atividade chamam esta funcao,
+    /// senao as contagens do dialogo e do log divergem (as transferencias internas contam em
+    /// `transactions`, mas o dialogo as mostra a parte). Cada item entra so se for maior que
+    /// zero, entao uma reserva mantida (0 reservas, N movimentos do aparelho) nao vira "0
+    /// reservas".
+    pub fn summary(&self) -> String {
+        let items: Vec<String> = [
+            (
+                self.transactions.saturating_sub(self.internal_transfers),
+                "lançamento",
+                "lançamentos",
+            ),
+            (
+                self.invoice_payments,
+                "pagamento de fatura",
+                "pagamentos de fatura",
+            ),
+            (
+                self.balance_adjustments,
+                "ajuste de saldo",
+                "ajustes de saldo",
+            ),
+            (self.recurrences, "recorrência", "recorrências"),
+            (self.adjustments, "reajuste", "reajustes"),
+            (self.reserves, "reserva", "reservas"),
+            (self.reserve_movements, "movimento", "movimentos"),
+            (self.budgets, "meta", "metas"),
+            (self.internal_transfers, "transferência", "transferências"),
+        ]
+        .into_iter()
+        .filter(|(n, _, _)| *n > 0)
+        .map(|(n, one, many)| plural_pt(n, one, many))
+        .collect();
+        join_pt(&items)
     }
 
     /// Zera o que nao esta em `areas`: o relatorio de uma apagada so fala do que foi apagado.

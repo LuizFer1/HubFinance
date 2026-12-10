@@ -10,6 +10,7 @@ pub mod thresholds;
 use crate::dashboard::dataset::Dataset;
 use crate::dashboard::money::MINUS;
 use crate::dashboard::periods::month_of;
+use crate::dashboard::text::months_unit;
 
 /// Ordem das variantes = ordem na tela (derive `Ord`): alerta primeiro.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -104,7 +105,7 @@ pub struct Analysis {
 pub fn months_label(tenths: i64) -> String {
     let sign = if tenths < 0 { MINUS } else { "" };
     let abs = tenths.unsigned_abs();
-    let unit = if abs < 20 { "mês" } else { "meses" };
+    let unit = months_unit(abs);
     format!("{sign}{},{} {unit}", abs / 10, abs % 10)
 }
 

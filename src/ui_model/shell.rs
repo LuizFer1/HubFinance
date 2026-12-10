@@ -366,9 +366,19 @@ pub fn header_texts(app: &App) -> (&'static str, &'static str) {
 /// telas que o tem (artboards Dashboard, Lancamentos, Reservas e Analise). Fica separado de
 /// `partial_chip`, que segue com a regra antiga de duas telas.
 pub fn header_chip(app: &App) -> Option<&str> {
-    has_month_picker(app.screen)
-        .then_some(app.dashboard.header.partial.as_deref())
-        .flatten()
+    if !has_month_picker(app.screen) {
+        return None;
+    }
+    let header = &app.dashboard.header;
+    // Com lancamento datado para depois de hoje os totais ja somam o mes inteiro e "ate 19 nov"
+    // mentiria (homefinance#170): o chip diz quanto veio de data futura, como o do celular. As
+    // Reservas ficam com o "Parcial": o grafico delas nao soma lancamento, so movimento.
+    if app.screen != Screen::Reserves
+        && let Some(note) = header.future_note.as_deref()
+    {
+        return Some(note);
+    }
+    header.partial.as_deref()
 }
 
 /// Telas com seletor de mes no cabecalho (as que leem um mes escolhido).
@@ -532,6 +542,29 @@ mod tests {
         app.screen = Screen::Reserves;
         let _ = crate::ui_model::app::update(&mut app, Msg::PrevMonth);
         assert_eq!(header_chip(&app), None);
+    }
+
+    /// homefinance#170: com data futura nos totais o chip diz quanto, em todas as telas com
+    /// seletor, menos Reservas (o grafico dela le o "Parcial") e as sem seletor.
+    #[test]
+    fn chip_com_data_futura_troca_o_texto_menos_nas_reservas() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx, _tx) = crate::ui_model::app::tests::app_with_fixtures(dir.path());
+        app.dashboard.header.future_note = Some("Inclui R$ 65,60 com data futura".to_string());
+        for screen in [Screen::Dashboard, Screen::Transactions, Screen::Analysis] {
+            app.screen = screen;
+            assert_eq!(header_chip(&app), Some("Inclui R$ 65,60 com data futura"));
+        }
+        app.screen = Screen::Reserves;
+        assert_eq!(header_chip(&app), Some("Parcial · até 24 set"));
+        for screen in [Screen::Connection, Screen::Settings] {
+            app.screen = screen;
+            assert_eq!(header_chip(&app), None);
+        }
+        // Sem futuro volta o "Parcial" em toda tela.
+        app.dashboard.header.future_note = None;
+        app.screen = Screen::Dashboard;
+        assert_eq!(header_chip(&app), Some("Parcial · até 24 set"));
     }
 
     #[test]

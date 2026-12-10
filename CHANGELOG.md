@@ -6,6 +6,10 @@ Todas as mudanças relevantes do HubFinance ficam aqui. O formato segue o
 
 ## [Não lançado]
 
+### Alterado
+
+- **Conta comercial:** o card Negócio chama o saldo de "Sobra (tem − deve)" (antes "Livre de dívidas"), igual ao app. Só o texto muda: o cálculo é o mesmo (#84).
+
 ## [1.6.2] - 2026-12-07
 
 Prepara o hub para o ajuste de saldo do app (tabela `balanceAdjustments`). Nenhuma mudança no

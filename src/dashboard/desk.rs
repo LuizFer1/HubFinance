@@ -127,7 +127,7 @@ pub struct DeskBusiness {
     /// Só com dado real (presunção 3 da spec): o hub não tem transferência marcada nem
     /// recorrência de DAS ligadas ao negócio hoje, então fica `None` e a frase some.
     pub pro_labore: Option<String>,
-    /// "Livre de dívidas" (`freeOfDebt` do app: capital aplicado menos dívidas). `Some` só com
+    /// "Sobra (tem − deve)" (`freeOfDebt` do app: o que o negócio tem menos o que deve). `Some` só com
     /// algum bem ou dívida viva da conta comercial; sem nenhum, a tile some. É o saldo de hoje,
     /// não o do mês do seletor (a tela marca com o chip "hoje"). Sem lançamento vivo na conta
     /// comercial o card Negócio inteiro some (filtro de `build_desk`), mesmo havendo bem ou
@@ -713,7 +713,7 @@ fn business_card(b: &Dataset, today: &str, month: &str, m: Money) -> DeskBusines
         pro_labore: None,
         free_of_debt: p
             .has_assets_or_debts
-            .then(|| lv("Livre de dívidas", m.signed(p.free_of_debt_minor))),
+            .then(|| lv("Sobra (tem − deve)", m.signed(p.free_of_debt_minor))),
         free_of_debt_negative: free_negative,
         free_of_debt_note: free_negative.then(|| "As dívidas passam do capital".to_string()),
     }
@@ -1394,7 +1394,7 @@ mod tests {
     }
 
     #[test]
-    fn negocio_mostra_livre_de_dividas_so_com_bem_ou_divida() {
+    fn negocio_mostra_sobra_so_com_bem_ou_divida() {
         let nada = negocio_com(&[], &[], false);
         assert_eq!(nada.free_of_debt, None);
         assert_eq!(nada.free_of_debt_note, None);
@@ -1402,7 +1402,7 @@ mod tests {
         let free = bem.free_of_debt.as_ref().expect("livre");
         assert_eq!(
             (free.label.as_str(), free.value.as_str()),
-            ("Livre de dívidas", "R$ 1.000,00")
+            ("Sobra (tem − deve)", "R$ 1.000,00")
         );
         assert!(!bem.free_of_debt_negative);
         assert_eq!(bem.free_of_debt_note, None);

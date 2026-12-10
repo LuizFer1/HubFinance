@@ -1556,7 +1556,7 @@ fn show_narrow_blocks(columns: u8) -> bool {
 
 /// Gap da grade de cards do painel.
 const GRID_GAP: f32 = 20.0;
-/// Padding horizontal das tiles compactas (Faturado / Despesas PJ / Livre de dividas).
+/// Padding horizontal das tiles compactas (Faturado / Despesas PJ / Sobra (tem − deve)).
 const TILE_PAD_COMPACT: f32 = 14.0;
 /// Gap entre Faturado e Despesas PJ (lado a lado ou empilhadas).
 const PAIR_GAP: f32 = 10.0;
@@ -1698,7 +1698,7 @@ fn business_card(
         .min_w_0()
         .relative()
         // Sem `overflow_hidden` no card: ele zera o tamanho mínimo automático do item da grade e
-        // a linha ficava na altura de "Como estou", cortando "Despesas PJ" e "Livre de dívidas"
+        // a linha ficava na altura de "Como estou", cortando "Despesas PJ" e "Sobra (tem − deve)"
         // (#80). Quem recorta é só a camada do brilho, que é absoluta e não afeta o layout.
         .child(
             div()
@@ -1756,7 +1756,7 @@ fn business_card(
                     "neg-despesas-tile",
                 )),
         );
-    // "Livre de dividas" em largura inteira abaixo de Faturado/Despesas PJ. Negativo em
+    // "Sobra (tem − deve)" em largura inteira abaixo de Faturado/Despesas PJ. Negativo em
     // `on_highlight_negative`, como o app: e o vermelho escuro que le sobre o amarelo (o
     // `danger` do resultado nao le, ver acima). O "−" e a nota repetem o aviso sem depender da cor.
     if let Some(item) = &b.free_of_debt {
@@ -2430,7 +2430,7 @@ mod tests {
         }
     }
 
-    /// Bloco Negócio com "Livre de dívidas" `valor` e Faturado/Despesas PJ valendo `par`.
+    /// Bloco Negócio com "Sobra (tem − deve)" `valor` e Faturado/Despesas PJ valendo `par`.
     fn business_full(valor: &str, par: &str) -> DeskBusiness {
         DeskBusiness {
             title: "NEGÓCIO · PJ".into(),
@@ -2448,7 +2448,7 @@ mod tests {
             },
             bars_title: "Resultado PJ · 6 meses".into(),
             free_of_debt: Some(LabeledValue {
-                label: "Livre de dívidas".into(),
+                label: "Sobra (tem − deve)".into(),
                 value: valor.into(),
             }),
             free_of_debt_negative: true,
@@ -2481,7 +2481,7 @@ mod tests {
         (1440.0, "R$ 1.234.567,89", true),
     ];
 
-    /// "Livre de dívidas" negativo, do comum ao pior valor razoável (−R$ 123.456.789,01), com
+    /// "Sobra (tem − deve)" negativo, do comum ao pior valor razoável (−R$ 123.456.789,01), com
     /// Faturado/Despesas PJ de "R$ 800,00" a "R$ 1.234.567,89", nas larguras reais do card: 960
     /// (trilho, ~400), 1024 (~354), 1180 (~281), 1250 (~305) e 1440 (~368). Rótulo e chip
     /// "hoje" inteiros numa linha, valor inteiro a 14 px (padding) da borda direita da tile,
@@ -2507,7 +2507,7 @@ mod tests {
                 let (hoje, nota) = (b("neg-livre-hoje"), b("neg-livre-nota"));
                 let ctx = format!("{valor}/{par} a {window} (card {width:.1})");
                 // NoopTextSystem: 0,6em por caractere; rótulo a 13 px, linha de 1 linha < 2x.
-                let rotulo = "Livre de dívidas".chars().count() as f32 * 7.8;
+                let rotulo = "Sobra (tem − deve)".chars().count() as f32 * 7.8;
                 assert!(f32::from(rot.size.width) >= rotulo - 0.5, "{ctx}: {rot:?}");
                 assert!(f32::from(rot.size.height) < 13.0 * 2.0, "{ctx}: {rot:?}");
                 let right = tile.origin.x + tile.size.width;
@@ -2621,7 +2621,7 @@ mod tests {
 
     /// #80: dentro da grade do painel o card PJ mostra tudo. Com `overflow_hidden` o tamanho
     /// mínimo automático de um item de grade vira 0 e a linha ficava na altura de "Como estou":
-    /// "Despesas PJ" saía pela metade e "Livre de dívidas" sumia.
+    /// "Despesas PJ" saía pela metade e "Sobra (tem − deve)" sumia.
     #[test]
     fn negocio_nao_e_cortado_pela_linha_da_grade() {
         for window in [960.0_f32, 1180.0, 1280.0, 1440.0] {

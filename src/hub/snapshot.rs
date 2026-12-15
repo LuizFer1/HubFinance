@@ -10,6 +10,7 @@ use crate::dashboard::dataset::Dataset;
 use crate::dashboard::people::DeviceInfo;
 use crate::store::devices::Device;
 use crate::store::erase::DeviceData;
+use crate::store::network::IpChange;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Status {
@@ -156,6 +157,9 @@ pub struct Snapshot {
     /// proprio e nao dedutivel da atividade: pull vazio nao entra na lista e um push rejeitado
     /// e `Warning`, mas ambos contam como sync para a instalacao ociosa.
     pub last_sync_at: Option<SystemTime>,
+    /// O IP principal mudou desde o que o dono confirmou: os celulares pareados seguem no antigo.
+    /// Fica ate o "Entendi" (`Command::DismissIpChange`), inclusive entre reinicios.
+    pub ip_changed: Option<IpChange>,
 }
 
 impl Snapshot {

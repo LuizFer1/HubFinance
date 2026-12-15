@@ -368,6 +368,7 @@ async fn boot(
     // Falha aqui vira linha de erro na atividade; o hub sobe mesmo assim, com dataset vazio.
     hub.refresh_dashboard().await;
     hub.snap.log(ActivityKind::Info, "Hub ligado");
+    hub.check_ip_change().await;
     if hub.snap.addresses.is_empty() {
         hub.snap.log(ActivityKind::Warning, "Sem rede local");
     }
@@ -539,6 +540,7 @@ impl Hub {
                         self.erase_device_data(device_id, areas).await;
                     }
                     Some(Command::KeepDeviceData(id)) => self.keep_device_data(id).await,
+                    Some(Command::DismissIpChange) => self.dismiss_ip_change().await,
                     Some(Command::Assistant(c)) => self.on_assistant(c),
                     Some(Command::Update(c)) => self.on_update_command(c),
                     Some(Command::StopServer) => self.stop_server(snapshot).await,
@@ -1001,6 +1003,49 @@ impl Hub {
             if matches!(self.snap.status, Status::Running | Status::NoNetwork) {
                 self.snap.status = network_status(&self.snap.addresses);
             }
+            self.check_ip_change().await;
+        }
+    }
+
+    /// Compara o IP principal com o confirmado em `meta` e publica o aviso. So loga quando o
+    /// aviso muda, nunca a cada tick. IP de LAN nao e dado sensivel: e o que a tela ja mostra.
+    async fn check_ip_change(&mut self) {
+        let current = self.snap.addresses.first().copied();
+        match self
+            .blocking(move |store| store.primary_ip_change(current))
+            .await
+        {
+            Ok(change) => {
+                if change != self.snap.ip_changed
+                    && let Some(c) = change
+                {
+                    self.snap.log(
+                        ActivityKind::Warning,
+                        format!("O IP deste computador mudou de {} para {}", c.from, c.to),
+                    );
+                }
+                self.snap.ip_changed = change;
+            }
+            Err(e) => self
+                .snap
+                .log(ActivityKind::Error, format!("Erro ao conferir o IP: {e}")),
+        }
+    }
+
+    async fn dismiss_ip_change(&mut self) {
+        let Some(change) = self.snap.ip_changed else {
+            return;
+        };
+        let to = change.to;
+        match self
+            .blocking(move |store| store.confirm_primary_ip(to))
+            .await
+        {
+            Ok(()) => self.snap.ip_changed = None,
+            Err(e) => self.snap.log(
+                ActivityKind::Error,
+                format!("Erro ao gravar o IP confirmado: {e}"),
+            ),
         }
     }
 

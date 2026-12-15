@@ -33,6 +33,8 @@ pub enum Command {
     },
     /// "Manter tudo" de um aparelho ja removido.
     KeepDeviceData(String),
+    /// "Entendi" do aviso de troca de IP: o IP principal atual vira o confirmado.
+    DismissIpChange,
     Assistant(AssistantCommand),
     Update(UpdateCommand),
     /// Fecha os listeners HTTPS/HTTP e mantem banco, dashboard e assistente: `Status::Off`.

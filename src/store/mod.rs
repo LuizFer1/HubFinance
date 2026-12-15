@@ -7,6 +7,7 @@ use rusqlite::Connection;
 
 pub mod devices;
 pub mod erase;
+pub mod network;
 pub mod rows;
 pub mod schema;
 

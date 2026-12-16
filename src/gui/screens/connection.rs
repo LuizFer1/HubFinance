@@ -204,7 +204,7 @@ fn ip_change_banner(
         let state = state.clone();
         Button::new("conexao-ip-entendi", "Entendi", Variant::Primary, t)
             .focus(&focus.dismiss_ip)
-            .ring_gap(t.surface)
+            .ring_gap(t.bg)
             .on_click(move |_, cx: &mut App| dispatch_later(&state, Msg::DismissIpChange, cx))
     };
     let text = div()
@@ -213,17 +213,21 @@ fn ip_change_banner(
         .flex()
         .flex_col()
         .gap(px(10.0))
-        .child(card_header(
-            t,
-            Icon::Warning,
-            "O IP deste computador mudou",
-            None,
+        .child(
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(SharedString::from(format!(
+                    "O IP deste computador mudou de {} para {}",
+                    change.from, change.to
+                ))),
+        )
+        // A rota do app vale em qualquer celular: no iPhone a camera abre o Safari, que nao ve o
+        // app instalado (o PWA tem armazenamento proprio), entao o QR so serve lido de dentro dele.
+        .child(div().child(
+            "Celulares pareados precisam do endereço novo. No app: Hub › Mudar endereço › \
+             Ler o QR code.",
         ))
-        .child(div().text_size(px(13.0)).child(SharedString::from(format!(
-            "O IP deste computador mudou de {} para {}. Celulares pareados precisam do endereço \
-             novo: leia o QR com cada celular ou abra o link nele.",
-            change.from, change.to
-        ))))
+        .child(muted(t, 12.0, "Ou abra este link no celular:"))
         .child(
             div()
                 .flex()
@@ -232,15 +236,20 @@ fn ip_change_banner(
                 .gap(px(10.0))
                 .min_w_0()
                 .child(div().flex_1().min_w(px(200.0)).child(ca_field(t, url)))
-                .child(div().flex_none().child(copy_button(
-                    t,
-                    app,
-                    state,
-                    &focus.copy_ip_url,
-                    "conexao-copiar-ip",
-                    CopyTarget::IpUpdateUrl,
-                    has,
-                ))),
+                .child(
+                    div().flex_none().child(
+                        copy_button(
+                            t,
+                            app,
+                            state,
+                            &focus.copy_ip_url,
+                            "conexao-copiar-ip",
+                            CopyTarget::IpUpdateUrl,
+                            has,
+                        )
+                        .ring_gap(t.bg),
+                    ),
+                ),
         )
         .child(muted(
             t,
@@ -249,15 +258,27 @@ fn ip_change_banner(
              mudar de novo.",
         ))
         .child(div().flex().child(dismiss));
+    // Mesmo aviso das outras telas (Remover, Analise): fundo `warning` a 12% e icone na cor.
     Some(
-        mark_card(Card::new(t), "conexao-aviso-ip")
+        mark(div(), "conexao-aviso-ip")
             .flex()
             .flex_row()
             .flex_wrap()
             .items_start()
-            .gap(px(20.0))
-            .border_1()
-            .border_color(t.warning)
+            .gap(px(16.0))
+            .px(px(16.0))
+            .py(px(14.0))
+            .rounded(px(14.0))
+            .bg(t.warning.opacity(0.12))
+            .text_size(px(13.0))
+            .line_height(px(19.5))
+            .child(
+                div()
+                    .flex_none()
+                    .mt(px(1.0))
+                    .child(icon(Icon::Warning, px(18.0), t.warning)),
+            )
+            .child(text)
             .when_some(qr, |d, q| {
                 d.child(
                     mark(div().flex_none(), "conexao-aviso-ip-qr")
@@ -267,7 +288,6 @@ fn ip_change_banner(
                         .child(q),
                 )
             })
-            .child(text)
             .into_any_element(),
     )
 }
@@ -1649,7 +1669,7 @@ mod tests {
 
     #[test]
     fn aviso_de_troca_de_ip_aparece_com_qr_nos_dois_temas_e_some_sem_aviso() {
-        use crate::store::network::IpChange;
+        use crate::hub::snapshot::IpChange;
         const NAMES: [&str; 2] = ["conexao-aviso-ip", "conexao-aviso-ip-qr"];
         for dark in [true, false] {
             let dir = tempfile::tempdir().unwrap();

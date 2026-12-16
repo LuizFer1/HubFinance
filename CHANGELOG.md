@@ -6,6 +6,27 @@ Todas as mudanças relevantes do HubFinance ficam aqui. O formato segue o
 
 ## [Não lançado]
 
+## [1.6.4] - 2026-12-15
+
+Correção para quando o roteador troca o IP do computador e os celulares pareados ficam
+apontando para o endereço antigo. Nenhuma mudança no protocolo `/v1`, no `ui.json` nem no
+`assistant.db`; o banco de sync ganha só uma chave em `meta` (`confirmed_primary_ip`).
+
+### Adicionado
+
+- **Conexão:** quando o IP confirmado some de todos os adaptadores do computador (inclusive com
+  o hub desligado, como num reinício com DHCP), a tela avisa "O IP deste computador mudou de X
+  para Y". O aviso traz um QR e um link sem código que atualizam o endereço nos celulares já
+  pareados (no app: Ajustes › Sincronizar com o hub › Mudar endereço › Ler o QR code), a dica de
+  reservar o IP no roteador e um "Entendi" que grava a dispensa. VPN, cabo + Wi-Fi ou adaptador
+  virtual com o IP antigo ainda presente não geram aviso, nem a troca sem nenhum aparelho
+  pareado. A troca entra na Atividade uma vez só (#91).
+
+### Requer
+
+- App com a troca de endereço do hub (LuizFer1/homefinance#191) publicado: sem ele, o QR sem
+  código é descartado pelo app.
+
 ## [1.6.3] - 2026-12-10
 
 Correções visuais das fases 10 e 11 e duas regras do painel alinhadas com o app. Nenhuma mudança
@@ -551,7 +572,9 @@ campo da 0.0.2 acontece.
 - Scripts `scripts/e2e.sh` (roteiro curl de pareamento e sync) e `scripts/seed-dashboard.sh`
   (carga de exemplo do dashboard).
 
-[Não lançado]: https://github.com/LuizFer1/HubFinance/compare/v1.6.2...HEAD
+[Não lançado]: https://github.com/LuizFer1/HubFinance/compare/v1.6.4...HEAD
+[1.6.4]: https://github.com/LuizFer1/HubFinance/compare/v1.6.3...v1.6.4
+[1.6.3]: https://github.com/LuizFer1/HubFinance/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/LuizFer1/HubFinance/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/LuizFer1/HubFinance/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/LuizFer1/HubFinance/compare/v1.5.0...v1.6.0

@@ -109,6 +109,14 @@ impl From<&DeviceView> for DeviceInfo {
     }
 }
 
+/// O IP confirmado sumiu da maquina: `from` e o que os celulares pareados ainda usam, `to` o IP
+/// principal de agora (o que vai no QR de atualizacao).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IpChange {
+    pub from: Ipv4Addr,
+    pub to: Ipv4Addr,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActivityKind {
     Info,
@@ -156,6 +164,9 @@ pub struct Snapshot {
     /// proprio e nao dedutivel da atividade: pull vazio nao entra na lista e um push rejeitado
     /// e `Warning`, mas ambos contam como sync para a instalacao ociosa.
     pub last_sync_at: Option<SystemTime>,
+    /// O IP principal mudou desde o que o dono confirmou: os celulares pareados seguem no antigo.
+    /// Fica ate o "Entendi" (`Command::DismissIpChange`), inclusive entre reinicios.
+    pub ip_changed: Option<IpChange>,
 }
 
 impl Snapshot {

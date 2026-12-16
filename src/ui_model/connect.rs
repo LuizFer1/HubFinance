@@ -36,6 +36,23 @@ pub fn ca_url(snap: &Snapshot) -> Option<String> {
         .map(|ip| format!("http://{ip}:{}/", snap.http_port))
 }
 
+/// Link do aviso de troca de IP: o app pareado le `#hub=<ip>:<porta>` sem `token` como "trocar
+/// o endereco do hub que ja conheco", sem parear de novo. Mesma base e mesmo formato do link de
+/// pareamento da pagina da CA (`server/ca_http.rs`), so que sem o codigo. Porta HTTPS do
+/// snapshot, e nao 7777 fixo, para o hub com `HUBFINANCE_PORT` trocada.
+pub fn ip_update_url(snap: &Snapshot) -> Option<String> {
+    let change = snap.ip_changed?;
+    if snap.https_port == 0 {
+        return None;
+    }
+    Some(format!(
+        "{}#hub={}:{}",
+        crate::config::PWA_URL,
+        change.to,
+        snap.https_port
+    ))
+}
+
 // ---- conexao sem aparelho ----
 
 /// Sem aparelho ativo e com o nucleo no ar. No `Starting` a lista ainda vem vazia do snapshot
@@ -176,6 +193,30 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use super::*;
+
+    #[test]
+    fn link_da_troca_de_ip_vai_sem_token_no_ip_novo() {
+        use crate::hub::snapshot::IpChange;
+        let mut snap = Snapshot {
+            https_port: 7777,
+            ..Snapshot::default()
+        };
+        assert_eq!(ip_update_url(&snap), None);
+        snap.ip_changed = Some(IpChange {
+            from: Ipv4Addr::new(192, 168, 0, 5),
+            to: Ipv4Addr::new(192, 168, 0, 6),
+        });
+        assert_eq!(
+            ip_update_url(&snap).as_deref(),
+            Some("https://luizfer1.github.io/homefinance/#hub=192.168.0.6:7777")
+        );
+        snap.https_port = 47777;
+        assert!(
+            ip_update_url(&snap)
+                .unwrap()
+                .ends_with("#hub=192.168.0.6:47777")
+        );
+    }
 
     #[test]
     fn enderecos_so_com_rede() {

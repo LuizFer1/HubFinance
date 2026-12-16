@@ -153,6 +153,8 @@ pub enum CopyTarget {
     Address,
     /// Endereco HTTP da pagina da CA (`connect::ca_url`), em "Como instalar".
     CaAddress,
+    /// Link sem token do aviso de troca de IP (`connect::ip_update_url`).
+    IpUpdateUrl,
     /// Impressao digital da CA (tela Conexao): o dono confere com o que o celular mostra.
     Fingerprint,
     /// Pastas de Ajustes > Sobre: copiaveis mesmo sem rede, ao contrario dos enderecos.
@@ -384,6 +386,9 @@ pub struct App {
     /// mesmo tempo (o do pareamento so existe com um codigo valendo). `None` dentro do par = URL
     /// que nao cabe num QR.
     pub(crate) ca_qr_cache: Option<(String, Option<crate::ui_model::qr::QrMatrix>)>,
+    /// QR do aviso de troca de IP (`connect::ip_update_url`), com a mesma regra do `ca_qr_cache`:
+    /// so enquanto a Conexao esta na tela e o aviso existe.
+    pub(crate) ip_qr_cache: Option<(String, Option<crate::ui_model::qr::QrMatrix>)>,
     /// Sistema escolhido no "Ver como" do cartao do certificado. Proprio da tela.
     pub(crate) cert_os: PhoneOs,
     /// Menu "Ver como" da tela Conexao aberto.
@@ -570,6 +575,8 @@ pub enum Msg {
     ToggleCertMenu,
     /// Clique fora do menu "Ver como".
     CloseCertMenu,
+    /// "Entendi" do aviso de troca de IP.
+    DismissIpChange,
     /// Desliga o servidor mantendo o processo (`Status::Off`).
     StopHub,
     /// Liga de novo o servidor parado.
@@ -661,6 +668,7 @@ impl App {
             pairing_last: None,
             qr_cache: None,
             ca_qr_cache: None,
+            ip_qr_cache: None,
             cert_os: PhoneOs::default(),
             cert_menu_open: false,
             notice: None,
@@ -1279,6 +1287,17 @@ pub(crate) fn step(app: &mut App, message: Msg) -> Vec<Effect> {
         Some(_) => {}
         None => app.ca_qr_cache = None,
     }
+    let ip_wanted = (app.screen == Screen::Connection && !app.window_hiding)
+        .then(|| connect::ip_update_url(&app.snapshot))
+        .flatten();
+    match ip_wanted {
+        Some(url) if app.ip_qr_cache.as_ref().map(|(u, _)| u) != Some(&url) => {
+            let matrix = crate::ui_model::qr::matrix(&url);
+            app.ip_qr_cache = Some((url, matrix));
+        }
+        Some(_) => {}
+        None => app.ip_qr_cache = None,
+    }
     // Uma vez por mensagem, depois de tudo: a deteccao de "abriu agora" nao depende de qual
     // dos cinco dialogos (ou qual caminho, snapshot incluso) mudou o estado.
     let scene = app.scene();
@@ -1617,6 +1636,12 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             app.cert_menu_open = false;
             vec![]
         }
+        Msg::DismissIpChange => {
+            // Some quando o nucleo confirmar e publicar o snapshot sem o aviso: se a gravacao
+            // falhar, o aviso fica, que e o certo (o IP confirmado nao mudou).
+            let _ = app.handle.commands.send(Command::DismissIpChange);
+            vec![]
+        }
         Msg::ConnectOs(os) => {
             app.cert_os = os;
             app.cert_menu_open = false;
@@ -1756,6 +1781,7 @@ fn handle(app: &mut App, message: Msg) -> Vec<Effect> {
             let text = match target {
                 CopyTarget::Address => connect::hub_url(&app.snapshot),
                 CopyTarget::CaAddress => connect::ca_url(&app.snapshot),
+                CopyTarget::IpUpdateUrl => connect::ip_update_url(&app.snapshot),
                 CopyTarget::Fingerprint => app.snapshot.ca_fingerprint.clone(),
                 CopyTarget::DataDir => Some(app.snapshot.data_dir.display().to_string()),
                 CopyTarget::LogsDir => Some(
@@ -2607,6 +2633,43 @@ pub(crate) mod tests {
             )),
             "{effects:?}"
         );
+    }
+
+    #[test]
+    fn aviso_de_troca_de_ip_tem_qr_na_conexao_e_entendi_manda_o_comando() {
+        let dir = tempfile::tempdir().unwrap();
+        let snap = Snapshot {
+            status: Status::Running,
+            addresses: vec![std::net::Ipv4Addr::new(192, 168, 0, 6)],
+            https_port: 7777,
+            http_port: 7778,
+            ip_changed: Some(crate::hub::snapshot::IpChange {
+                from: std::net::Ipv4Addr::new(192, 168, 0, 5),
+                to: std::net::Ipv4Addr::new(192, 168, 0, 6),
+            }),
+            ..Snapshot::default()
+        };
+        let (mut app, mut rx, _tx) = app_with(snap.clone(), dir.path().to_path_buf());
+        let _ = update(&mut app, Msg::Snapshot(Box::new(snap.clone())));
+        assert!(app.ip_qr_cache.is_none());
+        app.screen = Screen::Connection;
+        let _ = update(&mut app, Msg::Snapshot(Box::new(snap.clone())));
+        let (url, matrix) = app.ip_qr_cache.clone().unwrap();
+        assert_eq!(
+            url,
+            "https://luizfer1.github.io/homefinance/#hub=192.168.0.6:7777"
+        );
+        assert!(matrix.is_some());
+
+        let _ = update(&mut app, Msg::DismissIpChange);
+        assert_eq!(drain(&mut rx), vec![Command::DismissIpChange]);
+        // O nucleo confirmou: snapshot sem aviso solta o QR.
+        let cleared = Snapshot {
+            ip_changed: None,
+            ..snap
+        };
+        let _ = update(&mut app, Msg::Snapshot(Box::new(cleared)));
+        assert!(app.ip_qr_cache.is_none());
     }
 
     #[test]

@@ -37,18 +37,27 @@ pub fn order_with_primary(mut ips: Vec<Ipv4Addr>, primary: Option<IpAddr>) -> Ve
 
 /// `list_afinet_netifas()` + `local_ip()` (rota padrao) como principal. Erro do SO vira lista
 /// vazia: o hub sobe sem rede e o vigia tenta de novo.
-pub fn discover() -> Vec<Ipv4Addr> {
+///
+/// Devolve tambem se o primeiro IP veio mesmo da rota padrao. Sem isso (rota que falhou,
+/// IP publico, so adaptadores virtuais como o 192.168.56.1 do VirtualBox) o primeiro e so o
+/// primeiro da ordem do SO, e o aviso de troca de IP nao pode tomar ele como "o IP da casa".
+pub fn discover_routed() -> (Vec<Ipv4Addr>, bool) {
     let interfaces = match local_ip_address::list_afinet_netifas() {
         Ok(list) => list,
         Err(err) => {
             tracing::warn!("nao foi possivel listar as interfaces de rede: {err}");
-            return Vec::new();
+            return (Vec::new(), false);
         }
     };
-    order_with_primary(
-        private_ipv4s(&interfaces),
-        local_ip_address::local_ip().ok(),
-    )
+    let primary = local_ip_address::local_ip().ok();
+    let ips = order_with_primary(private_ipv4s(&interfaces), primary);
+    let routed = is_routed(&ips, primary);
+    (ips, routed)
+}
+
+/// O primeiro da lista e o IP da rota padrao (privado, porque so privados entram na lista).
+pub fn is_routed(ips: &[Ipv4Addr], primary: Option<IpAddr>) -> bool {
+    matches!((ips.first(), primary), (Some(first), Some(IpAddr::V4(p))) if *first == p)
 }
 
 #[cfg(test)]
@@ -70,6 +79,18 @@ mod tests {
             ("v6".into(), IpAddr::V6(Ipv6Addr::LOCALHOST)),
             ("dup".into(), IpAddr::V4(v4(192, 168, 0, 5))),
         ]
+    }
+
+    #[test]
+    fn principal_so_conta_quando_veio_da_rota_padrao() {
+        let ips = vec![v4(192, 168, 56, 1)];
+        assert!(!is_routed(&ips, None));
+        assert!(!is_routed(&ips, Some(IpAddr::V4(v4(8, 8, 8, 8)))));
+        assert!(is_routed(
+            &[v4(192, 168, 0, 5), v4(192, 168, 56, 1)],
+            Some(IpAddr::V4(v4(192, 168, 0, 5)))
+        ));
+        assert!(!is_routed(&[], Some(IpAddr::V4(v4(192, 168, 0, 5)))));
     }
 
     #[test]

@@ -29,7 +29,7 @@ use crate::hub::snapshot::{ActivityKind, PairingView};
 use crate::ui_model::app::{App as Model, CopyTarget, Msg};
 use crate::ui_model::connect::{
     ACTIVITY_SHOWN, PairingState, PhoneOs, activity_time, ca_url, certificate_steps, code_groups,
-    expires_label, fingerprint_label, hub_url, is_up, pairing_state, sync_label,
+    expires_label, fingerprint_label, hub_url, ip_update_url, is_up, pairing_state, sync_label,
 };
 use crate::ui_model::shell::plural;
 
@@ -46,12 +46,17 @@ const CA_QR_SIDE: f32 = 148.0;
 /// Largura minima da frase do QR com o "Copiar" (o botao tem ~90 px): abaixo disso a coluna da
 /// frase quebra para baixo do QR.
 const CA_HINT_MIN: f32 = 110.0;
+/// Lado do QR do aviso de troca de IP. O link (`#hub=<ip>:<porta>` na base do app) tem de 52 a 66
+/// bytes, versoes 4 e 5 (41 e 45 modulos com a margem): 180 px dao modulo inteiro de 4 px nas duas.
+const IP_QR_SIDE: f32 = 180.0;
 
 pub struct ConnectionFocus {
     pub generate: FocusHandle,
     pub copy_address: FocusHandle,
     pub copy_fingerprint: FocusHandle,
     pub copy_ca: FocusHandle,
+    pub copy_ip_url: FocusHandle,
+    pub dismiss_ip: FocusHandle,
     pub os_trigger: FocusHandle,
     pub os: Vec<FocusHandle>,
     pub remove: Vec<FocusHandle>,
@@ -64,6 +69,8 @@ impl ConnectionFocus {
             copy_address: cx.focus_handle().tab_stop(true),
             copy_fingerprint: cx.focus_handle().tab_stop(true),
             copy_ca: cx.focus_handle().tab_stop(true),
+            copy_ip_url: cx.focus_handle().tab_stop(true),
+            dismiss_ip: cx.focus_handle().tab_stop(true),
             os_trigger: cx.focus_handle().tab_stop(true),
             os: (0..2).map(|_| cx.focus_handle().tab_stop(true)).collect(),
             remove: (0..REMOVE_HANDLES)
@@ -136,8 +143,8 @@ pub fn render(
     let cols = columns(app.window_size.w);
     let now = SystemTime::now();
     let close = state.clone();
-    div()
-        .id("conexao-tela")
+    // O aviso fica fora da grade, acima dela: `cell()`/`Area` continuam descrevendo so os cards.
+    let grid = div()
         .grid()
         .grid_cols(u16::from(cols))
         .gap(px(20.0))
@@ -163,8 +170,126 @@ pub fn render(
             d.child(scrim("conexao-fecha-menu", move |_, cx: &mut App| {
                 dispatch_later(&close, Msg::CloseCertMenu, cx);
             }))
-        })
+        });
+    div()
+        .id("conexao-tela")
+        .flex()
+        .flex_col()
+        .gap(px(20.0))
+        .w_full()
+        .when_some(ip_change_banner(t, app, state, focus), |d, b| d.child(b))
+        .child(grid)
         .into_any_element()
+}
+
+/// Aviso de troca do IP principal: os celulares pareados guardaram o endereco antigo e nao o
+/// descobrem sozinhos. O QR leva o link sem token, que o app le como "trocar o endereco" (sem
+/// parear de novo). Some no "Entendi", que o nucleo grava; ate la sobrevive a reinicios.
+fn ip_change_banner(
+    t: &'static Tokens,
+    app: &Model,
+    state: &Entity<HubState>,
+    focus: &ConnectionFocus,
+) -> Option<AnyElement> {
+    let change = app.snapshot.ip_changed?;
+    let url = ip_update_url(&app.snapshot);
+    let qr = app
+        .ip_qr_cache
+        .as_ref()
+        .filter(|(u, _)| Some(u) == url.as_ref())
+        .and_then(|(_, m)| m.clone())
+        .map(|m| qr_view(m, IP_QR_SIDE));
+    let has = url.is_some();
+    let dismiss = {
+        let state = state.clone();
+        Button::new("conexao-ip-entendi", "Entendi", Variant::Primary, t)
+            .focus(&focus.dismiss_ip)
+            .ring_gap(t.bg)
+            .on_click(move |_, cx: &mut App| dispatch_later(&state, Msg::DismissIpChange, cx))
+    };
+    let text = div()
+        .flex_1()
+        .min_w(px(240.0))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(SharedString::from(format!(
+                    "O IP deste computador mudou de {} para {}",
+                    change.from, change.to
+                ))),
+        )
+        // A rota do app vale em qualquer celular: no iPhone a camera abre o Safari, que nao ve o
+        // app instalado (o PWA tem armazenamento proprio), entao o QR so serve lido de dentro dele.
+        .child(div().child(
+            "Celulares pareados precisam do endereço novo. No app: Ajustes › Sincronizar com o hub › \
+             Mudar endereço › Ler o QR code.",
+        ))
+        .child(muted(t, 12.0, "Ou abra este link no celular:"))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(10.0))
+                .min_w_0()
+                .child(div().flex_1().min_w(px(200.0)).child(ca_field(t, url)))
+                .child(
+                    div().flex_none().child(
+                        copy_button(
+                            t,
+                            app,
+                            state,
+                            &focus.copy_ip_url,
+                            "conexao-copiar-ip",
+                            CopyTarget::IpUpdateUrl,
+                            has,
+                        )
+                        .ring_gap(t.bg),
+                    ),
+                ),
+        )
+        .child(muted(
+            t,
+            12.0,
+            "Dica: reserve o IP deste computador no roteador (reserva de DHCP) para ele não \
+             mudar de novo.",
+        ))
+        .child(div().flex().child(dismiss));
+    // Mesmo aviso das outras telas (Remover, Analise): fundo `warning` a 12% e icone na cor.
+    Some(
+        mark(div(), "conexao-aviso-ip")
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_start()
+            .gap(px(16.0))
+            .px(px(16.0))
+            .py(px(14.0))
+            .rounded(px(14.0))
+            .bg(t.warning.opacity(0.12))
+            .text_size(px(13.0))
+            .line_height(px(19.5))
+            .child(
+                div()
+                    .flex_none()
+                    .mt(px(1.0))
+                    .child(icon(Icon::Warning, px(18.0), t.warning)),
+            )
+            .child(text)
+            .when_some(qr, |d, q| {
+                d.child(
+                    mark(div().flex_none(), "conexao-aviso-ip-qr")
+                        .p(px(8.0))
+                        .rounded(px(12.0))
+                        .bg(gpui::white())
+                        .child(q),
+                )
+            })
+            .into_any_element(),
+    )
 }
 
 /// Largura minima de cada card quando Endereco e Certificado dividem a linha (grade de 2
@@ -1509,6 +1634,60 @@ mod tests {
             assert_eq!(module_px(&m, CA_QR_SIDE), 4.0, "{url}");
             assert!(4.0 * modules_with_quiet(&m) as f32 <= CA_QR_SIDE, "{url}");
         }
+    }
+
+    #[test]
+    fn qr_da_troca_de_ip_cabe_com_modulo_inteiro_em_qualquer_endereco() {
+        use crate::gui::qr::{module_px, modules_with_quiet};
+        for url in [
+            "https://luizfer1.github.io/homefinance/#hub=1.1.1.1:1",
+            "https://luizfer1.github.io/homefinance/#hub=192.168.0.6:7777",
+            "https://luizfer1.github.io/homefinance/#hub=255.255.255.255:65535",
+        ] {
+            let m = crate::ui_model::qr::matrix(url).unwrap();
+            assert_eq!(module_px(&m, IP_QR_SIDE), 4.0, "{url}");
+            assert!(4.0 * modules_with_quiet(&m) as f32 <= IP_QR_SIDE, "{url}");
+        }
+    }
+
+    /// Monta a Conexao e diz quais nomes de medida foram desenhados.
+    fn drawn(mut app: Model, dark: bool, width: f32, names: &[&'static str]) -> Vec<bool> {
+        app.window_size = Size::new(width, 900.0);
+        let mut cx = TestAppContext::single();
+        let state = cx.new(|_| HubState::new(app));
+        let (_view, window) = cx.add_window_view(|_, cx| Probe {
+            state,
+            focus: ConnectionFocus::new(cx),
+            dark,
+        });
+        window.update(|w, cx| w.draw(cx).clear(cx));
+        names
+            .iter()
+            .map(|n| window.debug_bounds(n).is_some())
+            .collect()
+    }
+
+    #[test]
+    fn aviso_de_troca_de_ip_aparece_com_qr_nos_dois_temas_e_some_sem_aviso() {
+        use crate::hub::snapshot::IpChange;
+        const NAMES: [&str; 2] = ["conexao-aviso-ip", "conexao-aviso-ip-qr"];
+        for dark in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = running_app(dir.path());
+            let mut snap = app.snapshot.clone();
+            snap.ip_changed = Some(IpChange {
+                from: std::net::Ipv4Addr::new(192, 168, 0, 5),
+                to: std::net::Ipv4Addr::new(192, 168, 0, 12),
+            });
+            let _ = crate::ui_model::app::update(&mut app, Msg::Snapshot(Box::new(snap)));
+            assert!(app.ip_qr_cache.as_ref().is_some_and(|(_, m)| m.is_some()));
+            assert_eq!(drawn(app, dark, 960.0, &NAMES), vec![true, true]);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            drawn(running_app(dir.path()), true, 960.0, &NAMES),
+            vec![false, false]
+        );
     }
 
     fn app_with_activity(dir: &std::path::Path, text: &str, kind: ActivityKind) -> Model {

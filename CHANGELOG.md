@@ -6,6 +6,13 @@ Todas as mudanças relevantes do HubFinance ficam aqui. O formato segue o
 
 ## [Não lançado]
 
+### Adicionado
+
+- **Conexão:** quando o IP principal do computador muda (inclusive com o hub desligado, como
+  num reinício com DHCP), a tela avisa "O IP deste computador mudou de X para Y", com QR e link
+  sem código que atualizam o endereço nos celulares já pareados, a dica de reservar o IP no
+  roteador e um "Entendi" que grava a dispensa. A troca entra na Atividade (#91).
+
 ## [1.6.3] - 2026-12-10
 
 Correções visuais das fases 10 e 11 e duas regras do painel alinhadas com o app. Nenhuma mudança

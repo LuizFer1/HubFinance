@@ -11,7 +11,9 @@ use time::OffsetDateTime;
 use tokio::sync::{mpsc, watch};
 
 use super::dashboard::{DashboardState, REFRESH_DEBOUNCE};
-use super::snapshot::{ActivityKind, DeviceView, PairingView, Snapshot, Status, UpdateStatus};
+use super::snapshot::{
+    ActivityKind, DeviceView, IpChange, PairingView, Snapshot, Status, UpdateStatus,
+};
 use super::{AssistantCommand, Command, UpdateCommand};
 use crate::assistant::AssistantError;
 use crate::assistant::destination::Destination;
@@ -116,6 +118,11 @@ struct Hub {
     /// Versao e motivo de uma entrega ao auxiliar que falhou nesta execucao: enquanto a mesma
     /// versao seguir pronta, o estado mostrado e `Failed`, nao `Ready`.
     install_failure: Option<(String, String)>,
+    /// O primeiro de `snap.addresses` veio da rota padrao (`lan::discover_routed`).
+    primary_routed: bool,
+    /// A ultima conferencia do IP falhou na store: o proximo tick tenta de novo mesmo sem troca
+    /// de endereco, senao o aviso so voltaria com outra troca ou reinicio.
+    ip_check_pending: bool,
 }
 
 /// So guarda o instalador se a consulta terminou em `Ready`: uma consulta
@@ -295,7 +302,7 @@ async fn boot(
     })?;
     let store = Arc::new(store);
 
-    let ips = lan::discover();
+    let (ips, routed) = lan::discover_routed();
     let tls_dir = config.tls_dir();
     let material = tls::load_or_create(&tls_dir, &ips, OffsetDateTime::now_utc())
         .map_err(|e| format!("falha ao preparar o certificado: {e}"))?;
@@ -358,6 +365,8 @@ async fn boot(
         update_ready: None,
         last_update_result: None,
         install_failure: None,
+        primary_routed: routed,
+        ip_check_pending: false,
     };
     hub.snap.assistant = hub.assistant.view().clone();
     // O auxiliar da atualizacao anterior falhou e reabriu este hub: mostra o motivo desde o boot.
@@ -423,6 +432,16 @@ fn history_clock() -> String {
         "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
     );
     OffsetDateTime::now_utc().format(FMT).unwrap_or_default()
+}
+
+/// Linha da atividade so quando o aviso passa a existir ou muda de valor: a conferencia roda a
+/// cada troca de endereco e a cada nova tentativa, e repetir a mesma frase so enche a lista.
+fn ip_change_notice(prev: Option<IpChange>, new: Option<IpChange>) -> Option<String> {
+    let c = new.filter(|n| Some(*n) != prev)?;
+    Some(format!(
+        "O IP deste computador mudou de {} para {}",
+        c.from, c.to
+    ))
 }
 
 fn network_status(ips: &[Ipv4Addr]) -> Status {
@@ -913,6 +932,7 @@ impl Hub {
                 self.snap
                     .log(ActivityKind::Info, format!("Pareado: {}", device.name));
                 self.reload_devices().await;
+                self.confirm_if_only_device().await;
             }
             ServerEvent::Pushed {
                 name,
@@ -969,8 +989,8 @@ impl Hub {
             self.snap.pairing = None;
         }
 
-        let ips = match tokio::task::spawn_blocking(lan::discover).await {
-            Ok(ips) => ips,
+        let (ips, routed) = match tokio::task::spawn_blocking(lan::discover_routed).await {
+            Ok(found) => found,
             Err(e) => {
                 self.snap
                     .log(ActivityKind::Error, format!("Erro ao ler a rede: {e}"));
@@ -1003,32 +1023,73 @@ impl Hub {
             if matches!(self.snap.status, Status::Running | Status::NoNetwork) {
                 self.snap.status = network_status(&self.snap.addresses);
             }
+        }
+        let routed_changed = routed != self.primary_routed;
+        self.primary_routed = routed;
+        if changed || routed_changed || self.ip_check_pending {
             self.check_ip_change().await;
         }
     }
 
-    /// Compara o IP principal com o confirmado em `meta` e publica o aviso. So loga quando o
-    /// aviso muda, nunca a cada tick. IP de LAN nao e dado sensivel: e o que a tela ja mostra.
+    /// Compara o IP confirmado em `meta` com os IPs da maquina e publica o aviso. Sem IP da rota
+    /// padrao (rede caiu, so adaptador virtual) nada muda: o aviso que ja estava fica, sem nova
+    /// linha na atividade. IP de LAN nao e dado sensivel: e o que a tela ja mostra.
     async fn check_ip_change(&mut self) {
-        let current = self.snap.addresses.first().copied();
+        let primary = self
+            .primary_routed
+            .then(|| self.snap.addresses.first().copied())
+            .flatten();
+        let Some(to) = primary else {
+            self.ip_check_pending = false;
+            return;
+        };
+        let all = self.snap.addresses.clone();
         match self
-            .blocking(move |store| store.primary_ip_change(current))
+            .blocking(move |store| store.confirmed_ip_missing(Some(to), &all))
             .await
         {
-            Ok(change) => {
-                if change != self.snap.ip_changed
-                    && let Some(c) = change
-                {
-                    self.snap.log(
-                        ActivityKind::Warning,
-                        format!("O IP deste computador mudou de {} para {}", c.from, c.to),
-                    );
+            Ok(missing) => {
+                self.ip_check_pending = false;
+                let change = missing.map(|from| IpChange { from, to });
+                if let Some(text) = ip_change_notice(self.snap.ip_changed, change) {
+                    self.snap.log(ActivityKind::Warning, text);
                 }
                 self.snap.ip_changed = change;
             }
-            Err(e) => self
-                .snap
-                .log(ActivityKind::Error, format!("Erro ao conferir o IP: {e}")),
+            Err(e) => {
+                self.ip_check_pending = true;
+                self.snap
+                    .log(ActivityKind::Error, format!("Erro ao conferir o IP: {e}"));
+            }
+        }
+    }
+
+    /// Pareou o unico aparelho ativo: ele acabou de aprender o IP atual, entao nao ha celular no
+    /// endereco antigo e o aviso nao tem para quem falar.
+    async fn confirm_if_only_device(&mut self) {
+        let primary = self
+            .primary_routed
+            .then(|| self.snap.addresses.first().copied())
+            .flatten();
+        let Some(ip) = primary else {
+            return;
+        };
+        let result = self
+            .blocking(move |store| {
+                if store.active_devices()? == 1 {
+                    store.confirm_primary_ip(ip)?;
+                    return Ok(true);
+                }
+                Ok(false)
+            })
+            .await;
+        match result {
+            Ok(true) => self.snap.ip_changed = None,
+            Ok(false) => {}
+            Err(e) => self.snap.log(
+                ActivityKind::Error,
+                format!("Erro ao gravar o IP confirmado: {e}"),
+            ),
         }
     }
 
@@ -1185,6 +1246,28 @@ impl Hub {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn aviso_de_ip_repetido_nao_loga_de_novo() {
+        use super::{IpChange, ip_change_notice as notice};
+        use std::net::Ipv4Addr;
+        let a = IpChange {
+            from: Ipv4Addr::new(192, 168, 0, 5),
+            to: Ipv4Addr::new(192, 168, 0, 6),
+        };
+        let b = IpChange {
+            to: Ipv4Addr::new(192, 168, 0, 7),
+            ..a
+        };
+        assert_eq!(
+            notice(None, Some(a)).as_deref(),
+            Some("O IP deste computador mudou de 192.168.0.5 para 192.168.0.6")
+        );
+        assert_eq!(notice(Some(a), Some(a)), None);
+        assert_eq!(notice(Some(a), None), None);
+        assert_eq!(notice(None, None), None);
+        assert!(notice(Some(a), Some(b)).unwrap().ends_with("192.168.0.7"));
+    }
+
     #[test]
     fn consulta_repetida_com_mesmo_resultado_nao_loga_de_novo() {
         use super::update_result_changed as changed;

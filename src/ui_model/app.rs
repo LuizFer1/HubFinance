@@ -2643,7 +2643,7 @@ pub(crate) mod tests {
             addresses: vec![std::net::Ipv4Addr::new(192, 168, 0, 6)],
             https_port: 7777,
             http_port: 7778,
-            ip_changed: Some(crate::store::network::IpChange {
+            ip_changed: Some(crate::hub::snapshot::IpChange {
                 from: std::net::Ipv4Addr::new(192, 168, 0, 5),
                 to: std::net::Ipv4Addr::new(192, 168, 0, 6),
             }),

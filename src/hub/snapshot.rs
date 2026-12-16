@@ -10,7 +10,6 @@ use crate::dashboard::dataset::Dataset;
 use crate::dashboard::people::DeviceInfo;
 use crate::store::devices::Device;
 use crate::store::erase::DeviceData;
-use crate::store::network::IpChange;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Status {
@@ -108,6 +107,14 @@ impl From<&DeviceView> for DeviceInfo {
             revoked: d.revoked,
         }
     }
+}
+
+/// O IP confirmado sumiu da maquina: `from` e o que os celulares pareados ainda usam, `to` o IP
+/// principal de agora (o que vai no QR de atualizacao).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IpChange {
+    pub from: Ipv4Addr,
+    pub to: Ipv4Addr,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

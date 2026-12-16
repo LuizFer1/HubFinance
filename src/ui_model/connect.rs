@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn link_da_troca_de_ip_vai_sem_token_no_ip_novo() {
-        use crate::store::network::IpChange;
+        use crate::hub::snapshot::IpChange;
         let mut snap = Snapshot {
             https_port: 7777,
             ..Snapshot::default()

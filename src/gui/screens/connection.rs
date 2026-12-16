@@ -224,8 +224,8 @@ fn ip_change_banner(
         // A rota do app vale em qualquer celular: no iPhone a camera abre o Safari, que nao ve o
         // app instalado (o PWA tem armazenamento proprio), entao o QR so serve lido de dentro dele.
         .child(div().child(
-            "Celulares pareados precisam do endereço novo. No app: Hub › Mudar endereço › \
-             Ler o QR code.",
+            "Celulares pareados precisam do endereço novo. No app: Ajustes › Sincronizar com o hub › \
+             Mudar endereço › Ler o QR code.",
         ))
         .child(muted(t, 12.0, "Ou abra este link no celular:"))
         .child(

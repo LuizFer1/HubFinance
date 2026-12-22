@@ -300,7 +300,7 @@ pub struct DeskDue {
     /// "dez".
     pub month: String,
     pub title: String,
-    /// "Pix" (forma de pagamento) ou "Fatura aberta"; vazio sem forma.
+    /// "Pix" (forma de pagamento), "Fatura aberta" ou "Resto a pagar"; vazio sem forma.
     pub detail: String,
     /// "mensal" ou "parcela 7 de 15": só em saída recorrente.
     pub recurrence: Option<String>,
@@ -1039,7 +1039,10 @@ fn dues(ds: &Dataset, today: &str, days: i64) -> Vec<Due> {
         let open = inv.status == InvoiceStatus::Open;
         Due {
             title: format!("Fatura {}", inv.card_name),
-            detail: if open {
+            // Sem dizer que e resto, o valor pareceria o da fatura inteira, ja paga no celular.
+            detail: if inv.rest {
+                "Resto a pagar"
+            } else if open {
                 "Fatura aberta"
             } else {
                 "Fatura fechada"
@@ -1935,6 +1938,40 @@ mod tests {
                 .as_ref()
                 .is_none_or(|l| l.title != "Fatura Mercado Pago")
         );
+    }
+
+    /// Fatura de R$ 515,15 com R$ 500,00 pagos: em 28/11 ela vence dentro da janela de 15 dias.
+    #[test]
+    fn o_que_vem_mostra_o_resto_da_fatura_paga() {
+        let mut ds = fixtures_grafite();
+        let today = "2026-11-28";
+        let total = |ds: &Dataset| {
+            dues(ds, today, DESK_UPCOMING_DAYS)
+                .iter()
+                .map(|d| d.amount_minor)
+                .sum::<i64>()
+        };
+        let before = total(&ds);
+        ds.apply([crate::dashboard::dataset::RawRow {
+            table: "invoicePayments".into(),
+            id: "PGPMP".into(),
+            deleted_at: None,
+            seq: ds.loaded_seq + 1,
+            data: serde_json::json!({ "paymentMethodId": "PMP", "invoiceMonth": "2026-11",
+                "paidOn": "2026-11-18", "amountMinor": 50000 })
+            .to_string(),
+        }]);
+        let u = build_desk(&ds, None, today, "2026-11", false)
+            .upcoming
+            .expect("mes corrente");
+        let got: Vec<(&str, &str, &str)> = u
+            .items
+            .iter()
+            .filter(|d| d.invoice)
+            .map(|d| (d.title.as_str(), d.detail.as_str(), d.amount.as_str()))
+            .collect();
+        assert_eq!(got, [("Fatura Mercado Pago", "Resto a pagar", "~R$ 15,15")]);
+        assert_eq!(before - total(&ds), 50_000);
     }
 
     #[test]

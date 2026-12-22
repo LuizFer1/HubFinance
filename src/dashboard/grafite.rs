@@ -548,7 +548,7 @@ pub struct InvoiceLine {
     /// "Fatura Mercado Pago".
     pub title: String,
     pub icon: String,
-    /// "vence ter, 8 dez · em 19 dias · fatura aberta".
+    /// "vence ter, 8 dez · em 19 dias · fatura aberta" (ou "resto a pagar").
     pub when: String,
     /// "~R$ 515,15" (aberta) / "R$ 515,15" (fechada).
     pub amount: String,
@@ -1661,10 +1661,16 @@ fn upcoming_card(ds: &Dataset, today: &str, m: Money) -> UpcomingCard {
                 title: format!("Fatura {}", inv.card_name),
                 icon: inv.icon.clone(),
                 when: format!(
-                    "vence {} · {} · fatura {}",
+                    "vence {} · {} · {}",
                     short_lower(&inv.due_on),
                     in_days(today, &inv.due_on),
-                    if open { "aberta" } else { "fechada" }
+                    if inv.rest {
+                        "resto a pagar"
+                    } else if open {
+                        "fatura aberta"
+                    } else {
+                        "fatura fechada"
+                    }
                 ),
                 amount: format!("{}{}", if open { "~" } else { "" }, m.brl(inv.total_minor)),
                 percent: inv.income_percent.map(|p| Line {
@@ -1992,6 +1998,24 @@ mod tests {
         assert!(e.segments.iter().all(|s| *s == 0.0));
         assert_eq!(e.goal_line, "Sem custo essencial para calcular a meta.");
         assert_eq!((e.milestone.as_ref(), e.reached.as_ref()), (None, None));
+    }
+
+    #[test]
+    fn resto_da_fatura_paga_e_dito_na_linha() {
+        let ds = edited(
+            |_| false,
+            vec![(
+                crate::dashboard::dataset::INVOICE_PAYMENTS,
+                "PGPMP".to_string(),
+                json!({ "paymentMethodId": "PMP", "invoiceMonth": "2026-11",
+                        "paidOn": "2026-11-18", "amountMinor": 50_000 }),
+            )],
+        );
+        let n = view_of(&ds).whats_next.expect("mes corrente");
+        let line = &n.upcoming.invoices[0];
+        assert_eq!(line.title, "Fatura Mercado Pago");
+        assert_eq!(line.when, "vence ter, 8 dez · em 19 dias · resto a pagar");
+        assert_eq!(line.amount, "~R$ 15,15");
     }
 
     #[test]

@@ -375,7 +375,13 @@ pub(super) fn invoices(ds: &Dataset, today: &str) -> Option<Finding> {
     Some(Finding {
         kind: FindingKind::Invoices,
         severity: Severity::Attention,
-        title: if n == 1 {
+        // So o resto: "Fatura de R$ X" diria que a fatura inteira vale o que sobrou dela.
+        title: if n == 1 && list[0].rest {
+            format!(
+                "Resto de fatura de cartão de {} vence em breve",
+                format_brl(total)
+            )
+        } else if n == 1 {
             format!("Fatura de cartão de {} vence em breve", format_brl(total))
         } else {
             format!(
@@ -1087,6 +1093,23 @@ mod tests {
             .to_string(),
         }]);
         assert!(invoices(&ds, "2026-11-28").is_none());
+    }
+
+    #[test]
+    fn resto_de_fatura_paga_vira_achado_so_com_o_resto() {
+        let mut ds = fixtures_grafite();
+        ds.apply([crate::dashboard::dataset::RawRow {
+            table: "invoicePayments".into(),
+            id: "PGPMP".into(),
+            deleted_at: None,
+            seq: ds.loaded_seq + 1,
+            data: serde_json::json!({ "paymentMethodId": "PMP", "invoiceMonth": "2026-11",
+                "paidOn": "2026-11-18", "amountMinor": 50000 })
+            .to_string(),
+        }]);
+        let f = invoices(&ds, "2026-11-28").expect("falta pagar o resto");
+        assert_eq!(f.impact_minor, 1_515);
+        assert!(f.title.starts_with("Resto de fatura de cartão"), "{f:?}");
     }
 
     #[test]

@@ -6,6 +6,19 @@ Todas as mudanças relevantes do HubFinance ficam aqui. O formato segue o
 
 ## [Não lançado]
 
+### Alterado
+
+- **Resto da fatura:** uma fatura de cartão marcada como paga volta à Agenda quando há compras
+  além do valor pago, só com o que falta e o texto "Resto a pagar", até o dia do vencimento.
+  Depois dele, com qualquer pagamento, ela continua paga e sem resto. Compra com data futura só
+  entra no dia dela, e estorno abate. O achado de faturas do Assistente usa o mesmo valor.
+  Nenhum total de despesa muda (#68).
+
+### Requer
+
+- App com o resto da fatura (LuizFer1/homefinance#202) publicado: sem ele, o painel mostra um
+  resto que o celular ainda não mostra.
+
 ## [1.6.4] - 2026-12-15
 
 Correção para quando o roteador troca o IP do computador e os celulares pareados ficam

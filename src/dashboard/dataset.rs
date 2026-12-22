@@ -190,8 +190,8 @@ pub struct ReserveMovement {
     pub book: Book,
 }
 
-/// Pagamento registrado de uma fatura. Nao e receita nem despesa: so o rotulo `Paid` de
-/// `cards::card_invoices`.
+/// Pagamento registrado de uma fatura. Nao e receita nem despesa: da o rotulo `Paid` de
+/// `cards::card_invoices` e abate o que falta pagar (`cards::owed_minor`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InvoicePayment {
     pub id: String,

@@ -142,6 +142,31 @@ pub fn card_invoices(ds: &Dataset, method: &PaymentMethod, today: &str) -> Vec<I
         .collect()
 }
 
+/// `chargedMinor` do app: quanto da fatura ja foi gasto ate `today`. A compra datada para frente
+/// fica de fora, porque quem marcou a fatura como paga nao podia ter pago o que ainda nao comprou.
+fn charged_minor(invoice: &Invoice, today: &str) -> i64 {
+    invoice
+        .items
+        .iter()
+        .filter(|t| t.occurred_on.as_str() <= today)
+        .fold(0i64, |sum, t| match t.kind {
+            Kind::Expense => sum.saturating_add(t.amount_minor),
+            Kind::Income => sum.saturating_sub(t.amount_minor),
+        })
+}
+
+/// `owedMinor` do app: quanto ainda falta pagar ao banco. Com pagamento, e o resto (compras ate
+/// `today` menos o valor pago), e so ate o vencimento, inclusive: depois dele a pessoa ja acertou
+/// com o banco, e a diferenca seria cobrada para sempre. Pago a mais nao vira credito.
+pub fn owed_minor(invoice: &Invoice, today: &str) -> i64 {
+    let charged = charged_minor(invoice, today);
+    match &invoice.payment {
+        None => charged,
+        Some(_) if invoice.due_on.as_str() < today => 0,
+        Some(p) => charged.saturating_sub(p.amount_minor).max(0),
+    }
+}
+
 /// Fatura em "Proximas saidas" (`UpcomingInvoice` do app, spec 6.2.10 e 7.11).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpcomingInvoice {
@@ -152,10 +177,13 @@ pub struct UpcomingInvoice {
     /// Mes em que a fatura fecha.
     pub month: String,
     pub due_on: String,
-    /// Aberta = estimativa ("~"); fechada = valor certo. Nunca `Paid`: a fatura paga sai da
-    /// lista antes de chegar aqui.
+    /// Aberta = estimativa ("~"); fechada = valor certo. Nunca `Paid`: o resto de uma fatura
+    /// paga leva o status do ciclo dela, e quem diz que e resto e `rest`.
     pub status: InvoiceStatus,
+    /// Quanto falta pagar: o total, ou so o resto quando `rest`.
     pub total_minor: i64,
+    /// Ja marcada como paga, com compras alem do valor pago: a linha e so do que faltou.
+    pub rest: bool,
     /// Fatura / renda fixa do mes do vencimento, em %; `None` sem renda fixa.
     pub income_percent: Option<i64>,
 }
@@ -168,18 +196,25 @@ pub const INVOICE_WARNING_PERCENT: i64 = 30;
 /// vencimento e depois id do cartao. E **saida de caixa**, nao despesa nova: cada compra ja e
 /// despesa no dia dela; nada daqui entra em total, previsao ou ritmo. Como no app, nao ha dedupe
 /// com "Proximas saidas" de recorrencia: uma serie paga no cartao aparece la pela ocorrencia que
-/// ainda vem, e a fatura so soma o que ja foi lancado. A paga sai (o painel nao pode cobrar o
-/// que o celular ja mostra como pago); a vencida sem pagamento sai pela janela, que comeca hoje.
+/// ainda vem, e a fatura so soma o que ja foi lancado. A paga sai, menos o
+/// resto das compras alem do valor pago (`owed_minor`, a mesma conta do celular); a vencida, com ou
+/// sem pagamento, sai pela janela, que comeca hoje.
 pub fn upcoming_invoices(ds: &Dataset, today: &str, days: i64) -> Vec<UpcomingInvoice> {
     let limit = super::periods::shift_day(today, days);
     let mut found = Vec::new();
     for method in ds.payment_methods.values().filter(|m| !m.deleted) {
         for invoice in card_invoices(ds, method, today) {
-            if invoice.status == InvoiceStatus::Paid {
+            if invoice.due_on.as_str() < today || invoice.due_on > limit {
                 continue;
             }
-            if invoice.due_on.as_str() < today || invoice.due_on > limit || invoice.total_minor <= 0
-            {
+            let rest = invoice.payment.is_some();
+            // Sem pagamento vale o total, com a compra futura: e a estimativa da fatura aberta.
+            let total_minor = if rest {
+                owed_minor(&invoice, today)
+            } else {
+                invoice.total_minor
+            };
+            if total_minor <= 0 {
                 continue;
             }
             let income = super::recurrence::recurring_month(
@@ -192,13 +227,17 @@ pub fn upcoming_invoices(ds: &Dataset, today: &str, days: i64) -> Vec<UpcomingIn
                 card_name: method.name.clone(),
                 icon: method.icon.clone(),
                 income_percent: (income > 0).then(|| {
-                    super::aggregate::js_round(invoice.total_minor as f64 / income as f64 * 100.0)
-                        as i64
+                    super::aggregate::js_round(total_minor as f64 / income as f64 * 100.0) as i64
                 }),
                 month: invoice.month,
                 due_on: invoice.due_on,
-                status: invoice.status,
-                total_minor: invoice.total_minor,
+                status: if invoice.closes_on.as_str() >= today {
+                    InvoiceStatus::Open
+                } else {
+                    InvoiceStatus::Closed
+                },
+                total_minor,
+                rest,
             });
         }
     }
@@ -267,6 +306,7 @@ mod upcoming_tests {
                 due_on: "2026-12-08".into(),
                 status: InvoiceStatus::Open,
                 total_minor: 51_515,
+                rest: false,
                 income_percent: Some(15),
             }]
         );
@@ -1175,6 +1215,149 @@ mod status_tests {
             .map(|i| i.card_id)
             .collect();
         assert_eq!(got, ["outro"]);
+    }
+
+    // ---- resto da fatura com pagamento (#68), nos mesmos numeros de `invoice.test.ts` ---------
+
+    /// Fecha 15/12, vence 23/12: compra de 1000, mais as linhas do teste.
+    fn december(extra: Vec<Row>) -> Dataset {
+        let mut rows = vec![
+            card("nu", 15, 23),
+            purchase("a", "nu", "2026-12-10", 1_000, "expense"),
+        ];
+        rows.extend(extra);
+        dataset_of(rows)
+    }
+
+    fn paid(amount: i64) -> Row {
+        payment(
+            "p",
+            "nu",
+            "2026-12",
+            false,
+            json!({ "amountMinor": amount }),
+        )
+    }
+
+    /// (total, rest) da fatura de dezembro na Agenda; `None` quando ela nao aparece.
+    fn agenda(ds: &Dataset, today: &str) -> Option<(i64, bool)> {
+        upcoming_invoices(ds, today, 30)
+            .into_iter()
+            .find(|i| i.month == "2026-12")
+            .map(|i| (i.total_minor, i.rest))
+    }
+
+    #[test]
+    fn resto_vale_ate_o_dia_do_vencimento() {
+        let ds = december(vec![paid(700)]);
+        let owed = |today: &str| owed_minor(&invoice(&ds, today, "2026-12"), today);
+        assert_eq!(owed("2026-12-22"), 300);
+        assert_eq!(owed("2026-12-23"), 300);
+        assert_eq!(owed("2026-12-24"), 0);
+        assert_eq!(agenda(&ds, "2026-12-22"), Some((300, true)));
+        assert_eq!(agenda(&ds, "2026-12-23"), Some((300, true)));
+        assert_eq!(agenda(&ds, "2026-12-24"), None);
+        // Vencida com qualquer pagamento continua paga, nunca `Overdue`.
+        assert_eq!(
+            invoice(&ds, "2026-12-24", "2026-12").status,
+            InvoiceStatus::Paid
+        );
+    }
+
+    #[test]
+    fn sem_pagamento_o_vencimento_nao_muda_o_que_falta() {
+        let ds = december(Vec::new());
+        assert_eq!(agenda(&ds, "2026-12-23"), Some((1_000, false)));
+        let today = "2026-12-24";
+        assert_eq!(owed_minor(&invoice(&ds, today, "2026-12"), today), 1_000);
+    }
+
+    #[test]
+    fn compra_futura_so_entra_no_resto_no_dia_dela() {
+        // O caso "compra depois de pagar" de `upcoming-invoices.test.ts`.
+        let rows = |paid: bool| {
+            let mut rows = vec![
+                card("nu", 5, 25),
+                purchase("a", "nu", "2026-11-10", 5_000, "expense"),
+                purchase("b", "nu", "2026-11-19", 3_000, "expense"),
+                purchase("c", "nu", "2026-11-28", 9_000, "expense"),
+            ];
+            if paid {
+                rows.push(payment(
+                    "p",
+                    "nu",
+                    "2026-12",
+                    false,
+                    json!({ "amountMinor": 5_000 }),
+                ));
+            }
+            dataset_of(rows)
+        };
+        let list = |ds: &Dataset, today: &str| -> Vec<(String, InvoiceStatus, i64, bool)> {
+            upcoming_invoices(ds, today, 40)
+                .into_iter()
+                .map(|i| (i.month, i.status, i.total_minor, i.rest))
+                .collect()
+        };
+        let december = |status, total, rest| [("2026-12".to_string(), status, total, rest)];
+        let ds = rows(true);
+        assert_eq!(
+            list(&ds, "2026-11-19"),
+            december(InvoiceStatus::Open, 3_000, true)
+        );
+        assert_eq!(
+            list(&ds, "2026-11-28"),
+            december(InvoiceStatus::Open, 12_000, true)
+        );
+        // Fechou em 5/12: o resto passa a valor certo.
+        assert_eq!(
+            list(&ds, "2026-12-06"),
+            december(InvoiceStatus::Closed, 12_000, true)
+        );
+        // Sem pagamento a compra futura ja conta, como antes.
+        assert_eq!(
+            list(&rows(false), "2026-11-19"),
+            december(InvoiceStatus::Open, 17_000, false)
+        );
+    }
+
+    #[test]
+    fn estorno_abate_o_resto_e_nao_vira_credito() {
+        let refund = |amount| purchase("e", "nu", "2026-12-12", amount, "income");
+        let today = "2026-12-20";
+        assert_eq!(
+            agenda(&december(vec![paid(700), refund(100)]), today),
+            Some((200, true))
+        );
+        let ds = december(vec![paid(700), refund(500)]);
+        assert_eq!(owed_minor(&invoice(&ds, today, "2026-12"), today), 0);
+        assert_eq!(agenda(&ds, today), None);
+    }
+
+    #[test]
+    fn porcentagem_da_renda_e_a_do_resto() {
+        let ds = december(vec![
+            paid(700),
+            (
+                crate::dashboard::dataset::RECURRENCES,
+                "S",
+                false,
+                json!({ "frequency": "monthly", "kind": "income", "amountMinor": 1_000,
+                        "scheduleType": "dayOfMonth", "scheduleN": 5, "startOn": "2026-12-05",
+                        "active": true }),
+            ),
+        ]);
+        let got = upcoming_invoices(&ds, "2026-12-20", 30);
+        assert_eq!(got[0].income_percent, Some(30));
+    }
+
+    #[test]
+    fn resto_nao_muda_total_de_despesa() {
+        let expense = |ds: &Dataset| totals(in_month(ds, "2026-12")).expense_minor;
+        let ds = december(vec![paid(700)]);
+        assert_eq!(agenda(&ds, "2026-12-20"), Some((300, true)));
+        assert_eq!(expense(&ds), 1_000);
+        assert_eq!(expense(&ds), expense(&december(Vec::new())));
     }
 
     #[test]
